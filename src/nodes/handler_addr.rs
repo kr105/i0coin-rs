@@ -147,7 +147,7 @@ async fn relay_addr(node_manager: &Arc<NodeManager>, source_address: &IpAddr, en
 /// Refills a peer's addr token bucket based on elapsed time
 ///
 /// Returns the updated token count, capped at `ADDR_TOKEN_CAPACITY`
-pub const fn refill_addr_tokens(tokens: f64, elapsed: Duration) -> f64 {
+pub fn refill_addr_tokens(tokens: f64, elapsed: Duration) -> f64 {
 	// Both operands are finite and bounded; result is capped by min()
 	#[allow(clippy::arithmetic_side_effects, clippy::float_arithmetic)]
 	elapsed

@@ -17,7 +17,7 @@ use i0coin::{
 	mempool::Mempool,
 	network::{SharedTcpWriterExt, listening_start},
 	nodes::{NodeManager, block_download::BlockDownloadManager},
-	reorg,
+	reorg, rpc,
 	storage::{
 		self, block_store::BlockStore, header_store_backend::HeaderStoreBackend, header_store_redb::RedbHeaderStore,
 	},
@@ -409,6 +409,42 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		}
 	});
 
+	// RPC server (opt-in via --rpc flag)
+	let (rpc_shutdown_tx, rpc_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+	let rpc_handle = if args.rpc {
+		let auth_config = rpc::auth::init(&args.datadir, args.rpcuser.as_deref(), args.rpcpassword.as_deref())?;
+
+		let rpc_state = Arc::new(rpc::RpcState {
+			node_manager: Arc::clone(&node_manager),
+			chainstate: Arc::clone(&chainstate),
+			mempool: Arc::clone(&mempool),
+			block_store: Arc::clone(&block_store),
+			shutdown_tx: tokio::sync::Mutex::new(Some(rpc_shutdown_tx)),
+			datadir: args.datadir.clone(),
+		});
+
+		let rpc_addr = std::net::SocketAddr::new(args.rpcbind, args.rpcport);
+		let credential = auth_config.credential.clone();
+		let cookie_path = auth_config.cookie_path;
+		let handle = tokio::spawn(async move {
+			if let Err(e) = rpc::start_rpc_server(rpc_state, rpc_addr, credential, async {
+				let _ = rpc_shutdown_rx.await;
+			})
+			.await
+			{
+				error!("RPC server error: {e:#}");
+			}
+			// Clean up cookie file when server stops
+			if let Some(path) = cookie_path {
+				rpc::auth::cleanup_cookie(&path);
+			}
+		});
+		Some(handle)
+	} else {
+		drop(rpc_shutdown_tx);
+		None
+	};
+
 	tokio::select! {
 		_ = tokio::signal::ctrl_c() => {
 			info!("Received Ctrl+C, shutting down");
@@ -444,6 +480,14 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 			}
 		} => {
 			info!("UI task ended, shutting down");
+		}
+		() = async {
+			match rpc_handle {
+				Some(handle) => { let _ = handle.await; }
+				None => std::future::pending::<()>().await,
+			}
+		} => {
+			info!("RPC server ended, shutting down");
 		}
 	}
 

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 /// i0coin-rs - i0coin network client
 #[derive(Parser, Debug)]
 #[command(version, about)]
+#[allow(clippy::struct_excessive_bools)] // CLI flags are naturally boolean
 pub struct Args {
 	/// Run in daemon mode (no TUI, logs to stderr)
 	#[arg(long)]
@@ -31,6 +32,26 @@ pub struct Args {
 	/// Data directory for persistent storage
 	#[arg(long, default_value_os_t = default_datadir())]
 	pub datadir: PathBuf,
+
+	/// Enable the JSON-RPC server
+	#[arg(long)]
+	pub rpc: bool,
+
+	/// RPC server listen port
+	#[arg(long, default_value_t = 7332)]
+	pub rpcport: u16,
+
+	/// RPC server bind address
+	#[arg(long, default_value = "127.0.0.1")]
+	pub rpcbind: std::net::IpAddr,
+
+	/// RPC authentication username (requires --rpcpassword)
+	#[arg(long)]
+	pub rpcuser: Option<String>,
+
+	/// RPC authentication password (requires --rpcuser)
+	#[arg(long)]
+	pub rpcpassword: Option<String>,
 }
 
 fn default_datadir() -> PathBuf {
