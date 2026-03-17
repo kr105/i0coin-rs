@@ -117,6 +117,33 @@ DNS seeds are resolved on startup unless `--no-dns-seed` is passed.
 
 Disabled by default. Enable with `--rpc`. Supports cookie-based authentication (auto-generated in the data directory) or explicit credentials via `--rpcuser` and `--rpcpassword`. See [docs/rpc.md](docs/rpc.md) for the full command reference.
 
+## Web UI
+
+A browser-based dashboard that displays node status in real time by polling the JSON-RPC server every 5 seconds. Shows node info, blockchain state, mempool stats, and connected peers.
+
+Requires Python 3.12+ and the RPC server to be enabled on the node.
+
+```bash
+cd webui
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Run with cookie auth (reads credentials from the data directory automatically):
+
+```bash
+python app.py
+```
+
+Run with explicit credentials:
+
+```bash
+python app.py --rpcuser user --rpcpassword pass
+```
+
+Options: `--rpchost`, `--rpcport`, `--datadir`, `--host`, `--port`. Defaults to `http://127.0.0.1:7332` for the node and `http://127.0.0.1:5000` for the dashboard.
+
 ## Known limitations
 
 - **Single-core machines**: On systems with only 1 CPU core, block and header download timeouts may fire prematurely. The async runtime shares the core with block validation and processing, so under load the timeout timers can expire even though peers responded in time. Minimum 2 cores recommended

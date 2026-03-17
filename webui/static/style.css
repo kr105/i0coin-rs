@@ -1,0 +1,16 @@
+/* Smooth transitions for htmx swaps */
+.htmx-settling {
+    opacity: 0.8;
+    transition: opacity 200ms ease-in;
+}
+
+.htmx-added {
+    opacity: 1;
+    transition: opacity 200ms ease-in;
+}
+
+/* Monospace values */
+.mono {
+    font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    font-size: 0.875rem;
+}

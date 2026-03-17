@@ -1,0 +1,35 @@
+<h2 class="text-lg font-semibold mb-4 text-gray-300">Blockchain</h2>
+{% if chain_err %}
+<p class="text-red-400">Unavailable: {{ chain_err }}</p>
+{% else %}
+<dl class="space-y-3">
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Chain</dt>
+        <dd class="mono">{{ blockchain.chain }}</dd>
+    </div>
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Blocks</dt>
+        <dd class="mono">{{ "{:,}".format(blockchain.blocks) }}</dd>
+    </div>
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Headers</dt>
+        <dd class="mono">{{ "{:,}".format(blockchain.headers) }}</dd>
+    </div>
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Best Block</dt>
+        <dd class="mono" title="{{ blockchain.bestblockhash }}">
+            {{ blockchain.bestblockhash | truncate_hash }}
+        </dd>
+    </div>
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Difficulty</dt>
+        <dd class="mono">{{ "{:,.2f}".format(blockchain.difficulty) }}</dd>
+    </div>
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Chainwork</dt>
+        <dd class="mono" title="{{ blockchain.chainwork }}">
+            {{ blockchain.chainwork | truncate_hash }}
+        </dd>
+    </div>
+</dl>
+{% endif %}

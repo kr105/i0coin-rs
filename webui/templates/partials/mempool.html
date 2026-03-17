@@ -1,0 +1,19 @@
+<h2 class="text-lg font-semibold mb-4 text-gray-300">Mempool</h2>
+{% if mem_err %}
+<p class="text-red-400">Unavailable: {{ mem_err }}</p>
+{% else %}
+<dl class="space-y-3">
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Transactions</dt>
+        <dd class="mono">{{ "{:,}".format(mempool.size) }}</dd>
+    </div>
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Size</dt>
+        <dd class="mono">{{ mempool.bytes | format_bytes }}</dd>
+    </div>
+    <div class="flex justify-between">
+        <dt class="text-gray-400">Total Fees</dt>
+        <dd class="mono">{{ mempool.total_fee }} I0C</dd>
+    </div>
+</dl>
+{% endif %}

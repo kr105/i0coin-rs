@@ -1,3 +1,6 @@
 /target
 *.rlib
 docs/superpowers/
+webui/.venv/
+webui/__pycache__/
+webui/**/*.pyc

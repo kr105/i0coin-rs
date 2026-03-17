@@ -32,6 +32,10 @@
 - Never trust external data, sanitize before use
 - Always check permissions before performing operations
 
+## Design
+- Favor compile-time guarantees over runtime checks wherever possible (enums over Options, type-level distinctions over flags, exhaustive matching over if/else)
+- Use the type system to make invalid states unrepresentable
+
 ## Code Quality
 - No unsafe blocks unless absolutely unavoidable, and always document why with a // SAFETY: comment
 - Every #[allow(clippy::...)] must have a comment explaining why the lint doesn't apply. No blanket allows on functions; put them on the specific line. Exception: dense numerical code (crypto primitives, difficulty algorithms, etc) where arithmetic/indexing/cast lints would fire on nearly every line -- blanket allows on the function are OK with a single comment explaining why

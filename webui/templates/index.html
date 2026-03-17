@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+
+    <!-- Node Info -->
+    <div class="bg-gray-800 rounded-lg border border-gray-700 p-6"
+         hx-get="/partials/node-info"
+         hx-trigger="every 5s"
+         hx-swap="innerHTML">
+        {% include "partials/node_info.html" %}
+    </div>
+
+    <!-- Blockchain -->
+    <div class="bg-gray-800 rounded-lg border border-gray-700 p-6"
+         hx-get="/partials/blockchain"
+         hx-trigger="every 5s"
+         hx-swap="innerHTML">
+        {% include "partials/blockchain.html" %}
+    </div>
+
+    <!-- Mempool -->
+    <div class="bg-gray-800 rounded-lg border border-gray-700 p-6"
+         hx-get="/partials/mempool"
+         hx-trigger="every 5s"
+         hx-swap="innerHTML">
+        {% include "partials/mempool.html" %}
+    </div>
+
+    <!-- Peers -->
+    <div class="bg-gray-800 rounded-lg border border-gray-700 col-span-1 md:col-span-2 p-6"
+         hx-get="/partials/peers"
+         hx-trigger="every 5s"
+         hx-swap="innerHTML">
+        {% include "partials/peers.html" %}
+    </div>
+
+</div>
+{% endblock %}
