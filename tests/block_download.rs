@@ -40,6 +40,7 @@ fn setup() -> (
 	tokio::sync::mpsc::UnboundedReceiver<u32>,
 	Arc<ChainState>,
 	Arc<tokio::sync::RwLock<i0coin::mempool::Mempool>>,
+	tokio::sync::broadcast::Sender<Hash256>,
 	tempfile::TempDir,
 ) {
 	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
@@ -50,15 +51,16 @@ fn setup() -> (
 	let (_dtx, drx) = tokio::sync::mpsc::unbounded_channel();
 	let (_rtx, rrx) = tokio::sync::mpsc::unbounded_channel();
 	let mempool = Arc::new(tokio::sync::RwLock::new(i0coin::mempool::Mempool::new()));
+	let (announce_tx, _) = tokio::sync::broadcast::channel::<Hash256>(16);
 	nm.set_mempool(Arc::clone(&mempool));
 	nm.set_chainstate(Arc::clone(&cs));
-	(nm, bs, rx, drx, rrx, cs, mempool, dir)
+	(nm, bs, rx, drx, rrx, cs, mempool, announce_tx, dir)
 }
 
 #[tokio::test]
 async fn manager_starts_at_height_one() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 	// With no headers beyond genesis and no in-flight, it should be caught up
 	// chain_height is 0 (genesis only), next_height is 1, so 1 > 0 = true
 	assert!(mgr.is_caught_up());
@@ -66,8 +68,8 @@ async fn manager_starts_at_height_one() {
 
 #[tokio::test]
 async fn timeout_scan_removes_stale_entries() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 
 	// Manually inject an in-flight entry with an old timestamp
 	let hash = Hash256::from_bytes([0xAA; 32]);
@@ -94,8 +96,8 @@ async fn timeout_scan_removes_stale_entries() {
 
 #[tokio::test]
 async fn timeout_scan_resets_to_min_stale_height() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let old_time = Instant::now() - Duration::from_secs(120);
@@ -131,8 +133,8 @@ async fn timeout_scan_resets_to_min_stale_height() {
 
 #[tokio::test]
 async fn timeout_scan_ignores_fresh_entries() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let hash = Hash256::from_bytes([0xCC; 32]);
@@ -156,8 +158,8 @@ async fn timeout_scan_ignores_fresh_entries() {
 
 #[tokio::test]
 async fn is_caught_up_false_with_in_flight() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 
 	let hash = Hash256::from_bytes([0xDD; 32]);
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
@@ -176,8 +178,8 @@ async fn is_caught_up_false_with_in_flight() {
 
 #[tokio::test]
 async fn peer_disconnect_expires_in_flight_blocks() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 
 	let peer_a: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let peer_b: std::net::IpAddr = "5.6.7.8".parse().unwrap();
@@ -221,8 +223,8 @@ async fn peer_disconnect_expires_in_flight_blocks() {
 
 #[tokio::test]
 async fn peer_disconnect_no_in_flight_is_noop() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 
 	let peer: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	mgr.next_height = 50;
@@ -235,8 +237,8 @@ async fn peer_disconnect_no_in_flight_is_noop() {
 
 #[tokio::test]
 async fn handle_reorg_resets_download_state() {
-	let (nm, bs, rx, drx, rrx, cs, mp, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp);
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let now = Instant::now();
@@ -267,4 +269,47 @@ async fn handle_reorg_resets_download_state() {
 	assert!(mgr.in_flight.is_empty());
 	assert!(mgr.pending_blocks.is_empty());
 	assert_eq!(mgr.next_connect_height, new_tip_height + 1);
+	assert_eq!(mgr.next_height, new_tip_height + 1);
+}
+
+#[tokio::test]
+async fn no_announcement_when_not_caught_up() {
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut announce_rx = atx.subscribe();
+	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
+
+	// Add an in-flight entry so is_caught_up() returns false
+	let hash = Hash256::from_bytes([0xEE; 32]);
+	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
+	mgr.in_flight.insert(
+		hash,
+		i0coin::nodes::block_download::InFlightEntry {
+			peer: fake_ip,
+			requested_at: Instant::now(),
+			height: 1,
+		},
+	);
+
+	assert!(!mgr.is_caught_up());
+
+	mgr.try_announce_tip();
+	assert!(announce_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn announcement_when_caught_up() {
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let mut announce_rx = atx.subscribe();
+	let genesis_hash = nm.header_store.read().genesis();
+
+	let mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx);
+
+	// Manager starts caught up (next_height=1 > chain_height=0)
+	assert!(mgr.is_caught_up());
+
+	// Should announce genesis hash (height 0 = next_connect_height - 1)
+	mgr.try_announce_tip();
+
+	let announced = announce_rx.try_recv().unwrap();
+	assert_eq!(announced, genesis_hash);
 }

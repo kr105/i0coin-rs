@@ -116,6 +116,7 @@ See [protocol.md](protocol.md) for wire format details, message definitions, and
 - `block_sender/block_rx` (mpsc): handlers forward received block payloads
 - `disconnect_sender/disconnect_rx` (unbounded): handler tasks notify of peer disconnects
 - `reorg_sender/reorg_rx` (unbounded): notifies the download manager after a chain reorg (carries new tip height)
+- `block_announce_tx` (broadcast): announces newly connected tip block hashes to the block relay task
 
 ### Sliding Window
 
@@ -177,13 +178,31 @@ On startup, `catch_up_chainstate()` reads already-stored blocks from disk to res
 
 After a chain reorganization, `handle_reorg` resets the download manager: clears all in-flight requests and pending blocks (they may reference the old chain), and resets both `next_height` and `next_connect_height` to resume downloading from the new tip. The headers handler triggers reorgs post-IBD when `accept_header` detects a fork with more cumulative work. See [consensus.md](consensus.md) for reorg execution details.
 
+## Transaction Relay
+
+When a transaction is accepted into the mempool (from a peer or via RPC), i0coin announces it to all connected peers via `inv` with `InvType::Tx`. Peers that already know the transaction (tracked via `inv_known`) are skipped. The relay task runs independently, receiving txid notifications from the mempool's broadcast channel.
+
+## Block Announcement
+
+When the block download manager connects a new block to the chainstate and is fully caught up (no in-flight requests, past the header tip), it announces the tip block to all connected peers via `inv` with `InvType::Block`. This makes the node a full participant in block propagation.
+
+Announcements only fire when the node is caught up, which means:
+- No announcements during IBD or while catching up after a restart
+- No announcements during chainstate catch-up from disk on restart
+- No announcements during reorg replay (the manager resets and re-downloads)
+- Out-of-order blocks buffered in the pending queue are announced only when the gap is filled and the manager becomes caught up
+
+The announced hash is the current tip (`next_connect_height - 1`), looked up from the header store after `drain_pending` returns. This ensures that even if multiple pending blocks are connected in a burst, only one announcement fires with the final tip hash.
+
+Only `inv` is used for block announcements. `sendheaders` (BIP 130) is not active on the i0coin network.
+
 ## Header Sync
 
 After the version/verack handshake completes, i0coin sends `getheaders` to the peer to begin header synchronization. The peer responds with batches of up to 2000 headers; if a full batch is received, i0coin sends another `getheaders` to continue. This repeats until the peer's tip is reached.
 
 i0coin-rs also responds to incoming `getheaders` requests from peers, serving up to 2000 headers per request from the active chain.
 
-**Known limitation:** i0coin currently sends `getheaders` to every peer after handshake, syncing headers in parallel from all of them. The reference client (i0coin Core) only syncs headers from one peer at a time (`nSyncStarted` guard), allowing parallel sync only when the tip is already recent (<24h). This means i0coin generates more header traffic than necessary, especially on first connect when many peers complete handshake simultaneously. A single-peer header sync with fallback timeout (similar to the reference client's `CHAIN_SYNC_TIMEOUT` of 20 minutes) would reduce redundant bandwidth.
+**Known limitation:** i0coin currently sends `getheaders` to every peer after handshake, syncing headers in parallel from all of them. i0coin Core only syncs headers from one peer at a time (`nSyncStarted` guard), allowing parallel sync only when the tip is already recent (<24h). This means i0coin generates more header traffic than necessary, especially on first connect when many peers complete handshake simultaneously. A single-peer header sync with fallback timeout (similar to i0coin Core's `CHAIN_SYNC_TIMEOUT` of 20 minutes) would reduce redundant bandwidth.
 
 ## Shutdown
 

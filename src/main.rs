@@ -336,15 +336,28 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 
 	// Spawn block download manager on blocking pool because the constructor
 	// loads all indexed hashes from redb (can take several seconds depending on block count)
+	let (block_announce_tx, block_announce_rx) = tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
 	let nm = Arc::clone(&node_manager);
 	let bs = Arc::clone(&block_store);
 	let cs = Arc::clone(&chainstate);
 	let mp = Arc::clone(&mempool);
+	let block_announce_tx_clone = block_announce_tx.clone();
 	let download_handle = tokio::spawn(async move {
 		let mut manager = match tokio::task::spawn_blocking({
 			let nm = Arc::clone(&nm);
 			let bs = Arc::clone(&bs);
-			move || BlockDownloadManager::new(nm, bs, block_rx, disconnect_rx, reorg_rx, cs, mp)
+			move || {
+				BlockDownloadManager::new(
+					nm,
+					bs,
+					block_rx,
+					disconnect_rx,
+					reorg_rx,
+					cs,
+					mp,
+					block_announce_tx_clone,
+				)
+			}
 		})
 		.await
 		{
@@ -409,6 +422,57 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		}
 	});
 
+	// Spawn block relay task that announces new tip blocks to peers
+	let block_relay_nm = Arc::clone(&node_manager);
+	let block_relay_handle = tokio::spawn(async move {
+		let mut block_announce_rx = block_announce_rx;
+		loop {
+			match block_announce_rx.recv().await {
+				Ok(block_hash) => {
+					let inv_item = i0coin::network::message_inv::InvItem {
+						inv_type: i0coin::network::message_inv::InvType::Block,
+						hash: block_hash,
+					};
+					let inv_msg = i0coin::network::message_inv::MessageInv::new(vec![inv_item]);
+					let inv_bytes = inv_msg.to_bytes();
+
+					let writers = block_relay_nm.get_connected_writers();
+					let mut sent_to = Vec::new();
+
+					for (addr, writer) in &writers {
+						if block_relay_nm.peer_knows_inv(addr, &block_hash) {
+							continue;
+						}
+
+						if let Err(e) = writer.send_message("inv", &inv_bytes).await {
+							tracing::debug!(peer = %addr, error = %e, "failed to relay block inv");
+						} else {
+							sent_to.push(addr);
+						}
+					}
+
+					for addr in &sent_to {
+						block_relay_nm.mark_peer_inv_known(addr, block_hash);
+					}
+
+					let total = writers.len();
+					let skipped = total.saturating_sub(sent_to.len());
+					tracing::info!(
+						block = %block_hash,
+						peers_total = total,
+						peers_relayed = sent_to.len(),
+						peers_skipped = skipped,
+						"relayed block inv to peers"
+					);
+				}
+				Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+					tracing::warn!(skipped = n, "block relay lagged, some blocks not announced");
+				}
+				Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+			}
+		}
+	});
+
 	// RPC server (opt-in via --rpc flag)
 	let (rpc_shutdown_tx, rpc_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 	let rpc_handle = if args.rpc {
@@ -466,6 +530,9 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		}
 		_ = relay_handle => {
 			info!("Tx relay task ended, shutting down");
+		}
+		_ = block_relay_handle => {
+			info!("Block relay task ended, shutting down");
 		}
 		_ = header_timeout_handle => {
 			info!("Header timeout scanner ended, shutting down");

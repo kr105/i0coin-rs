@@ -125,7 +125,8 @@ fn setup_bdm() -> (Arc<NodeManager>, BlockDownloadManager, tempfile::TempDir) {
 	let mempool = Arc::new(tokio::sync::RwLock::new(i0coin::mempool::Mempool::new()));
 	nm.set_mempool(Arc::clone(&mempool));
 	nm.set_chainstate(Arc::clone(&cs));
-	let mgr = BlockDownloadManager::new(Arc::clone(&nm), bs, rx, drx, rrx, cs, mempool);
+	let (announce_tx, _) = tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
+	let mgr = BlockDownloadManager::new(Arc::clone(&nm), bs, rx, drx, rrx, cs, mempool, announce_tx);
 	(nm, mgr, dir)
 }
 

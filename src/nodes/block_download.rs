@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::chainstate::ChainState;
@@ -88,6 +88,8 @@ pub struct BlockDownloadManager {
 	blocks_since_flush: u32,
 	/// Blocks stored since last progress log
 	blocks_since_progress_log: u32,
+	/// Channel to announce newly connected tip blocks for relay to peers
+	block_announce_tx: broadcast::Sender<Hash256>,
 }
 
 /// Tracks a single in-flight block request
@@ -118,6 +120,7 @@ impl BlockDownloadManager {
 		reorg_rx: mpsc::UnboundedReceiver<u32>,
 		chainstate: Arc<ChainState>,
 		mempool: Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
+		block_announce_tx: broadcast::Sender<Hash256>,
 	) -> Self {
 		let stored_hashes = match block_store.all_indexed_hashes() {
 			Ok(hashes) => hashes,
@@ -158,6 +161,7 @@ impl BlockDownloadManager {
 			was_caught_up: false,
 			blocks_since_flush: 0,
 			blocks_since_progress_log: 0,
+			block_announce_tx,
 		}
 	}
 
@@ -296,6 +300,29 @@ impl BlockDownloadManager {
 	/// Returns true when all requested blocks are received and we are past the header tip
 	pub fn is_caught_up(&self) -> bool {
 		self.in_flight.is_empty() && self.next_height > self.node_manager.chain_height()
+	}
+
+	/// Announces the current tip block to the relay task if caught up
+	///
+	/// Looks up the tip hash at `next_connect_height - 1` from the header
+	/// store. Only sends if `is_caught_up()` returns true. Called after
+	/// `drain_pending` in the Equal branch of `handle_received_block`
+	pub fn try_announce_tip(&self) {
+		if !self.is_caught_up() {
+			return;
+		}
+
+		let tip_height = self.next_connect_height.saturating_sub(1);
+		let tip_hash = self.node_manager.header_store.read().hash_at_height(tip_height);
+
+		let Some(hash) = tip_hash else {
+			warn!(tip_height, "block announcement skipped: no hash at tip height");
+			return;
+		};
+
+		if self.block_announce_tx.send(hash).is_err() {
+			debug!(block = %hash, "block announcement channel has no receivers");
+		}
 	}
 
 	/// Fills empty window slots by requesting blocks from connected peers
@@ -592,6 +619,7 @@ impl BlockDownloadManager {
 			std::cmp::Ordering::Equal => {
 				if self.connect_and_store(hash, &block, raw_bytes, entry.height) {
 					self.drain_pending();
+					self.try_announce_tip();
 				} else {
 					self.schedule_redownload(entry.height);
 				}
