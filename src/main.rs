@@ -336,12 +336,11 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 
 	// Spawn block download manager on blocking pool because the constructor
 	// loads all indexed hashes from redb (can take several seconds depending on block count)
-	let (block_announce_tx, block_announce_rx) = tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
+	let (block_announce_tx, mut block_announce_rx) = tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
 	let nm = Arc::clone(&node_manager);
 	let bs = Arc::clone(&block_store);
 	let cs = Arc::clone(&chainstate);
 	let mp = Arc::clone(&mempool);
-	let block_announce_tx_clone = block_announce_tx.clone();
 	let download_handle = tokio::spawn(async move {
 		let mut manager = match tokio::task::spawn_blocking({
 			let nm = Arc::clone(&nm);
@@ -355,7 +354,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					reorg_rx,
 					cs,
 					mp,
-					block_announce_tx_clone,
+					block_announce_tx,
 				)
 			}
 		})
@@ -371,10 +370,10 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	});
 
 	// Spawn tx relay task that announces new mempool txs to peers
-	let relay_nm = Arc::clone(&node_manager);
-	let relay_mempool = Arc::clone(&mempool);
+	let nm = Arc::clone(&node_manager);
+	let mp = Arc::clone(&mempool);
 	let relay_handle = tokio::spawn(async move {
-		let mut rx = relay_mempool.read().await.subscribe();
+		let mut rx = mp.read().await.subscribe();
 		loop {
 			match rx.recv().await {
 				Ok(txid) => {
@@ -385,11 +384,11 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					let inv_msg = i0coin::network::message_inv::MessageInv::new(vec![inv_item]);
 					let inv_bytes = inv_msg.to_bytes();
 
-					let writers = relay_nm.get_connected_writers();
+					let writers = nm.get_connected_writers();
 					let mut sent_to = Vec::new();
 
 					for (addr, writer) in &writers {
-						if relay_nm.peer_knows_inv(addr, &txid) {
+						if nm.peer_knows_inv(addr, &txid) {
 							continue;
 						}
 
@@ -401,7 +400,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					}
 
 					for addr in &sent_to {
-						relay_nm.mark_peer_inv_known(addr, txid);
+						nm.mark_peer_inv_known(addr, txid);
 					}
 
 					let total = writers.len();
@@ -423,9 +422,8 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	});
 
 	// Spawn block relay task that announces new tip blocks to peers
-	let block_relay_nm = Arc::clone(&node_manager);
+	let nm = Arc::clone(&node_manager);
 	let block_relay_handle = tokio::spawn(async move {
-		let mut block_announce_rx = block_announce_rx;
 		loop {
 			match block_announce_rx.recv().await {
 				Ok(block_hash) => {
@@ -436,11 +434,11 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					let inv_msg = i0coin::network::message_inv::MessageInv::new(vec![inv_item]);
 					let inv_bytes = inv_msg.to_bytes();
 
-					let writers = block_relay_nm.get_connected_writers();
+					let writers = nm.get_connected_writers();
 					let mut sent_to = Vec::new();
 
 					for (addr, writer) in &writers {
-						if block_relay_nm.peer_knows_inv(addr, &block_hash) {
+						if nm.peer_knows_inv(addr, &block_hash) {
 							continue;
 						}
 
@@ -452,7 +450,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					}
 
 					for addr in &sent_to {
-						block_relay_nm.mark_peer_inv_known(addr, block_hash);
+						nm.mark_peer_inv_known(addr, block_hash);
 					}
 
 					let total = writers.len();

@@ -609,14 +609,14 @@ pub async fn listening_start(node_manager: Arc<NodeManager>, port: u16) -> Resul
 		let address = socket_addr.ip();
 		let port = socket_addr.port();
 
-		let nm_clone: Arc<NodeManager> = Arc::clone(&node_manager);
+		let nm = Arc::clone(&node_manager);
 
-		if let Some(guard) = nm_clone.insert_incoming(address, port) {
+		if let Some(guard) = nm.insert_incoming(address, port) {
 			tokio::spawn(async move {
-				node_connection_loop(Arc::clone(&nm_clone), address, tcp_stream).await;
+				node_connection_loop(Arc::clone(&nm), address, tcp_stream).await;
 
 				// Incoming connections can't be retried (we don't know their real port)
-				nm_clone.set_state(&address, NodeState::Dead);
+				nm.set_state(&address, NodeState::Dead);
 
 				// Guard decrements incoming_count on drop, even if we panic above
 				drop(guard);
