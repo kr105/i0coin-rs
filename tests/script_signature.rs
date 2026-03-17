@@ -21,9 +21,9 @@ use i0coin::types::hash::Hash256;
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
 fn make_test_tx() -> Transaction {
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint {
 				txid: Hash256::from_bytes([0xaa; 32]),
 				index: 0,
@@ -31,12 +31,12 @@ fn make_test_tx() -> Transaction {
 			script_sig: vec![],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 50_0000_0000,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 #[test]
@@ -58,7 +58,9 @@ fn sighash_none_ignores_outputs() {
 	// NONE and ALL must produce different hashes for the same tx
 	assert_ne!(hash_none, hash_all);
 
-	tx.vout[0].value = 1;
+	if let Transaction::V1(ref mut inner) = tx {
+		inner.vout[0].value = 1;
+	}
 	let hash_none2 = signature_hash(&tx, 0, &script_code, SIGHASH_NONE);
 	// NONE ignores outputs, so changing output value doesn't change hash
 	assert_eq!(hash_none, hash_none2);
@@ -69,16 +71,18 @@ fn sighash_all_depends_on_outputs() {
 	let mut tx = make_test_tx();
 	let script_code = vec![0x76, 0xa9, 0x14];
 	let hash1 = signature_hash(&tx, 0, &script_code, SIGHASH_ALL);
-	tx.vout[0].value = 1;
+	if let Transaction::V1(ref mut inner) = tx {
+		inner.vout[0].value = 1;
+	}
 	let hash2 = signature_hash(&tx, 0, &script_code, SIGHASH_ALL);
 	assert_ne!(hash1, hash2);
 }
 
 #[test]
 fn sighash_single_bug() {
-	let tx = Transaction {
-		version: 1,
-		vin: vec![
+	let tx = Transaction::v1(
+		1,
+		vec![
 			TxIn {
 				prev_output: OutPoint {
 					txid: Hash256::from_bytes([0xaa; 32]),
@@ -96,12 +100,12 @@ fn sighash_single_bug() {
 				sequence: 0xFFFF_FFFF,
 			},
 		],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 100,
 			script_pubkey: vec![],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 	let script_code = vec![0x76];
 	let hash = signature_hash(&tx, 1, &script_code, SIGHASH_SINGLE);
 	let mut expected = [0u8; 32];
@@ -111,9 +115,9 @@ fn sighash_single_bug() {
 
 #[test]
 fn sighash_anyonecanpay_differs_from_all() {
-	let tx = Transaction {
-		version: 1,
-		vin: vec![
+	let tx = Transaction::v1(
+		1,
+		vec![
 			TxIn {
 				prev_output: OutPoint {
 					txid: Hash256::from_bytes([0xaa; 32]),
@@ -131,12 +135,12 @@ fn sighash_anyonecanpay_differs_from_all() {
 				sequence: 0xFFFF_FFFF,
 			},
 		],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 100,
 			script_pubkey: vec![],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 	let script_code = vec![0x76];
 	let hash1 = signature_hash(&tx, 0, &script_code, SIGHASH_ALL_ANYONECANPAY);
 	let hash2 = signature_hash(&tx, 0, &script_code, SIGHASH_ALL);

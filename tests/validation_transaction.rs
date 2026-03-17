@@ -10,29 +10,24 @@ use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
 /// Helper: builds a minimal valid coinbase transaction
 fn make_coinbase(scriptsig: Vec<u8>, value: i64) -> Transaction {
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: scriptsig,
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value,
 			script_pubkey: vec![0x76, 0xa9], // dummy scriptPubKey
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 /// Helper: builds a minimal valid regular transaction
 const fn make_regular_tx(inputs: Vec<TxIn>, outputs: Vec<TxOut>) -> Transaction {
-	Transaction {
-		version: 1,
-		vin: inputs,
-		vout: outputs,
-		locktime: 0,
-	}
+	Transaction::v1(1, inputs, outputs, 0)
 }
 
 /// Helper: creates a non-coinbase `TxIn` with a given txid byte and index

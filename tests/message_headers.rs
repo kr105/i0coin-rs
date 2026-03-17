@@ -74,19 +74,19 @@ fn consumes_headers() {
 }
 
 fn make_auxpow_header(nonce: u32) -> BlockHeader {
-	let coinbase_tx = Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x04, 0xff, 0xff, 0x00, 0x1d],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 5_000_000_000,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 
 	let parent_header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_600_000_000, 0x1d00_ffff, 99);
 

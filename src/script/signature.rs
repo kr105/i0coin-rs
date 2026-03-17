@@ -239,7 +239,7 @@ pub fn signature_hash(tx: &Transaction, input_idx: usize, script_code: &[u8], ha
 
 	// SIGHASH_SINGLE bug: if input_idx >= number of outputs, return the
 	// historical hardcoded hash
-	if base == 3 && input_idx >= tx.vout.len() {
+	if base == 3 && input_idx >= tx.vout().len() {
 		let mut one = [0u8; 32];
 		one[0] = 0x01;
 		return Hash256::from_bytes(one);
@@ -249,20 +249,20 @@ pub fn signature_hash(tx: &Transaction, input_idx: usize, script_code: &[u8], ha
 	let mut buf = Vec::with_capacity(256);
 
 	// Version
-	buf.extend_from_slice(&tx.version.to_le_bytes());
+	buf.extend_from_slice(&tx.version().to_le_bytes());
 
 	// Inputs
 	if anyonecanpay {
 		// Only serialize the signing input
 		write_varint(&mut buf, 1);
-		buf.extend_from_slice(tx.vin[input_idx].prev_output.txid.as_bytes());
-		buf.extend_from_slice(&tx.vin[input_idx].prev_output.index.to_le_bytes());
+		buf.extend_from_slice(tx.vin()[input_idx].prev_output.txid.as_bytes());
+		buf.extend_from_slice(&tx.vin()[input_idx].prev_output.index.to_le_bytes());
 		write_varint(&mut buf, script_code.len() as u64);
 		buf.extend_from_slice(&script_code);
-		buf.extend_from_slice(&tx.vin[input_idx].sequence.to_le_bytes());
+		buf.extend_from_slice(&tx.vin()[input_idx].sequence.to_le_bytes());
 	} else {
-		write_varint(&mut buf, tx.vin.len() as u64);
-		for (i, input) in tx.vin.iter().enumerate() {
+		write_varint(&mut buf, tx.vin().len() as u64);
+		for (i, input) in tx.vin().iter().enumerate() {
 			buf.extend_from_slice(input.prev_output.txid.as_bytes());
 			buf.extend_from_slice(&input.prev_output.index.to_le_bytes());
 
@@ -295,7 +295,7 @@ pub fn signature_hash(tx: &Transaction, input_idx: usize, script_code: &[u8], ha
 		3 => {
 			// SINGLE: outputs up to and including input_idx
 			write_varint(&mut buf, (input_idx + 1) as u64);
-			for (i, output) in tx.vout.iter().enumerate() {
+			for (i, output) in tx.vout().iter().enumerate() {
 				match i.cmp(&input_idx) {
 					Ordering::Less => {
 						// Blank output: value -1, empty script
@@ -313,8 +313,8 @@ pub fn signature_hash(tx: &Transaction, input_idx: usize, script_code: &[u8], ha
 		}
 		_ => {
 			// ALL (and any unknown base type): serialize all outputs
-			write_varint(&mut buf, tx.vout.len() as u64);
-			for output in &tx.vout {
+			write_varint(&mut buf, tx.vout().len() as u64);
+			for output in tx.vout() {
 				buf.extend_from_slice(&output.value.to_le_bytes());
 				write_varint(&mut buf, output.script_pubkey.len() as u64);
 				buf.extend_from_slice(&output.script_pubkey);
@@ -323,7 +323,7 @@ pub fn signature_hash(tx: &Transaction, input_idx: usize, script_code: &[u8], ha
 	}
 
 	// Locktime
-	buf.extend_from_slice(&tx.locktime.to_le_bytes());
+	buf.extend_from_slice(&tx.locktime().to_le_bytes());
 
 	// Hash type as 4-byte LE u32 (raw byte, not normalized)
 	buf.extend_from_slice(&u32::from(hash_type).to_le_bytes());

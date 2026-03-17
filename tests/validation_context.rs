@@ -59,19 +59,19 @@ fn coinbase_with_height(height: u32, value: i64) -> Transaction {
 	while script_sig.len() < 2 {
 		script_sig.push(0x00);
 	}
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig,
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 fn make_block(version: i32, timestamp: u32, height: u32, value: i64) -> Block {

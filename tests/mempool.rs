@@ -20,9 +20,9 @@ fn test_chainstate(dir: &Path) -> Arc<ChainState> {
 
 /// Creates a simple transaction spending the given outpoint
 fn make_tx(inputs: Vec<OutPoint>, outputs: Vec<i64>) -> Transaction {
-	Transaction {
-		version: 1,
-		vin: inputs
+	Transaction::v1(
+		1,
+		inputs
 			.into_iter()
 			.map(|prev_output| TxIn {
 				prev_output,
@@ -30,15 +30,15 @@ fn make_tx(inputs: Vec<OutPoint>, outputs: Vec<i64>) -> Transaction {
 				sequence: 0xFFFF_FFFF,
 			})
 			.collect(),
-		vout: outputs
+		outputs
 			.into_iter()
 			.map(|value| TxOut {
 				value,
 				script_pubkey: vec![0x51], // OP_TRUE for testing
 			})
 			.collect(),
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 const fn dummy_block_header() -> BlockHeader {
@@ -78,19 +78,19 @@ fn accept_rejects_coinbase() {
 	let cs = test_chainstate(dir.path());
 	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
-	let coinbase = Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	let coinbase = Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x04, 0x00, 0x00, 0x00],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 50_0000_0000,
 			script_pubkey: vec![0x51],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 
 	let result = mempool.accept_tx(coinbase, &cs);
 	assert!(result.is_err(), "coinbase should be rejected");

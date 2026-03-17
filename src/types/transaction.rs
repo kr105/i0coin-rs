@@ -21,6 +21,9 @@ const MAX_TX_SIZE: usize = 1_000_000;
 /// by legitimate transactions
 const MAX_TX_IN_OUT: u64 = 25_000;
 
+/// Maximum number of data inputs in a V2 transaction
+const MAX_DATA_INPUTS: u64 = 256;
+
 /// A reference to a specific output of a previous transaction
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OutPoint {
@@ -172,12 +175,11 @@ impl TxOut {
 	}
 }
 
-/// A i0coin transaction (basic format, no witness)
+/// V1 transaction format: `version | vin[] | vout[] | locktime`
 ///
-/// i0coin has not activated segwit, so only the basic serialization is needed:
-/// `version | vin_count | vin[] | vout_count | vout[] | locktime`
+/// The original Bitcoin-derived format. No witness, no data inputs
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Transaction {
+pub struct V1Transaction {
 	/// Transaction format version
 	pub version: i32,
 	/// List of inputs
@@ -188,7 +190,7 @@ pub struct Transaction {
 	pub locktime: u32,
 }
 
-impl Transaction {
+impl V1Transaction {
 	/// Serializes the transaction to bytes
 	pub fn to_bytes(&self) -> Vec<u8> {
 		let mut bytes = Vec::with_capacity(64);
@@ -211,32 +213,13 @@ impl Transaction {
 		bytes
 	}
 
-	/// Deserializes a transaction from a byte slice
-	///
-	/// Validates that the total size does not exceed `MAX_TX_SIZE` (1MB)
-	pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-		if bytes.len() > MAX_TX_SIZE {
-			return Err(anyhow!(
-				"transaction too large: {} bytes, max {MAX_TX_SIZE}",
-				bytes.len()
-			));
-		}
-		let mut cursor = Cursor::new(bytes);
-		Self::from_cursor(&mut cursor)
-	}
-
-	/// Deserializes a transaction from a cursor
-	///
-	/// Does not enforce `MAX_TX_SIZE` -- the caller (block parser) manages total size
-	pub fn from_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
-		let version = cursor.read_i32::<LittleEndian>().context("failed to read tx version")?;
-
+	/// Deserializes a V1 transaction from a cursor (version already consumed)
+	fn from_cursor_after_version(version: i32, cursor: &mut Cursor<&[u8]>) -> Result<Self> {
 		let vin_count = decode_varint(cursor).context("failed to read vin count")?;
 		if vin_count > MAX_TX_IN_OUT {
 			return Err(anyhow!("vin count {vin_count} exceeds maximum {MAX_TX_IN_OUT}"));
 		}
 
-		// vin_count validated <= MAX_TX_IN_OUT, safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let mut vin = Vec::with_capacity(vin_count as usize);
 		for _ in 0..vin_count {
@@ -266,21 +249,309 @@ impl Transaction {
 		})
 	}
 
-	/// Computes the transaction ID (double SHA-256 of the serialized transaction)
-	// TODO(v2): dispatch through Hasher trait when V2 switches to BLAKE3
+	/// Computes the transaction ID (double SHA-256)
 	pub fn txid(&self) -> Hash256 {
 		double_sha256(&self.to_bytes())
 	}
 
 	/// Returns true if this is a coinbase transaction
-	///
-	/// A coinbase has exactly one input whose `prev_output` is the null
-	/// outpoint (zero hash, index 0xFFFFFFFF)
 	pub fn is_coinbase(&self) -> bool {
 		self.vin.len() == 1
 			&& self
 				.vin
 				.first()
 				.is_some_and(|input| input.prev_output == OutPoint::COINBASE)
+	}
+}
+
+/// V2 transaction format: `version | vin[] | vout[] | data_inputs[] | locktime`
+///
+/// Extends V1 with data inputs (read-only UTXO references for introspection).
+/// See `docs/transaction_v2.md` for the full specification
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V2Transaction {
+	/// Transaction format version (must be 2)
+	pub version: i32,
+	/// Maximum base fee for CPU dimension (`u32::MAX` = no limit)
+	pub max_fee_cpu: u32,
+	/// Maximum base fee for storage dimension (`u32::MAX` = no limit)
+	pub max_fee_storage: u32,
+	/// Maximum base fee for bandwidth dimension (`u32::MAX` = no limit)
+	pub max_fee_bandwidth: u32,
+	/// List of inputs
+	pub vin: Vec<TxIn>,
+	/// List of outputs
+	pub vout: Vec<TxOut>,
+	/// Read-only UTXO references for introspection
+	pub data_inputs: Vec<OutPoint>,
+	/// Block height or timestamp after which this tx is valid
+	pub locktime: u32,
+}
+
+impl V2Transaction {
+	/// Serializes the transaction to bytes
+	pub fn to_bytes(&self) -> Vec<u8> {
+		let mut bytes = Vec::with_capacity(80);
+		bytes.extend_from_slice(&self.version.to_le_bytes());
+		bytes.extend_from_slice(&self.max_fee_cpu.to_le_bytes());
+		bytes.extend_from_slice(&self.max_fee_storage.to_le_bytes());
+		bytes.extend_from_slice(&self.max_fee_bandwidth.to_le_bytes());
+
+		#[allow(clippy::cast_possible_truncation)]
+		write_varint(&mut bytes, self.vin.len() as u64);
+		for input in &self.vin {
+			bytes.extend_from_slice(&input.to_bytes());
+		}
+
+		#[allow(clippy::cast_possible_truncation)]
+		write_varint(&mut bytes, self.vout.len() as u64);
+		for output in &self.vout {
+			bytes.extend_from_slice(&output.to_bytes());
+		}
+
+		#[allow(clippy::cast_possible_truncation)]
+		write_varint(&mut bytes, self.data_inputs.len() as u64);
+		for di in &self.data_inputs {
+			bytes.extend_from_slice(&di.to_bytes());
+		}
+
+		bytes.extend_from_slice(&self.locktime.to_le_bytes());
+		bytes
+	}
+
+	/// Deserializes a V2 transaction from a cursor (version already consumed)
+	fn from_cursor_after_version(version: i32, cursor: &mut Cursor<&[u8]>) -> Result<Self> {
+		let max_fee_cpu = cursor
+			.read_u32::<LittleEndian>()
+			.context("failed to read v2 max_fee_cpu")?;
+		let max_fee_storage = cursor
+			.read_u32::<LittleEndian>()
+			.context("failed to read v2 max_fee_storage")?;
+		let max_fee_bandwidth = cursor
+			.read_u32::<LittleEndian>()
+			.context("failed to read v2 max_fee_bandwidth")?;
+
+		let vin_count = decode_varint(cursor).context("failed to read vin count")?;
+		if vin_count > MAX_TX_IN_OUT {
+			return Err(anyhow!("vin count {vin_count} exceeds maximum {MAX_TX_IN_OUT}"));
+		}
+
+		#[allow(clippy::cast_possible_truncation)]
+		let mut vin = Vec::with_capacity(vin_count as usize);
+		for _ in 0..vin_count {
+			vin.push(TxIn::from_cursor(cursor)?);
+		}
+
+		let vout_count = decode_varint(cursor).context("failed to read vout count")?;
+		if vout_count > MAX_TX_IN_OUT {
+			return Err(anyhow!("vout count {vout_count} exceeds maximum {MAX_TX_IN_OUT}"));
+		}
+
+		#[allow(clippy::cast_possible_truncation)]
+		let mut vout = Vec::with_capacity(vout_count as usize);
+		for _ in 0..vout_count {
+			vout.push(TxOut::from_cursor(cursor)?);
+		}
+
+		let data_in_count = decode_varint(cursor).context("failed to read data_in count")?;
+		if data_in_count > MAX_DATA_INPUTS {
+			return Err(anyhow!(
+				"data_in count {data_in_count} exceeds maximum {MAX_DATA_INPUTS}"
+			));
+		}
+
+		#[allow(clippy::cast_possible_truncation)]
+		let mut data_inputs = Vec::with_capacity(data_in_count as usize);
+		for _ in 0..data_in_count {
+			data_inputs.push(OutPoint::from_cursor(cursor)?);
+		}
+
+		let locktime = cursor
+			.read_u32::<LittleEndian>()
+			.context("failed to read tx locktime")?;
+
+		Ok(Self {
+			version,
+			max_fee_cpu,
+			max_fee_storage,
+			max_fee_bandwidth,
+			vin,
+			vout,
+			data_inputs,
+			locktime,
+		})
+	}
+
+	/// Computes the transaction ID (BLAKE3 of the full serialized transaction)
+	pub fn txid(&self) -> Hash256 {
+		Hash256::from_bytes(*blake3::hash(&self.to_bytes()).as_bytes())
+	}
+
+	/// Returns true if this is a coinbase transaction
+	pub fn is_coinbase(&self) -> bool {
+		self.vin.len() == 1
+			&& self
+				.vin
+				.first()
+				.is_some_and(|input| input.prev_output == OutPoint::COINBASE)
+	}
+}
+
+/// A transaction with version-based dispatch
+///
+/// V1 transactions use the original Bitcoin format. V2 transactions extend
+/// the format with data inputs. The parser dispatches based on the version
+/// field: version 2 parses as V2, all other versions parse as V1.
+/// Post-fork consensus rejects versions other than 1 and 2
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Transaction {
+	/// Pre-fork transaction format
+	V1(V1Transaction),
+	/// Post-fork transaction format with data inputs
+	V2(V2Transaction),
+}
+
+impl Transaction {
+	/// Creates a V1 transaction
+	pub const fn v1(version: i32, vin: Vec<TxIn>, vout: Vec<TxOut>, locktime: u32) -> Self {
+		Self::V1(V1Transaction {
+			version,
+			vin,
+			vout,
+			locktime,
+		})
+	}
+
+	/// Creates a V2 transaction with no fee caps and empty data inputs
+	pub const fn v2(vin: Vec<TxIn>, vout: Vec<TxOut>, locktime: u32) -> Self {
+		Self::V2(V2Transaction {
+			version: 2,
+			max_fee_cpu: u32::MAX,
+			max_fee_storage: u32::MAX,
+			max_fee_bandwidth: u32::MAX,
+			vin,
+			vout,
+			data_inputs: Vec::new(),
+			locktime,
+		})
+	}
+
+	/// Transaction format version
+	pub const fn version(&self) -> i32 {
+		match self {
+			Self::V1(tx) => tx.version,
+			Self::V2(tx) => tx.version,
+		}
+	}
+
+	/// List of inputs
+	pub fn vin(&self) -> &[TxIn] {
+		match self {
+			Self::V1(tx) => &tx.vin,
+			Self::V2(tx) => &tx.vin,
+		}
+	}
+
+	/// List of outputs
+	pub fn vout(&self) -> &[TxOut] {
+		match self {
+			Self::V1(tx) => &tx.vout,
+			Self::V2(tx) => &tx.vout,
+		}
+	}
+
+	/// Block height or timestamp after which this tx is valid
+	pub const fn locktime(&self) -> u32 {
+		match self {
+			Self::V1(tx) => tx.locktime,
+			Self::V2(tx) => tx.locktime,
+		}
+	}
+
+	/// Read-only UTXO references (empty for V1)
+	pub fn data_inputs(&self) -> &[OutPoint] {
+		match self {
+			Self::V1(_) => &[],
+			Self::V2(tx) => &tx.data_inputs,
+		}
+	}
+
+	/// Serializes the transaction to bytes
+	pub fn to_bytes(&self) -> Vec<u8> {
+		match self {
+			Self::V1(tx) => tx.to_bytes(),
+			Self::V2(tx) => tx.to_bytes(),
+		}
+	}
+
+	/// Computes the transaction ID
+	///
+	/// V1 uses double SHA-256, V2 uses BLAKE3
+	pub fn txid(&self) -> Hash256 {
+		match self {
+			Self::V1(tx) => tx.txid(),
+			Self::V2(tx) => tx.txid(),
+		}
+	}
+
+	/// Returns true if this is a coinbase transaction
+	pub fn is_coinbase(&self) -> bool {
+		match self {
+			Self::V1(tx) => tx.is_coinbase(),
+			Self::V2(tx) => tx.is_coinbase(),
+		}
+	}
+
+	/// Deserializes a transaction from a byte slice as V1 format
+	///
+	/// Validates that the total size does not exceed `MAX_TX_SIZE` (1MB)
+	pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+		if bytes.len() > MAX_TX_SIZE {
+			return Err(anyhow!(
+				"transaction too large: {} bytes, max {MAX_TX_SIZE}",
+				bytes.len()
+			));
+		}
+		let mut cursor = Cursor::new(bytes);
+		Self::from_cursor(&mut cursor)
+	}
+
+	/// Deserializes a transaction from a byte slice with V2 format dispatch
+	///
+	/// Only use for post-fork data. Version 2 -> V2 path, otherwise V1
+	pub fn from_v2_bytes(bytes: &[u8]) -> Result<Self> {
+		if bytes.len() > MAX_TX_SIZE {
+			return Err(anyhow!(
+				"transaction too large: {} bytes, max {MAX_TX_SIZE}",
+				bytes.len()
+			));
+		}
+		let mut cursor = Cursor::new(bytes);
+		Self::from_v2_cursor(&mut cursor)
+	}
+
+	/// Deserializes a transaction from a cursor as V1 format
+	///
+	/// All transactions are parsed as V1 regardless of version field.
+	/// V2 dispatch is activated at the consensus layer when the fork is
+	/// active, using [`from_v2_cursor`] instead. This prevents breaking
+	/// sync on existing V1 chains where version=2 transactions (BIP-68)
+	/// use the V1 wire format
+	pub fn from_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
+		let version = cursor.read_i32::<LittleEndian>().context("failed to read tx version")?;
+		Ok(Self::V1(V1Transaction::from_cursor_after_version(version, cursor)?))
+	}
+
+	/// Deserializes a transaction from a cursor with V2 format dispatch
+	///
+	/// Version 2 -> V2 path (reads `data_inputs` between vout and locktime).
+	/// All other versions -> V1 path. Only call this for post-fork blocks
+	pub fn from_v2_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
+		let version = cursor.read_i32::<LittleEndian>().context("failed to read tx version")?;
+		if version == 2 {
+			Ok(Self::V2(V2Transaction::from_cursor_after_version(version, cursor)?))
+		} else {
+			Ok(Self::V1(V1Transaction::from_cursor_after_version(version, cursor)?))
+		}
 	}
 }

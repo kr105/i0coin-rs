@@ -68,19 +68,19 @@ fn make_coinbase(height: u32, value: i64) -> Transaction {
 		script_sig.push((height >> 16) as u8);
 	}
 
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig,
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value,
 			script_pubkey: vec![0x76, 0xa9, 0x14],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 fn make_block(prev_hash: Hash256, nonce: u32, txs: Vec<Transaction>) -> Block {
@@ -92,9 +92,9 @@ fn make_block(prev_hash: Hash256, nonce: u32, txs: Vec<Transaction>) -> Block {
 
 /// Creates a simple test transaction spending the given inputs
 fn make_tx(inputs: Vec<OutPoint>, outputs: Vec<i64>) -> Transaction {
-	Transaction {
-		version: 1,
-		vin: inputs
+	Transaction::v1(
+		1,
+		inputs
 			.into_iter()
 			.map(|prev_output| TxIn {
 				prev_output,
@@ -102,15 +102,15 @@ fn make_tx(inputs: Vec<OutPoint>, outputs: Vec<i64>) -> Transaction {
 				sequence: 0xFFFF_FFFF,
 			})
 			.collect(),
-		vout: outputs
+		outputs
 			.into_iter()
 			.map(|value| TxOut {
 				value,
 				script_pubkey: vec![0x51], // OP_TRUE
 			})
 			.collect(),
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 /// Inserts a UTXO directly into the chainstate database for testing

@@ -15,25 +15,25 @@ const fn dummy_header() -> BlockHeader {
 }
 
 fn coinbase_tx() -> Transaction {
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x04, 0xff, 0xff, 0x00, 0x1d],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 50_0000_0000,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 fn regular_tx() -> Transaction {
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint {
 				txid: Hash256::from_bytes([0xAA; 32]),
 				index: 0,
@@ -41,12 +41,12 @@ fn regular_tx() -> Transaction {
 			script_sig: vec![0x48, 0x30],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 1_0000_0000,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 #[test]
@@ -104,19 +104,19 @@ fn reject_multiple_coinbases() {
 fn reject_block_exceeding_weight() {
 	// A tx with a 1_000_001 byte script_pubkey produces a block well over
 	// the 4M weight limit (serialized size * 4)
-	let big_tx = Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	let big_tx = Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x04, 0xff, 0xff, 0x00, 0x1d],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 50_0000_0000,
 			script_pubkey: vec![0u8; 1_000_001],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 	let block = Block {
 		header: dummy_header(),
 		transactions: vec![big_tx],

@@ -17,19 +17,19 @@ use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
 /// Builds a minimal `AuxPow` with synthetic data for testing parsing
 fn make_test_auxpow() -> AuxPow {
-	let coinbase_tx = Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x04, 0xff, 0xff, 0x00, 0x1d],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 5_000_000_000,
 			script_pubkey: vec![0x76, 0xa9, 0x14],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 
 	let parent_header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_600_000_000, 0x1d00_ffff, 12345);
 
@@ -53,9 +53,9 @@ fn auxpow_roundtrip() {
 	let mut cursor = Cursor::new(bytes.as_slice());
 	let decoded = AuxPow::from_cursor(&mut cursor).unwrap();
 
-	assert_eq!(decoded.coinbase_tx.version, auxpow.coinbase_tx.version);
-	assert_eq!(decoded.coinbase_tx.vin.len(), auxpow.coinbase_tx.vin.len());
-	assert_eq!(decoded.coinbase_tx.vout.len(), auxpow.coinbase_tx.vout.len());
+	assert_eq!(decoded.coinbase_tx.version(), auxpow.coinbase_tx.version());
+	assert_eq!(decoded.coinbase_tx.vin().len(), auxpow.coinbase_tx.vin().len());
+	assert_eq!(decoded.coinbase_tx.vout().len(), auxpow.coinbase_tx.vout().len());
 	assert_eq!(decoded.parent_block_hash, auxpow.parent_block_hash);
 	assert_eq!(decoded.coinbase_branch.len(), auxpow.coinbase_branch.len());
 	assert_eq!(decoded.coinbase_index, auxpow.coinbase_index);

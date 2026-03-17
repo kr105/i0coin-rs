@@ -40,36 +40,36 @@ fn make_coinbase(height: u32, value: i64) -> Transaction {
 		script_sig.push((height >> 16) as u8);
 	}
 
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig,
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value,
 			script_pubkey: vec![0x76, 0xa9, 0x14], // dummy P2PKH prefix
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 /// Creates a simple spending transaction with one input and one output
 fn make_spend_tx(outpoint: OutPoint, value: i64) -> Transaction {
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: outpoint,
 			script_sig: vec![0x00], // dummy sig
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value,
 			script_pubkey: vec![0x76, 0xa9, 0x14],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 /// Creates a block with the given previous hash and transactions

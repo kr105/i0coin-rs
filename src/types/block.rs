@@ -406,11 +406,20 @@ impl BlockHeader {
 
 	/// Computes the identity hash of this block header
 	///
-	/// Currently uses double SHA-256 for all variants. V2 will switch to
-	/// BLAKE3 via `Hasher` trait dispatch once the consensus pipeline is wired
-	// TODO(v2): dispatch through Hasher trait
+	/// V1 uses double SHA-256. V2 is not yet wired through the `Hasher` trait
+	/// and will panic -- callers must use `ConsensusProfile::hasher` for V2.
+	///
+	/// # Panics
+	///
+	/// Panics if called on a V2 header. V2 hashing requires `Hasher` trait
+	/// dispatch which is not yet connected
+	// TODO(v2): dispatch through `Hasher` trait instead of panicking
+	#[allow(clippy::panic)] // deliberate: V2 block_hash is a programming error until dispatch is wired
 	pub fn block_hash(&self) -> Hash256 {
-		double_sha256(&self.to_bytes())
+		match self {
+			Self::V1(_) => double_sha256(&self.to_bytes()),
+			Self::V2(_) => panic!("V2 block_hash requires Hasher trait dispatch (not yet wired)"),
+		}
 	}
 }
 

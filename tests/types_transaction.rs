@@ -25,7 +25,7 @@ fn sample_txin() -> TxIn {
 
 fn sample_txout() -> TxOut {
 	TxOut {
-		value: 50_0000_0000, // 50 CAT
+		value: 50_0000_0000,
 		script_pubkey: vec![0x76, 0xa9, 0x14, 0x01, 0x02, 0x03],
 	}
 }
@@ -75,33 +75,23 @@ fn txout_roundtrip() {
 
 #[test]
 fn transaction_roundtrip() {
-	let tx = Transaction {
-		version: 1,
-		vin: vec![sample_txin()],
-		vout: vec![sample_txout(), sample_txout()],
-		locktime: 0,
-	};
+	let tx = Transaction::v1(1, vec![sample_txin()], vec![sample_txout(), sample_txout()], 0);
 
 	let bytes = tx.to_bytes();
 	let decoded = Transaction::from_bytes(&bytes).unwrap();
 
-	assert_eq!(decoded.version, 1);
-	assert_eq!(decoded.vin.len(), 1);
-	assert_eq!(decoded.vout.len(), 2);
-	assert_eq!(decoded.locktime, 0);
-	assert_eq!(decoded.vin[0].script_sig, tx.vin[0].script_sig);
-	assert_eq!(decoded.vout[0].value, tx.vout[0].value);
-	assert_eq!(decoded.vout[1].script_pubkey, tx.vout[1].script_pubkey);
+	assert_eq!(decoded.version(), 1);
+	assert_eq!(decoded.vin().len(), 1);
+	assert_eq!(decoded.vout().len(), 2);
+	assert_eq!(decoded.locktime(), 0);
+	assert_eq!(decoded.vin()[0].script_sig, tx.vin()[0].script_sig);
+	assert_eq!(decoded.vout()[0].value, tx.vout()[0].value);
+	assert_eq!(decoded.vout()[1].script_pubkey, tx.vout()[1].script_pubkey);
 }
 
 #[test]
 fn transaction_txid_deterministic() {
-	let tx = Transaction {
-		version: 1,
-		vin: vec![sample_txin()],
-		vout: vec![sample_txout()],
-		locktime: 0,
-	};
+	let tx = Transaction::v1(1, vec![sample_txin()], vec![sample_txout()], 0);
 	let id1 = tx.txid();
 	let id2 = tx.txid();
 	assert_eq!(id1, id2);
@@ -111,22 +101,14 @@ fn transaction_txid_deterministic() {
 fn transaction_rejects_oversized_script() {
 	// Build a txin with a script > 10KB
 	let mut bytes = Vec::new();
-	// version
 	bytes.extend_from_slice(&1i32.to_le_bytes());
-	// vin count = 1
 	bytes.push(1);
-	// outpoint (36 bytes)
 	bytes.extend_from_slice(&[0u8; 36]);
-	// script length = 10001 (varint: 0xFD followed by u16 LE)
 	bytes.push(0xFD);
 	bytes.extend_from_slice(&10001u16.to_le_bytes());
-	// script bytes (10001 zeros)
 	bytes.extend_from_slice(&vec![0u8; 10001]);
-	// sequence
 	bytes.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
-	// vout count = 0
 	bytes.push(0);
-	// locktime
 	bytes.extend_from_slice(&0u32.to_le_bytes());
 
 	let result = Transaction::from_bytes(&bytes);
@@ -135,7 +117,6 @@ fn transaction_rejects_oversized_script() {
 
 #[test]
 fn transaction_rejects_oversized_bytes() {
-	// from_bytes rejects input larger than MAX_TX_SIZE (1MB)
 	let bytes = vec![0u8; 1_000_001];
 	let result = Transaction::from_bytes(&bytes);
 	assert!(result.is_err());
@@ -144,41 +125,36 @@ fn transaction_rejects_oversized_bytes() {
 #[test]
 fn transaction_empty_inputs() {
 	// Zero vin is valid at the deserialization layer (consensus validates later)
-	let tx = Transaction {
-		version: 1,
-		vin: vec![],
-		vout: vec![sample_txout()],
-		locktime: 0,
-	};
+	let tx = Transaction::v1(1, vec![], vec![sample_txout()], 0);
 	let bytes = tx.to_bytes();
 	let decoded = Transaction::from_bytes(&bytes).unwrap();
-	assert!(decoded.vin.is_empty());
-	assert_eq!(decoded.vout.len(), 1);
+	assert!(decoded.vin().is_empty());
+	assert_eq!(decoded.vout().len(), 1);
 }
 
 #[test]
 fn is_coinbase_true_for_coinbase_tx() {
-	let tx = Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	let tx = Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x04, 0xff, 0xff, 0x00, 0x1d],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 50_0000_0000,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 	assert!(tx.is_coinbase());
 }
 
 #[test]
 fn is_coinbase_false_for_regular_tx() {
-	let tx = Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	let tx = Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint {
 				txid: Hash256::from_bytes([0xAA; 32]),
 				index: 0,
@@ -186,20 +162,20 @@ fn is_coinbase_false_for_regular_tx() {
 			script_sig: vec![0x48],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 1_0000_0000,
 			script_pubkey: vec![0x76],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 	assert!(!tx.is_coinbase());
 }
 
 #[test]
 fn is_coinbase_false_for_multiple_inputs() {
-	let tx = Transaction {
-		version: 1,
-		vin: vec![
+	let tx = Transaction::v1(
+		1,
+		vec![
 			TxIn {
 				prev_output: OutPoint::COINBASE,
 				script_sig: vec![0x04],
@@ -214,11 +190,22 @@ fn is_coinbase_false_for_multiple_inputs() {
 				sequence: 0xFFFF_FFFF,
 			},
 		],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 1_0000_0000,
 			script_pubkey: vec![0x76],
 		}],
-		locktime: 0,
-	};
+		0,
+	);
 	assert!(!tx.is_coinbase());
+}
+
+#[test]
+fn transaction_enum_accessors() {
+	let tx = Transaction::v1(1, vec![sample_txin()], vec![sample_txout()], 0);
+	assert_eq!(tx.version(), 1);
+	assert_eq!(tx.vin().len(), 1);
+	assert_eq!(tx.vout().len(), 1);
+	assert_eq!(tx.locktime(), 0);
+	assert!(!tx.is_coinbase());
+	assert!(tx.data_inputs().is_empty());
 }

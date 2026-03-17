@@ -438,7 +438,7 @@ fn handle_getblock<'a>(
 /// Formats a transaction as a verbose JSON object for `getblock` verbosity 2
 fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Value {
 	let vin: Vec<Value> = tx
-		.vin
+		.vin()
 		.iter()
 		.map(|input| {
 			if tx.is_coinbase() {
@@ -460,7 +460,7 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 		.collect();
 
 	let vout: Vec<Value> = tx
-		.vout
+		.vout()
 		.iter()
 		.enumerate()
 		.map(|(n, output)| {
@@ -476,10 +476,10 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 
 	json!({
 		"txid": tx.txid().to_string(),
-		"version": tx.version,
+		"version": tx.version(),
 		"vin": vin,
 		"vout": vout,
-		"locktime": tx.locktime,
+		"locktime": tx.locktime(),
 	})
 }
 

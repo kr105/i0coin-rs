@@ -186,7 +186,7 @@ impl AuxPow {
 		// the root hash in the coinbase input script
 		let script = &self
 			.coinbase_tx
-			.vin
+			.vin()
 			.first()
 			.ok_or_else(|| anyhow!("auxpow coinbase has no inputs"))?
 			.script_sig;

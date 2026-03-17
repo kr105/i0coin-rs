@@ -239,19 +239,19 @@ impl ChainState {
 				let txid = tx.txid();
 
 				if tx.is_coinbase() {
-					insert_outputs(&mut utxo_table, &txid, &tx.vout, height, true)?;
-					total_outputs = total_outputs.saturating_add(tx.vout.len());
+					insert_outputs(&mut utxo_table, &txid, tx.vout(), height, true)?;
+					total_outputs = total_outputs.saturating_add(tx.vout().len());
 				} else {
-					anyhow::ensure!(!tx.vin.is_empty(), "non-coinbase transaction {txid} has no inputs");
+					anyhow::ensure!(!tx.vin().is_empty(), "non-coinbase transaction {txid} has no inputs");
 
 					// Process non-coinbase transaction
 					let mut tx_undo = TxUndo {
-						spent_outputs: Vec::with_capacity(tx.vin.len()),
+						spent_outputs: Vec::with_capacity(tx.vin().len()),
 					};
 					let mut input_sum: i64 = 0;
 
 					// Spend inputs
-					for input in &tx.vin {
+					for input in tx.vin() {
 						let key = outpoint_to_key(&input.prev_output);
 						let coin_guard = utxo_table.get(&key).context("failed to look up utxo")?.ok_or_else(|| {
 							anyhow::anyhow!(
@@ -292,12 +292,12 @@ impl ChainState {
 							.par_iter()
 							.enumerate()
 							.try_for_each(|(input_idx, coin)| {
-								// spent_outputs has exactly tx.vin.len() entries, so input_idx is always valid
+								// spent_outputs has exactly tx.vin().len() entries, so input_idx is always valid
 								#[allow(clippy::indexing_slicing)]
 								self.profile
 									.script_config
 									.verify_script(
-										&tx.vin[input_idx].script_sig,
+										&tx.vin()[input_idx].script_sig,
 										&coin.tx_out.script_pubkey,
 										tx,
 										input_idx,
@@ -308,19 +308,19 @@ impl ChainState {
 										)
 									})
 							})?;
-						scripts_verified = scripts_verified.saturating_add(tx.vin.len());
+						scripts_verified = scripts_verified.saturating_add(tx.vin().len());
 					}
 
 					// Sum outputs
 					let mut output_sum: i64 = 0;
-					for output in &tx.vout {
+					for output in tx.vout() {
 						output_sum = output_sum
 							.checked_add(output.value)
 							.ok_or_else(|| anyhow::anyhow!("output value sum overflow"))?;
 					}
 
-					total_inputs = total_inputs.saturating_add(tx.vin.len());
-					total_outputs = total_outputs.saturating_add(tx.vout.len());
+					total_inputs = total_inputs.saturating_add(tx.vin().len());
+					total_outputs = total_outputs.saturating_add(tx.vout().len());
 					total_input_value = total_input_value.saturating_add(input_sum);
 					total_output_value = total_output_value.saturating_add(output_sum);
 
@@ -335,7 +335,7 @@ impl ChainState {
 						.checked_add(fee)
 						.ok_or_else(|| anyhow::anyhow!("total fee overflow"))?;
 
-					insert_outputs(&mut utxo_table, &txid, &tx.vout, height, false)?;
+					insert_outputs(&mut utxo_table, &txid, tx.vout(), height, false)?;
 
 					block_undo.tx_undos.push(tx_undo);
 				}
@@ -345,7 +345,7 @@ impl ChainState {
 		// Verify coinbase value
 		if let Some(coinbase) = block.transactions.first() {
 			let mut coinbase_value: i64 = 0;
-			for output in &coinbase.vout {
+			for output in coinbase.vout() {
 				coinbase_value = coinbase_value
 					.checked_add(output.value)
 					.ok_or_else(|| anyhow::anyhow!("coinbase value sum overflow"))?;
@@ -469,7 +469,7 @@ impl ChainState {
 				let txid = tx.txid();
 
 				// Remove outputs added by this tx
-				for (vout_idx, _output) in tx.vout.iter().enumerate() {
+				for (vout_idx, _output) in tx.vout().iter().enumerate() {
 					let outpoint = OutPoint {
 						txid,
 						#[allow(clippy::cast_possible_truncation)] // vout index fits u32
@@ -494,7 +494,7 @@ impl ChainState {
 						.get(undo_idx)
 						.ok_or_else(|| anyhow::anyhow!("missing tx undo at index {undo_idx}"))?;
 
-					for (input_idx, input) in tx.vin.iter().enumerate() {
+					for (input_idx, input) in tx.vin().iter().enumerate() {
 						let coin = tx_undo
 							.spent_outputs
 							.get(input_idx)

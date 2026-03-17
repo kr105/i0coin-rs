@@ -40,9 +40,9 @@ pub fn pubkey_hash(pubkey: &[u8]) -> Vec<u8> {
 
 /// Build a simple spending transaction with one input and one output
 pub fn make_tx() -> Transaction {
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint {
 				txid: Hash256::from_bytes([0xaa; 32]),
 				index: 0,
@@ -50,12 +50,12 @@ pub fn make_tx() -> Transaction {
 			script_sig: vec![],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 49_0000_0000,
 			script_pubkey: vec![],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 /// Build a P2PKH scriptPubKey for a given public key

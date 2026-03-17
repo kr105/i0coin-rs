@@ -249,9 +249,9 @@ fn block_2547_tx_verifies() {
 		prev_txid[31 - i] = u8::from_str_radix(std::str::from_utf8(chunk).unwrap(), 16).unwrap();
 	}
 
-	let tx = Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	let tx = Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint {
 				txid: Hash256::from_bytes(prev_txid),
 				index: 0,
@@ -259,7 +259,7 @@ fn block_2547_tx_verifies() {
 			script_sig: script_sig.clone(),
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![
+		vec![
 			TxOut {
 				value: 907_593_428, // 9.07593428 CAT
 				script_pubkey: vec![
@@ -275,8 +275,8 @@ fn block_2547_tx_verifies() {
 				],
 			},
 		],
-		locktime: 0,
-	};
+		0,
+	);
 
 	// Verify txid matches to confirm correct tx construction
 	assert_eq!(

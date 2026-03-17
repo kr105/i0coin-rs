@@ -188,21 +188,20 @@ fn path_independence() {
 	assert_eq!(bits_a, bits_b, "fixed anchor should give path independence");
 }
 
-/// First block after anchor should work correctly
+/// On-time block `anchor+1`, then computing target for `anchor+2`
+/// `height_delta` = 1, ideal = 90, `time_delta` = 90 -> exponent = 0 -> no change
 #[test]
-fn first_block_after_anchor() {
+fn on_time_second_block_after_anchor() {
 	let params = ConsensusParams::mainnet();
 	let v2diff = V2Difficulty::new(test_asert_params());
 
 	let mut chain = MockChain::new();
 	chain.insert(ANCHOR_HEIGHT, ANCHOR_TIME, ANCHOR_BITS);
 
-	// Block anchor+1 with exactly on-time timestamp
-	let next = ANCHOR_HEIGHT + 1;
-	// For the first block: parent is anchor itself, height_delta = 1
-	// ideal_time = 90*1 = 90, time_delta = 90, exponent = 0 -> no change
-	chain.insert(next, ANCHOR_TIME + 90, ANCHOR_BITS);
-	let new_bits = v2diff.next_work_required(next + 1, &chain, &params).unwrap();
+	// Block anchor+1 arrives exactly on time (90s after anchor)
+	chain.insert(ANCHOR_HEIGHT + 1, ANCHOR_TIME + 90, ANCHOR_BITS);
+	// Compute target for anchor+2: height_delta = 1, time_delta = 90, exponent = 0
+	let new_bits = v2diff.next_work_required(ANCHOR_HEIGHT + 2, &chain, &params).unwrap();
 
 	let (old_target, _, _) = compact_to_target(ANCHOR_BITS);
 	let (new_target, _, _) = compact_to_target(new_bits);

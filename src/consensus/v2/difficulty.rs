@@ -112,11 +112,12 @@ fn compute_asert_target(
 	}
 
 	// time_delta: actual elapsed time from anchor to parent
-	// height_delta: blocks from anchor to the block being validated (not parent)
-	//   This matches BCH's formula: target_spacing * (height - anchor_height)
-	//   For block anchor+1: time_delta = 0 (parent IS anchor), height_delta = 1,
-	//   ideal = 90, exponent = (0 - 90) << 16 / halflife -- correctly accounts for
-	//   the fact that the first v2 block needs to "earn" its position
+	// height_delta: height - anchor_height - 1 (blocks between anchor and parent)
+	//   For block anchor+1: height_delta = 0, ideal = 0, time_delta = 0 -> exponent = 0
+	//     (no change from anchor target, correct since no time has passed)
+	//   For block anchor+2: height_delta = 1, ideal = 90
+	//     If anchor+1 arrived on time (time_delta = 90): exponent = 0 -> no change
+	//     If faster: negative exponent -> higher difficulty
 	let time_delta = i64::from(parent_time) - i64::from(anchor_time);
 	let height_delta = i64::from(height) - i64::from(asert.anchor_height) - 1;
 

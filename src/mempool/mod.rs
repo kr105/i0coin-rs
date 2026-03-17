@@ -154,7 +154,7 @@ impl Mempool {
 		// Resolve inputs and calculate fee
 		let mut input_sum: i64 = 0;
 
-		for input in &tx.vin {
+		for input in tx.vin() {
 			// Check for double-spend within mempool
 			if self.spends.contains_key(&input.prev_output) {
 				bail!(
@@ -171,7 +171,7 @@ impl Mempool {
 				.ok_or_else(|| anyhow::anyhow!("input value overflow"))?;
 		}
 
-		let output_sum: i64 = tx.vout.iter().map(|o| o.value).sum();
+		let output_sum: i64 = tx.vout().iter().map(|o| o.value).sum();
 
 		if input_sum < output_sum {
 			bail!("transaction spends more than its inputs: inputs={input_sum}, outputs={output_sum}");
@@ -189,14 +189,14 @@ impl Mempool {
 		}
 
 		// Script verification: execute input scripts against the UTXOs they spend
-		for (i, input) in tx.vin.iter().enumerate() {
+		for (i, input) in tx.vin().iter().enumerate() {
 			let script_pubkey = if let Some(coin) = chainstate.get_utxo(&input.prev_output)? {
 				coin.tx_out.script_pubkey.clone()
 			} else if let Some(parent) = self.txs.get(&input.prev_output.txid) {
 				let idx = input.prev_output.index as usize;
 				let output = parent
 					.tx
-					.vout
+					.vout()
 					.get(idx)
 					.ok_or_else(|| anyhow::anyhow!("mempool parent has no output at index {idx}"))?;
 				output.script_pubkey.clone()
@@ -220,7 +220,7 @@ impl Mempool {
 		};
 
 		// Update spends index
-		for input in &entry.tx.vin {
+		for input in entry.tx.vin() {
 			self.spends.insert(input.prev_output.clone(), txid);
 		}
 
@@ -250,7 +250,7 @@ impl Mempool {
 
 		// Try mempool parent
 		if let Some(parent) = self.txs.get(&outpoint.txid) {
-			if let Some(output) = parent.tx.vout.get(outpoint.index as usize) {
+			if let Some(output) = parent.tx.vout().get(outpoint.index as usize) {
 				return Ok(output.value);
 			}
 			bail!(
@@ -302,12 +302,12 @@ impl Mempool {
 				self.total_size = self.total_size.saturating_sub(entry.size);
 
 				// Clean up spends index
-				for input in &entry.tx.vin {
+				for input in entry.tx.vin() {
 					self.spends.remove(&input.prev_output);
 				}
 
 				// Find children: any mempool tx spending an output of this tx
-				for (idx, _) in entry.tx.vout.iter().enumerate() {
+				for (idx, _) in entry.tx.vout().iter().enumerate() {
 					#[allow(clippy::cast_possible_truncation)] // vout index fits in u32
 					let child_outpoint = OutPoint {
 						txid: current,
@@ -337,14 +337,14 @@ impl Mempool {
 			// Step 1: Remove confirmed tx from mempool
 			if let Some(entry) = self.txs.remove(&txid) {
 				self.total_size = self.total_size.saturating_sub(entry.size);
-				for input in &entry.tx.vin {
+				for input in entry.tx.vin() {
 					self.spends.remove(&input.prev_output);
 				}
 			}
 
 			// Step 2: Find mempool txs spending the same inputs (conflicts)
 			if !tx.is_coinbase() {
-				for input in &tx.vin {
+				for input in tx.vin() {
 					if let Some(&conflicting_txid) = self.spends.get(&input.prev_output)
 						&& conflicting_txid != txid
 					{
@@ -443,8 +443,8 @@ impl Mempool {
 				txid: *txid,
 				size: e.size,
 				fee_rate: e.fee_rate,
-				num_inputs: e.tx.vin.len(),
-				num_outputs: e.tx.vout.len(),
+				num_inputs: e.tx.vin().len(),
+				num_outputs: e.tx.vout().len(),
 				age: e.added_at.elapsed(),
 			})
 			.collect();

@@ -78,19 +78,19 @@ fn block_header_i0coin_genesis() {
 // --- Block and merkle root tests ---
 
 fn coinbase_tx() -> Transaction {
-	Transaction {
-		version: 1,
-		vin: vec![TxIn {
+	Transaction::v1(
+		1,
+		vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x04, 0xff, 0xff, 0x00, 0x1d],
 			sequence: 0xFFFF_FFFF,
 		}],
-		vout: vec![TxOut {
+		vec![TxOut {
 			value: 50_0000_0000,
 			script_pubkey: vec![0x76, 0xa9, 0x14, 0x01, 0x02, 0x03],
 		}],
-		locktime: 0,
-	}
+		0,
+	)
 }
 
 /// Serializes a block (header + varint `tx_count` + transactions) to bytes
@@ -116,8 +116,8 @@ fn block_from_bytes_single_tx() {
 	assert_eq!(block.header.version(), 1);
 	assert_eq!(block.header.merkle_root(), merkle);
 	assert_eq!(block.transactions.len(), 1);
-	assert_eq!(block.transactions[0].version, 1);
-	assert_eq!(block.transactions[0].vin[0].prev_output.txid, Hash256::ZERO);
+	assert_eq!(block.transactions[0].version(), 1);
+	assert_eq!(block.transactions[0].vin()[0].prev_output.txid, Hash256::ZERO);
 }
 
 #[test]

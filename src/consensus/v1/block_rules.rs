@@ -133,7 +133,7 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 	#[allow(clippy::indexing_slicing)] // transactions is non-empty (validated by check_block)
 	let coinbase = &block.transactions[0];
 	let coinbase_total: i64 = coinbase
-		.vout
+		.vout()
 		.iter()
 		.try_fold(0i64, |acc, out| acc.checked_add(out.value))
 		.unwrap_or(i64::MAX);
@@ -226,17 +226,17 @@ pub fn check_block(block: &Block) -> Result<()> {
 /// Checks structural integrity: non-empty inputs/outputs, value ranges,
 /// no duplicate inputs, and coinbase-specific constraints
 pub fn check_transaction(tx: &Transaction) -> Result<()> {
-	if tx.vin.is_empty() {
+	if tx.vin().is_empty() {
 		warn!("transaction has no inputs");
 		bail!("transaction has no inputs");
 	}
 
-	if tx.vout.is_empty() {
+	if tx.vout().is_empty() {
 		warn!("transaction has no outputs");
 		bail!("transaction has no outputs");
 	}
 
-	for output in &tx.vout {
+	for output in tx.vout() {
 		if output.value < 0 {
 			warn!(value = output.value, "transaction output has negative value");
 			bail!("transaction output has negative value: {}", output.value);
@@ -248,7 +248,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 	}
 
 	let total: Option<i64> = tx
-		.vout
+		.vout()
 		.iter()
 		.map(|o| o.value)
 		.try_fold(0i64, i64::checked_add)
@@ -259,8 +259,8 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 		bail!("total output value exceeds MAX_MONEY");
 	}
 
-	let mut seen = HashSet::with_capacity(tx.vin.len());
-	for input in &tx.vin {
+	let mut seen = HashSet::with_capacity(tx.vin().len());
+	for input in tx.vin() {
 		if !seen.insert((&input.prev_output.txid, input.prev_output.index)) {
 			warn!("transaction contains duplicate inputs");
 			bail!("transaction contains duplicate inputs");
@@ -269,7 +269,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 
 	if tx.is_coinbase() {
 		#[allow(clippy::indexing_slicing)]
-		let scriptsig_len = tx.vin[0].script_sig.len();
+		let scriptsig_len = tx.vin()[0].script_sig.len();
 
 		if !(MIN_COINBASE_SCRIPTSIG..=MAX_COINBASE_SCRIPTSIG).contains(&scriptsig_len) {
 			warn!(
@@ -281,7 +281,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 			);
 		}
 	} else {
-		for input in &tx.vin {
+		for input in tx.vin() {
 			if input.prev_output == OutPoint::COINBASE {
 				warn!("non-coinbase transaction has null prevout");
 				bail!("non-coinbase transaction has null prevout");
@@ -295,7 +295,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 /// Validates BIP34 coinbase height encoding
 fn check_bip34_height(coinbase: &Transaction, expected_height: u32) -> Result<()> {
 	#[allow(clippy::indexing_slicing)]
-	let script = &coinbase.vin[0].script_sig;
+	let script = &coinbase.vin()[0].script_sig;
 
 	let expected = encode_script_height(expected_height);
 
