@@ -116,7 +116,7 @@ impl MessageVersion {
 			.read_i32::<LittleEndian>()
 			.context("failed to read start_height")?;
 
-		// relay is optional per BIP 37; defaults to true when absent (same as reference client)
+		// relay is optional per BIP 37; defaults to true when absent (same as C++ node)
 		let relay = cursor.read_u8().map_or(true, |b| b != 0);
 
 		Ok(Self {

@@ -3,7 +3,7 @@
 //! V1 proof-of-work validation using double SHA-256
 //!
 //! i0coin uses SHA-256d (double SHA-256) as its proof-of-work hash function.
-//! The `PoW` hash is computed over the 80-byte serialized block header and
+//! The `PoW` hash is computed over the 80-byte serialized header core and
 //! compared against the target decoded from the header's nBits field.
 //! For `AuxPoW` blocks, the `PoW` is on the parent block header
 

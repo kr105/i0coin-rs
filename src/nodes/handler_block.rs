@@ -11,7 +11,7 @@ use crate::types::block::BlockHeader;
 
 /// Handles an incoming block message from a peer
 ///
-/// Parses only the 80-byte header to extract the block hash, then
+/// Parses only the header core to extract the block hash, then
 /// forwards the full raw payload through the block channel for the
 /// download manager to process. Does not parse transactions or
 /// validate the merkle root

@@ -28,10 +28,10 @@ Block headers are stored in `headers.redb` and loaded entirely into memory at st
 
 | Table | Key | Value |
 |-------|-----|-------|
-| `headers` | `[u8; 32]` (block hash) | Variable `[u8]` (currently 116 bytes: header 80 + height 4 LE + chainwork 32 LE) |
+| `headers` | `[u8; 32]` (block hash) | Variable `[u8]` (V1: 116 bytes = header 80 + height 4 LE + chainwork 32 LE; V2: 292 bytes = header 256 + height 4 LE + chainwork 32 LE) |
 | `invalid_tips` | `[u8; 32]` (block hash) | `()` |
 
-The `headers` table stores headers keyed by hash (not height) to support fork storage. Values use variable-length encoding for future extensibility. Currently each entry is 116 bytes: the 80-byte header, 4-byte LE height, and 32-byte LE chainwork (U256). AuxPoW data is validated in memory when headers are received and then discarded -- it is not persisted, matching the reference client's behavior. The `invalid_tips` table persists fork tips that failed validation so they survive restarts.
+The `headers` table stores headers keyed by hash (not height) to support fork storage. Values use variable-length encoding to support both V1 (116 bytes) and V2 (292 bytes) entries without migration. Each entry contains the serialized header (80 bytes V1, 256 bytes V2), 4-byte LE height, and 32-byte LE chainwork (U256). AuxPoW data is validated in memory when headers are received and then discarded -- it is not persisted. The `invalid_tips` table persists fork tips that failed validation so they survive restarts.
 
 ### Write Strategy
 

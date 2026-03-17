@@ -15,7 +15,7 @@ pub const GETHEADERS_VERSION: u32 = 31800;
 ///
 /// The version field in the block locator is the negotiated protocol version.
 /// We warn on versions below this but still process the message, matching the
-/// reference client behavior of reading and discarding this field
+/// C++ node behavior of reading and discarding this field
 pub const MIN_GETHEADERS_VERSION: u32 = 31800;
 
 /// Maximum number of block locator hashes in a getheaders message
@@ -84,7 +84,7 @@ impl MessageGetHeaders {
 		let mut cursor = Cursor::new(bytes);
 
 		// The version field is the peer's negotiated protocol version, not a fixed
-		// constant. Read it but don't reject -- the reference client discards it
+		// constant. Read it but don't reject -- the C++ node discards it
 		let _version = cursor
 			.read_u32::<LittleEndian>()
 			.context("failed to read getheaders version")?;

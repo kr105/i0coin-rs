@@ -261,7 +261,7 @@ Repeated `count` times:
 [var] tx_count      - VarInt, always 0 for headers messages
 ```
 
-If the header's `nVersion` has bit 8 set (the AuxPoW flag, `version & 0x100 != 0`), AuxPoW merge-mining data is serialized between the 80-byte header and the tx_count. See [consensus.md](consensus.md) for the AuxPoW data format and validation rules. Headers at height >= 160,000 must have this flag set; headers below must not.
+If the header's `nVersion` has bit 8 set (the AuxPoW flag, `version & 0x100 != 0`), AuxPoW merge-mining data is serialized between the header core and the tx_count. See [consensus.md](consensus.md) for the AuxPoW data format and validation rules. V1 headers at height >= 160,000 must have this flag set; headers below must not. V2 headers never carry AuxPoW data.
 
 On receipt, i0coin-rs validates chain continuity (each header's prev_hash must connect to a known header), difficulty targets (nBits must match the expected value from the active CIP algorithm), AuxPoW version flags and structural validity. Valid headers are stored via batch insertion. If any header in the batch fails validation, the entire batch is rejected. If exactly 2000 headers were received, a follow-up getheaders is sent to continue syncing.
 
@@ -282,7 +282,7 @@ During batch validation, a `BatchLookup` overlay makes already-validated headers
 
 Empty payload. Signals that the sender prefers to receive new block announcements as headers messages instead of inv messages (BIP 130).
 
-On receipt, i0coin-rs sets the peer's `prefer_headers` flag. Sending sendheaders after handshake is not yet implemented (commented out pending reference client support).
+On receipt, i0coin-rs sets the peer's `prefer_headers` flag. Sending sendheaders after handshake is not yet implemented (commented out pending C++ node support).
 
 ### block
 

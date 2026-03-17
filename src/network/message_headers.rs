@@ -36,11 +36,12 @@ impl MessageHeaders {
 		self.headers
 	}
 
-	/// Serializes the headers message to wire bytes
+	/// Serializes the headers message to V1 wire bytes
 	///
-	/// Each header is serialized as 80 bytes followed by a 0x00 `tx_count` varint
+	/// Each V1 header is serialized as 80 bytes (+ optional `AuxPoW`) followed
+	/// by a 0x00 `tx_count` varint. V2 headers use a different wire path
 	pub fn to_bytes(&self) -> Vec<u8> {
-		// varint (max 9) + (80 header + 1 tx_count) per header
+		// varint (max 9) + (80-byte V1 header + 1 tx_count) per header
 		// headers.len() is bounded by MAX_HEADERS_PER_MSG (2000), multiplication can't overflow
 		#[allow(clippy::arithmetic_side_effects)]
 		let capacity = 9 + self.headers.len() * (HEADER_SIZE + 1);
@@ -90,6 +91,9 @@ impl MessageHeaders {
 					.with_context(|| format!("failed to read auxpow for header {i}"))?;
 				match &mut header {
 					BlockHeader::V1(h) => h.auxpow = Some(Box::new(auxpow)),
+					BlockHeader::V2(_) => {
+						return Err(anyhow!("header {i}: V2 headers do not support AuxPoW"));
+					}
 				}
 			}
 

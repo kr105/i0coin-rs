@@ -78,7 +78,7 @@ fn version_field_is_protocol_version() {
 #[test]
 fn accepts_different_version_field() {
 	// Peers send their negotiated version in the locator, not ours.
-	// We must accept any version, matching reference client behavior
+	// We must accept any version, matching C++ node behavior
 	let mut bytes = Vec::new();
 	bytes.extend_from_slice(&70003u32.to_le_bytes()); // old protocol version
 	bytes.push(0); // varint: 0 locator hashes

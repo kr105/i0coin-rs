@@ -15,7 +15,7 @@ use crate::network::{
 use crate::types::hash::Hash256;
 
 /// Maximum number of block inv items per getblocks response.
-/// Matches the reference client limit
+/// Matches the C++ node limit
 const MAX_BLOCKS_PER_GETBLOCKS: usize = 500;
 
 /// Handles an incoming getblocks message from a peer

@@ -464,7 +464,7 @@ impl HeaderStore {
 
 		// Non-legacy blocks must carry our chain ID. Without this, blocks from
 		// other Namecoin-derived chains could be injected into our chain
-		// (matches CheckBlockHeader in the reference client)
+		// (matches CheckBlockHeader in the C++ node)
 		if !header.is_legacy() && self.params.strict_chain_id && header.chain_id() != self.params.auxpow_chain_id {
 			bail!(
 				"block at height {height} has wrong chain ID {} (expected {})",
@@ -652,7 +652,7 @@ impl HeaderStore {
 		}
 
 		// Validate intra-batch continuity: each header must chain to the previous
-		// one in the message (matching reference client behavior)
+		// one in the message (matching C++ node behavior)
 		for i in 1..headers.len() {
 			#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 			// i >= 1 so i-1 is safe; i < len by loop bound

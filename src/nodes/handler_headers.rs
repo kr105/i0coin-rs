@@ -122,7 +122,7 @@ pub(super) async fn handle_headers(
 		// Build locator while we still hold the lock (avoids a second acquire)
 		// Only request more if we actually added new headers -- otherwise we loop
 		// forever requesting batches of duplicates we already have.
-		// The reference client (SIZE_HEADERS_LIMIT_VERSION) also considers a batch
+		// The C++ node (SIZE_HEADERS_LIMIT_VERSION) also considers a batch
 		// "full" when its serialized size >= 4MB (THRESHOLD_HEADERS_SIZE), since
 		// AuxPoW headers are much larger than 80 bytes and the peer caps at 4MB.
 		// We approximate by checking if payload_len >= 4MB

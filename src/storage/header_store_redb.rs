@@ -12,17 +12,17 @@ use crate::types::hash::Hash256;
 
 use super::header_store_backend::HeaderStoreBackend;
 
-/// Value size for the fixed portion: 80 bytes header + 4 bytes height LE + 32 bytes chainwork LE
+/// Value size for the fixed portion: V1 header (80 bytes) + height (4 bytes LE) + chainwork (32 bytes LE)
 const ENTRY_FIXED_SIZE: usize = HEADER_SIZE + 4 + 32;
 
 /// Table mapping block hash (32 bytes) to serialized header data
 ///
-/// Value layout: `[header 80][height 4 LE][chainwork 32 LE]`
+/// Value layout: `[header][height 4 LE][chainwork 32 LE]`
 ///
+/// Header size depends on version (80 bytes V1, 256 bytes V2).
 /// `AuxPoW` data is NOT persisted -- it is validated in memory when headers are
-/// received and then discarded, matching the reference client's behavior
-/// (`CBlockIndex` stores only the pure header fields). Variable-length values
-/// are used to support future schema extensions without migration
+/// received and then discarded. Variable-length values are used to support
+/// both header sizes without migration
 const HEADERS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("headers");
 
 /// Table storing invalid tip hashes (hash -> empty value)
@@ -33,8 +33,8 @@ const MAX_LOADABLE_HEADERS: u64 = 10_000_000;
 
 /// redb-backed persistent storage for block headers
 ///
-/// Uses a table keyed by block hash. Each value encodes the 80-byte header,
-/// 4-byte LE height, and 32-byte LE chainwork (116 bytes total currently)
+/// Uses a table keyed by block hash. Each value encodes the header
+/// (80 bytes V1 / 256 bytes V2), 4-byte LE height, and 32-byte LE chainwork
 pub struct RedbHeaderStore {
 	db: Database,
 }

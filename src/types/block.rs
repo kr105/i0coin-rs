@@ -10,8 +10,14 @@ use super::transaction::Transaction;
 use crate::auxpow::AuxPow;
 use crate::network::decode_varint;
 
-/// Size of a serialized block header core in bytes
+/// Size of a serialized V1 block header core in bytes
 pub const HEADER_SIZE: usize = 80;
+
+/// Size of a serialized V2 block header in bytes
+pub const V2_HEADER_SIZE: usize = 256;
+
+/// Size of the reserved field in V2 headers
+const V2_RESERVED_SIZE: usize = 72;
 
 /// The 80-byte core shared by all block header versions
 ///
@@ -132,15 +138,42 @@ pub struct V1Header {
 	pub auxpow: Option<Box<AuxPow>>,
 }
 
+/// V2 block header: 256-byte fixed format with commitment fields
+///
+/// Extends the 80-byte core with height, three commitment hashes
+/// (interlink, UTXO, block filter), signaling bits for soft fork
+/// coordination, and reserved space for future extensions
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V2Header {
+	/// The 80-byte core fields (shared with V1)
+	pub core: HeaderCore,
+	/// Block height encoded directly in the header
+	pub height: u32,
+	/// Merkle root of the `NiPoPoW` interlink vector
+	pub hash_interlink_root: Hash256,
+	/// Commitment to the UTXO set state
+	pub hash_utxo_commitment: Hash256,
+	/// Commitment to the compact block filter
+	pub hash_filter_root: Hash256,
+	/// Signaling bits for soft fork coordination (BIP-9 style)
+	pub signal_bits: u32,
+	/// Reserved for future use, must be all zeros
+	pub reserved: [u8; V2_RESERVED_SIZE],
+}
+
 /// Block header with version-specific extensions
 ///
-/// The `block_hash()` method returns the identity hash (double SHA-256 of the
-/// 80-byte serialized core). For `AuxPoW` blocks (merge-mined), the actual
-/// proof-of-work is checked against the parent block header inside the `AuxPoW` data
+/// V1 headers are 80 bytes (core only) with optional `AuxPoW` merge-mining data.
+/// V2 headers are 256 bytes (core + height + commitment hashes + signaling + reserved).
+///
+/// `block_hash()` currently uses double SHA-256 for all variants;
+/// V2 will switch to BLAKE3 via `Hasher` trait dispatch
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockHeader {
 	/// Pre-fork header (SHA-256d, optional `AuxPoW`)
 	V1(V1Header),
+	/// Post-fork header (BLAKE3, 256 bytes, no `AuxPoW`)
+	V2(V2Header),
 }
 
 impl BlockHeader {
@@ -166,10 +199,44 @@ impl BlockHeader {
 		})
 	}
 
+	/// Creates a V2 header with the given fields (reserved is zeroed)
+	#[allow(clippy::too_many_arguments)]
+	pub const fn v2(
+		version: i32,
+		prev_hash: Hash256,
+		merkle_root: Hash256,
+		timestamp: u32,
+		bits: u32,
+		nonce: u32,
+		height: u32,
+		hash_interlink_root: Hash256,
+		hash_utxo_commitment: Hash256,
+		hash_filter_root: Hash256,
+		signal_bits: u32,
+	) -> Self {
+		Self::V2(V2Header {
+			core: HeaderCore {
+				version,
+				prev_hash,
+				merkle_root,
+				timestamp,
+				bits,
+				nonce,
+			},
+			height,
+			hash_interlink_root,
+			hash_utxo_commitment,
+			hash_filter_root,
+			signal_bits,
+			reserved: [0u8; V2_RESERVED_SIZE],
+		})
+	}
+
 	/// Returns the 80-byte core shared by all header versions
 	pub const fn core(&self) -> &HeaderCore {
 		match self {
 			Self::V1(h) => &h.core,
+			Self::V2(h) => &h.core,
 		}
 	}
 
@@ -203,10 +270,19 @@ impl BlockHeader {
 		self.core().nonce
 	}
 
-	/// `AuxPoW` data, if present
+	/// `AuxPoW` data, if present (V1 only, V2 never has `AuxPoW`)
 	pub fn auxpow(&self) -> Option<&AuxPow> {
 		match self {
 			Self::V1(h) => h.auxpow.as_deref(),
+			Self::V2(_) => None,
+		}
+	}
+
+	/// Block height, if encoded in the header (V2 only)
+	pub const fn height(&self) -> Option<u32> {
+		match self {
+			Self::V1(_) => None,
+			Self::V2(h) => Some(h.height),
 		}
 	}
 
@@ -231,12 +307,25 @@ impl BlockHeader {
 		self.core().is_legacy()
 	}
 
-	/// Serializes the header to exactly 80 bytes
+	/// Serializes the header to its wire format
 	///
-	/// This intentionally excludes `AuxPoW` data -- only the 80-byte core header
-	/// is serialized. `block_hash()` depends on this being exactly 80 bytes
+	/// V1: 80 bytes (core only, excludes `AuxPoW`).
+	/// V2: 256 bytes (core + height + commitments + signal bits + reserved)
 	pub fn to_bytes(&self) -> Vec<u8> {
-		self.core().to_bytes()
+		match self {
+			Self::V1(_) => self.core().to_bytes(),
+			Self::V2(h) => {
+				let mut bytes = Vec::with_capacity(V2_HEADER_SIZE);
+				bytes.extend_from_slice(&h.core.to_bytes());
+				bytes.extend_from_slice(&h.height.to_le_bytes());
+				bytes.extend_from_slice(h.hash_interlink_root.as_bytes());
+				bytes.extend_from_slice(h.hash_utxo_commitment.as_bytes());
+				bytes.extend_from_slice(h.hash_filter_root.as_bytes());
+				bytes.extend_from_slice(&h.signal_bits.to_le_bytes());
+				bytes.extend_from_slice(&h.reserved);
+				bytes
+			}
+		}
 	}
 
 	/// Deserializes a header from a byte slice (must be >= 80 bytes)
@@ -251,10 +340,75 @@ impl BlockHeader {
 		Ok(Self::V1(V1Header { core, auxpow: None }))
 	}
 
-	/// Computes the identity hash of this block header (double SHA-256)
+	/// Deserializes a V2 header from a byte slice (must be >= 256 bytes)
 	///
-	/// This is the hash used to reference blocks in the protocol.
-	// TODO(v2): dispatch through Hasher trait when V2 switches to BLAKE3
+	/// Validates that the reserved field is all zeros (consensus rule)
+	pub fn from_v2_bytes(bytes: &[u8]) -> Result<Self> {
+		if bytes.len() < V2_HEADER_SIZE {
+			return Err(anyhow!(
+				"v2 block header too short: {} bytes, need {}",
+				bytes.len(),
+				V2_HEADER_SIZE
+			));
+		}
+		let mut cursor = Cursor::new(bytes);
+		Self::from_v2_cursor(&mut cursor)
+	}
+
+	/// Deserializes a V2 header from a cursor, advancing it by 256 bytes
+	///
+	/// Validates that the reserved field is all zeros (consensus rule)
+	pub fn from_v2_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
+		let core = HeaderCore::from_cursor(cursor)?;
+
+		let height = cursor
+			.read_u32::<LittleEndian>()
+			.context("failed to read v2 header height")?;
+
+		let mut interlink_bytes = [0u8; HASH_LEN];
+		cursor
+			.read_exact(&mut interlink_bytes)
+			.context("failed to read v2 header hash_interlink_root")?;
+
+		let mut utxo_bytes = [0u8; HASH_LEN];
+		cursor
+			.read_exact(&mut utxo_bytes)
+			.context("failed to read v2 header hash_utxo_commitment")?;
+
+		let mut filter_bytes = [0u8; HASH_LEN];
+		cursor
+			.read_exact(&mut filter_bytes)
+			.context("failed to read v2 header hash_filter_root")?;
+
+		let signal_bits = cursor
+			.read_u32::<LittleEndian>()
+			.context("failed to read v2 header signal_bits")?;
+
+		let mut reserved = [0u8; V2_RESERVED_SIZE];
+		cursor
+			.read_exact(&mut reserved)
+			.context("failed to read v2 header reserved field")?;
+
+		if reserved.iter().any(|&b| b != 0) {
+			return Err(anyhow!("v2 header reserved field must be all zeros"));
+		}
+
+		Ok(Self::V2(V2Header {
+			core,
+			height,
+			hash_interlink_root: Hash256::from_bytes(interlink_bytes),
+			hash_utxo_commitment: Hash256::from_bytes(utxo_bytes),
+			hash_filter_root: Hash256::from_bytes(filter_bytes),
+			signal_bits,
+			reserved,
+		}))
+	}
+
+	/// Computes the identity hash of this block header
+	///
+	/// Currently uses double SHA-256 for all variants. V2 will switch to
+	/// BLAKE3 via `Hasher` trait dispatch once the consensus pipeline is wired
+	// TODO(v2): dispatch through Hasher trait
 	pub fn block_hash(&self) -> Hash256 {
 		double_sha256(&self.to_bytes())
 	}
@@ -269,21 +423,21 @@ const MAX_BLOCK_TXS: u64 = 100_000;
 /// A full block: header plus transactions
 #[derive(Debug, Clone)]
 pub struct Block {
-	/// The 80-byte block header
+	/// Block header (80 bytes for V1, 256 bytes for V2)
 	pub header: BlockHeader,
 	/// Transactions included in this block
 	pub transactions: Vec<Transaction>,
 }
 
 impl Block {
-	/// Deserializes a block from a byte slice
+	/// Deserializes a V1 block from a byte slice
 	///
-	/// Parses the 80-byte header, varint tx count, and each transaction
+	/// Parses the header core, optional `AuxPoW`, varint tx count, and each transaction
 	pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
 		let mut cursor = Cursor::new(bytes);
 		let core = HeaderCore::from_cursor(&mut cursor).context("failed to parse block header")?;
 
-		// AuxPoW data sits between the 80-byte header and the tx count.
+		// AuxPoW data sits between the header core and the tx count.
 		// It is only present when the version flag (bit 8) is set
 		let auxpow = if core.is_auxpow() {
 			let ap = AuxPow::from_cursor(&mut cursor).context("failed to parse block auxpow data")?;

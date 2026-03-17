@@ -92,7 +92,7 @@ pub(super) async fn handle_verack(
 		.await
 		.context("failed to send getaddr")?;
 
-	// TODO: send sendheaders (BIP 130) once the reference client supports it
+	// TODO: send sendheaders (BIP 130) once the C++ node supports it
 	// let peer_version = node_manager.nodes.get(address).map_or(0, |n| n.version);
 	// if peer_version >= SENDHEADERS_VERSION {
 	// 	tcp_writer

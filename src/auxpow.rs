@@ -30,7 +30,7 @@ const MERGED_MINING_HEADER: [u8; 4] = [0xfa, 0xbe, 0x6d, 0x6d];
 
 /// Merge-mining data attached to block headers at heights >= `AUXPOW_START_HEIGHT`
 ///
-/// Serialization order matches the C++ reference client:
+/// Serialization order matches the C++ implementation:
 /// 1. Coinbase transaction (`CTransaction`)
 /// 2. Parent block hash (uint256) -- `CMerkleTx::hashBlock`
 /// 3. Coinbase merkle branch + index -- `CMerkleTx::vMerkleBranch`, `nIndex`
