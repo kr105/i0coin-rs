@@ -80,7 +80,10 @@ mod tests {
 
 	#[test]
 	fn dns_seeds_list_is_not_empty() {
-		assert!(!DNS_SEEDS.is_empty());
+		#[allow(clippy::const_is_empty)] // guards against accidentally emptying the list
+		{
+			assert!(!DNS_SEEDS.is_empty());
+		}
 	}
 
 	#[test]

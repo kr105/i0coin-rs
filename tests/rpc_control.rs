@@ -66,13 +66,9 @@ async fn stop_twice_does_not_panic() {
 		.send()
 		.await;
 
-	match result {
-		Ok(resp) => {
-			let body: Value = resp.json().await.unwrap();
-			assert_eq!(body["result"], "i0coin-rs server stopping");
-		}
-		Err(_) => {
-			// Connection refused is expected after shutdown
-		}
+	if let Ok(resp) = result {
+		let body: Value = resp.json().await.unwrap();
+		assert_eq!(body["result"], "i0coin-rs server stopping");
 	}
+	// Err = connection refused, expected after shutdown
 }

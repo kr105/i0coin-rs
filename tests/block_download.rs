@@ -5,7 +5,7 @@
 	clippy::unwrap_used,
 	clippy::indexing_slicing,
 	clippy::type_complexity,
-	clippy::unchecked_time_subtraction
+	clippy::unchecked_duration_subtraction
 )]
 
 use std::sync::Arc;

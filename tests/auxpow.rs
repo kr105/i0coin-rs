@@ -15,7 +15,7 @@ use i0coin::types::block::{BlockHeader, HeaderCore, V1Header};
 use i0coin::types::hash::{Hash256, double_sha256};
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
-/// Builds a minimal AuxPow with synthetic data for testing parsing
+/// Builds a minimal `AuxPow` with synthetic data for testing parsing
 fn make_test_auxpow() -> AuxPow {
 	let coinbase_tx = Transaction {
 		version: 1,

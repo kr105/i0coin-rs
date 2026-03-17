@@ -11,6 +11,7 @@
 pub mod compact;
 pub mod params;
 pub mod v1;
+pub mod v2;
 
 use anyhow::Result;
 
@@ -34,6 +35,15 @@ pub trait ChainLookup {
 	/// Returns `(timestamp, compact_bits)` for the block at `height`, or `None`
 	/// if the height is not in the chain
 	fn header_at(&self, height: u32) -> Option<(u32, u32)>;
+}
+
+/// Concatenates two [`Hash256`] values into a 64-byte buffer for Merkle pair hashing
+#[allow(clippy::indexing_slicing)] // fixed-size array, constant ranges
+pub fn concat_hash_pair(left: &Hash256, right: &Hash256) -> [u8; 64] {
+	let mut buf = [0u8; 64];
+	buf[..32].copy_from_slice(left.as_bytes());
+	buf[32..].copy_from_slice(right.as_bytes());
+	buf
 }
 
 /// Hashing functions used by the consensus layer

@@ -76,11 +76,7 @@ fn old_algo_retarget_on_time() {
 
 	let new_bits = get_next_work_required(2016, &chain, &params).unwrap();
 	// Close enough -- within 1 unit of compact target
-	let diff = if new_bits > bits {
-		new_bits - bits
-	} else {
-		bits - new_bits
-	};
+	let diff = new_bits.abs_diff(bits);
 	assert!(
 		diff <= 50,
 		"on-time blocks should roughly maintain difficulty, diff={diff}"
@@ -204,7 +200,7 @@ fn symmetric_algo_limits_adjustment() {
 	// Very fast blocks at height 895200 (895200 % 120 == 0)
 	// blockstogoback = 120 (height >= 150000)
 	// Need headers from 895079..=895199
-	let retarget_h: u32 = 895200;
+	let retarget_h: u32 = 895_200;
 	let start_h = retarget_h - 121;
 	for i in 0..=121 {
 		let h = start_h + i;
@@ -241,7 +237,7 @@ fn difficulty_genesis_is_one() {
 
 #[test]
 fn difficulty_zero_mantissa() {
-	assert_eq!(compact_to_difficulty(0x1d00_0000), 0.0);
+	assert!(compact_to_difficulty(0x1d00_0000).abs() < f64::EPSILON);
 }
 
 // -- format_difficulty tests --
@@ -249,9 +245,9 @@ fn difficulty_zero_mantissa() {
 #[test]
 fn format_difficulty_si_suffixes() {
 	assert!(format_difficulty(500.0).contains("500"));
-	assert!(format_difficulty(1_500.0).contains("K"));
-	assert!(format_difficulty(2_500_000.0).contains("M"));
-	assert!(format_difficulty(3_000_000_000.0).contains("G"));
+	assert!(format_difficulty(1_500.0).contains('K'));
+	assert!(format_difficulty(2_500_000.0).contains('M'));
+	assert!(format_difficulty(3_000_000_000.0).contains('G'));
 }
 
 // -- compact module tests --

@@ -4,7 +4,7 @@
 #![allow(
 	clippy::unwrap_used,
 	clippy::indexing_slicing,
-	clippy::unchecked_time_subtraction,
+	clippy::unchecked_duration_subtraction,
 	clippy::significant_drop_tightening
 )]
 

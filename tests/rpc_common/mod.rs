@@ -82,6 +82,7 @@ pub async fn spawn_server(datadir: &Path) -> SocketAddr {
 }
 
 /// Sends a JSON-RPC request with Basic auth, returns the parsed JSON response
+#[allow(dead_code)] // not all test binaries use this helper
 pub async fn rpc_request(client: &Client, addr: SocketAddr, body: &Value) -> Value {
 	let encoded = BASE64.encode(AUTH_CREDENTIAL);
 	client
