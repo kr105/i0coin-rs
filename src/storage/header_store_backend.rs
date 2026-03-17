@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::difficulty::U256;
+use crate::consensus::U256;
 use crate::types::{block::BlockHeader, hash::Hash256};
 
 /// Persistence backend for block headers

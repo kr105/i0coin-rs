@@ -9,34 +9,20 @@
 	clippy::similar_names
 )]
 
+use std::sync::Arc;
+
 use i0coin::{
-	difficulty::ConsensusParams,
+	consensus::{ConsensusParams, ConsensusProfile},
 	headers::{AcceptResult, HeaderStore},
 	types::{block::BlockHeader, hash::Hash256},
 };
 
 /// Test genesis block header
-const GENESIS_HEADER: BlockHeader = BlockHeader {
-	version: 1,
-	prev_hash: Hash256::ZERO,
-	merkle_root: Hash256::ZERO,
-	timestamp: 1_313_457_620,
-	bits: 0x1d00_ffff,
-	nonce: 42,
-	auxpow: None,
-};
+const GENESIS_HEADER: BlockHeader = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_313_457_620, 0x1d00_ffff, 42);
 
 /// Builds a fake block header whose `prev_hash` is the given hash
 const fn make_header(prev_hash: Hash256, nonce: u32) -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_400_000_000,
-		bits: 0x1d00_ffff,
-		nonce,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_400_000_000, 0x1d00_ffff, nonce)
 }
 
 fn genesis_hash() -> Hash256 {
@@ -61,7 +47,11 @@ fn build_chain(store: &mut HeaderStore, count: u32) -> Vec<(Hash256, BlockHeader
 
 #[test]
 fn accept_header_extends_active_chain() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 	let prev = chain[2].0;
 
@@ -74,7 +64,11 @@ fn accept_header_extends_active_chain() {
 
 #[test]
 fn accept_header_already_known() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	let result = store.accept_header(chain[0].1.clone()).unwrap();
@@ -83,7 +77,11 @@ fn accept_header_already_known() {
 
 #[test]
 fn accept_header_creates_fork() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	// Fork off block 1 (height 1) with a different nonce
@@ -96,7 +94,11 @@ fn accept_header_creates_fork() {
 
 #[test]
 fn accept_header_fork_with_more_work_triggers_need_reorg() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let _chain = build_chain(&mut store, 2);
 
 	// Fork off genesis with 3 blocks (more work than 2-block active chain)
@@ -113,7 +115,11 @@ fn accept_header_fork_with_more_work_triggers_need_reorg() {
 
 #[test]
 fn accept_header_rejects_orphan() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	build_chain(&mut store, 2);
 
 	let orphan = make_header(Hash256::from_bytes([0xAB; 32]), 999);
@@ -124,7 +130,11 @@ fn accept_header_rejects_orphan() {
 
 #[test]
 fn find_fork_point_same_hash() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	let fp = store.find_fork_point(chain[2].0, chain[2].0).unwrap();
@@ -133,7 +143,11 @@ fn find_fork_point_same_hash() {
 
 #[test]
 fn find_fork_point_two_branches_from_same_parent() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	// Fork off block 1 (chain[0])
@@ -147,7 +161,11 @@ fn find_fork_point_two_branches_from_same_parent() {
 
 #[test]
 fn find_fork_point_different_depths() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 5);
 
 	// Fork at genesis
@@ -163,7 +181,11 @@ fn find_fork_point_different_depths() {
 
 #[test]
 fn get_path_returns_hashes_from_fork_to_tip() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 5);
 
 	let path = store.get_path(chain[1].0, chain[4].0).unwrap();
@@ -175,7 +197,11 @@ fn get_path_returns_hashes_from_fork_to_tip() {
 
 #[test]
 fn get_path_empty_when_same() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	let path = store.get_path(chain[2].0, chain[2].0).unwrap();
@@ -186,7 +212,11 @@ fn get_path_empty_when_same() {
 
 #[test]
 fn switch_active_chain_updates_active_chain() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let _chain = build_chain(&mut store, 3);
 
 	// Create a fork off genesis with 4 blocks
@@ -222,7 +252,11 @@ fn switch_active_chain_updates_active_chain() {
 
 #[test]
 fn mark_invalid_removes_from_tips() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	// Create a fork
@@ -242,20 +276,28 @@ fn mark_invalid_removes_from_tips() {
 
 #[test]
 fn best_tip_returns_cached_best() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	let (hash, height, chainwork) = store.best_tip();
 	assert_eq!(hash, chain[2].0);
 	assert_eq!(height, 3);
-	assert!(chainwork > i0coin::difficulty::U256::zero());
+	assert!(chainwork > i0coin::consensus::U256::zero());
 }
 
 // -- purge_stale_forks tests --
 
 #[test]
 fn purge_stale_forks_removes_old_tips() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let _chain = build_chain(&mut store, 3);
 
 	// Fork off genesis with 1 header (height 1)
@@ -272,7 +314,11 @@ fn purge_stale_forks_removes_old_tips() {
 
 #[test]
 fn purge_stale_forks_preserves_active_chain() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	// Fork off genesis with 1 header (height 1)
@@ -292,7 +338,11 @@ fn purge_stale_forks_preserves_active_chain() {
 
 #[test]
 fn purge_stale_forks_recomputes_best_tip() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 2);
 
 	// Fork off genesis with 3 blocks (more work, triggers NeedReorg)
@@ -319,7 +369,11 @@ fn purge_stale_forks_recomputes_best_tip() {
 
 #[test]
 fn remove_fork_shared_ancestor() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let _chain = build_chain(&mut store, 3);
 
 	// Create a non-active-chain parent off genesis
@@ -360,7 +414,11 @@ fn remove_fork_shared_ancestor() {
 
 #[test]
 fn find_fork_point_bounded_convergence() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 5);
 
 	// Two forks off chain[2] (height 3)
@@ -381,7 +439,11 @@ fn find_fork_point_bounded_convergence() {
 
 #[test]
 fn accept_header_rejects_extending_invalid() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 3);
 
 	// Create a fork and mark it invalid
@@ -400,7 +462,11 @@ fn accept_header_rejects_extending_invalid() {
 
 #[test]
 fn switch_active_chain_updates_active_set() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let chain = build_chain(&mut store, 4);
 
 	// Fork off chain[1] (height 2) with 4 blocks to have more work

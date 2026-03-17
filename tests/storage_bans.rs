@@ -3,7 +3,9 @@
 // Tests use unwrap for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::cast_possible_truncation)]
 
-use i0coin::difficulty::ConsensusParams;
+use std::sync::Arc;
+
+use i0coin::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin::storage::bans::{BanDb, SavedBan};
 use i0coin::storage::{checksummed_decode, checksummed_encode};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -103,16 +105,8 @@ use i0coin::utils::unix_now;
 
 #[test]
 fn collect_bans_from_node_manager() {
-	let genesis = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0,
-		nonce: 0,
-		auxpow: None,
-	};
-	let nm = NodeManager::new(genesis, ConsensusParams::mainnet());
+	let genesis = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0, 0);
+	let nm = NodeManager::new(genesis, ConsensusParams::mainnet(), Arc::new(ConsensusProfile::v1()));
 	// Load a ban via the persistence API
 	let now = unix_now();
 	nm.load_saved_bans(&BanDb {

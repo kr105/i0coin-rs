@@ -2,8 +2,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use i0coin::difficulty::U256;
-use i0coin::difficulty::compact::work_from_bits;
+use i0coin::consensus::U256;
+use i0coin::consensus::compact::work_from_bits;
 
 #[test]
 fn work_from_genesis_bits() {

@@ -12,7 +12,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use i0coin::difficulty::ConsensusParams;
+use i0coin::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin::nodes::NodeManager;
 use i0coin::nodes::block_download::BlockDownloadManager;
 use i0coin::storage::block_store::BlockStore;
@@ -21,19 +21,15 @@ use i0coin::types::hash::Hash256;
 
 /// Dummy genesis header for tests
 const fn test_genesis() -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0,
-		nonce: 0,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0, 0)
 }
 
 fn make_nm() -> Arc<NodeManager> {
-	Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()))
+	Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	))
 }
 
 #[tokio::test]
@@ -115,18 +111,25 @@ async fn strikes_persist_across_reconnect() {
 }
 
 fn setup_bdm() -> (Arc<NodeManager>, BlockDownloadManager, tempfile::TempDir) {
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let profile = Arc::new(ConsensusProfile::v1());
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::clone(&profile),
+	));
 	let dir = tempfile::tempdir().unwrap();
 	let bs = Arc::new(BlockStore::open(dir.path()).unwrap());
-	let cs = Arc::new(i0coin::chainstate::ChainState::open(dir.path(), u32::MAX).unwrap());
+	let cs = Arc::new(i0coin::chainstate::ChainState::open(dir.path(), u32::MAX, Arc::clone(&profile)).unwrap());
 	let (_tx, rx) = tokio::sync::mpsc::channel(32);
 	let (_dtx, drx) = tokio::sync::mpsc::unbounded_channel();
 	let (_rtx, rrx) = tokio::sync::mpsc::unbounded_channel();
-	let mempool = Arc::new(tokio::sync::RwLock::new(i0coin::mempool::Mempool::new()));
+	let mempool = Arc::new(tokio::sync::RwLock::new(i0coin::mempool::Mempool::new(Arc::clone(
+		&profile,
+	))));
 	nm.set_mempool(Arc::clone(&mempool));
 	nm.set_chainstate(Arc::clone(&cs));
 	let (announce_tx, _) = tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
-	let mgr = BlockDownloadManager::new(Arc::clone(&nm), bs, rx, drx, rrx, cs, mempool, announce_tx);
+	let mgr = BlockDownloadManager::new(Arc::clone(&nm), bs, rx, drx, rrx, cs, mempool, announce_tx, profile);
 	(nm, mgr, dir)
 }
 

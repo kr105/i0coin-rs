@@ -10,6 +10,7 @@ use tokio::sync::{broadcast, mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::chainstate::ChainState;
+use crate::consensus::ConsensusProfile;
 use crate::network::message_inv::{InvItem, InvType, MessageInv};
 use crate::network::{SharedTcpWriter, SharedTcpWriterExt};
 use crate::nodes::{MAX_TIMEOUT_STRIKES, NodeManager};
@@ -65,6 +66,8 @@ pub struct BlockDownloadManager {
 	node_manager: Arc<NodeManager>,
 	block_store: Arc<BlockStore>,
 	chainstate: Arc<ChainState>,
+	/// Consensus rules for block validation
+	profile: Arc<ConsensusProfile>,
 	/// Shared mempool for removing confirmed transactions
 	mempool: Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
 	block_rx: mpsc::Receiver<(Hash256, Vec<u8>)>,
@@ -112,6 +115,7 @@ impl BlockDownloadManager {
 	/// transactions to download.
 	/// Initializes `next_connect_height` from the chainstate tip so
 	/// already-connected blocks are not re-processed
+	#[allow(clippy::too_many_arguments)] // constructor receives pre-built channels and shared state, no benefit from a builder
 	pub fn new(
 		node_manager: Arc<NodeManager>,
 		block_store: Arc<BlockStore>,
@@ -121,6 +125,7 @@ impl BlockDownloadManager {
 		chainstate: Arc<ChainState>,
 		mempool: Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
 		block_announce_tx: broadcast::Sender<Hash256>,
+		profile: Arc<ConsensusProfile>,
 	) -> Self {
 		let stored_hashes = match block_store.all_indexed_hashes() {
 			Ok(hashes) => hashes,
@@ -149,6 +154,7 @@ impl BlockDownloadManager {
 			node_manager,
 			block_store,
 			chainstate,
+			profile,
 			mempool,
 			block_rx,
 			disconnect_rx,
@@ -557,7 +563,7 @@ impl BlockDownloadManager {
 		};
 
 		// Structural validation (coinbase, weight, tx checks)
-		if let Err(e) = crate::validation::block::check_block(&block) {
+		if let Err(e) = self.profile.block_rules.check_block(&block) {
 			warn!(
 				block = %hash,
 				height = entry.height,
@@ -574,7 +580,9 @@ impl BlockDownloadManager {
 			let mtp = {
 				let headers = self.node_manager.header_store.read();
 				#[allow(clippy::arithmetic_side_effects)] // entry.height > 0 checked above
-				crate::validation::compute_median_time_past(&*headers, entry.height - 1)
+				self.profile
+					.block_rules
+					.compute_median_time_past(&*headers, entry.height - 1)
 			};
 
 			let Some(mtp) = mtp else {
@@ -601,7 +609,11 @@ impl BlockDownloadManager {
 				}
 			};
 
-			if let Err(e) = crate::validation::check_block_context(&block, entry.height, mtp, adjusted_time) {
+			if let Err(e) = self
+				.profile
+				.block_rules
+				.check_block_context(&block, entry.height, mtp, adjusted_time)
+			{
 				warn!(
 					block = %hash,
 					height = entry.height,

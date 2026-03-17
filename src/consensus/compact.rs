@@ -2,9 +2,9 @@
 
 //! Compact target encoding/decoding (nBits format)
 //!
-//! i0coin encodes the 256-bit proof-of-work target in a 4-byte
-//! compact format stored in block headers as `nBits`. The format uses the
-//! upper byte as a byte-length exponent and the lower 3 bytes as the mantissa:
+//! The 256-bit proof-of-work target is stored in block headers as a 4-byte
+//! compact format (`nBits`). The format uses the upper byte as a byte-length
+//! exponent and the lower 3 bytes as the mantissa:
 //!
 //! ```text
 //! nBits = [exponent: 8 bits] [mantissa: 24 bits]
@@ -20,8 +20,8 @@ use super::U256;
 /// Expands a compact `nBits` value into a full 256-bit target
 ///
 /// Returns `(target, negative, overflow)` matching the semantics of
-/// `arith_uint256::SetCompact` in the reference client. Valid proof-of-work
-/// targets always have `negative = false` and `overflow = false`
+/// `arith_uint256::SetCompact`. Valid proof-of-work targets always have
+/// `negative = false` and `overflow = false`
 #[allow(clippy::arithmetic_side_effects)] // bit manipulation on bounded values
 pub fn compact_to_target(compact: u32) -> (U256, bool, bool) {
 	let size = (compact >> 24) as usize;
@@ -46,7 +46,6 @@ pub fn compact_to_target(compact: u32) -> (U256, bool, bool) {
 
 /// Compresses a 256-bit target into compact `nBits` format
 ///
-/// Matches `arith_uint256::GetCompact` in the reference client.
 /// Assumes the target is non-negative (sign bit is always 0)
 #[allow(clippy::arithmetic_side_effects)] // bit manipulation on bounded values
 pub fn target_to_compact(target: U256) -> u32 {
@@ -97,8 +96,6 @@ pub fn work_from_bits(compact: u32) -> U256 {
 
 /// Returns the number of bits needed to represent the value (position of
 /// the highest set bit + 1). Returns 0 for zero
-///
-/// Matches `base_uint<256>::bits()` in the reference client
 pub fn bits_u256(val: U256) -> usize {
 	// U256 is stored as [u64; 4] in little-endian word order
 	// (index 0 = least significant)
@@ -122,7 +119,6 @@ mod tests {
 
 	#[test]
 	fn genesis_bits_roundtrip() {
-		// i0coin genesis nBits = 0x1e0ffff0
 		let (target, neg, ovf) = compact_to_target(0x1e0f_fff0);
 		assert!(!neg);
 		assert!(!ovf);
@@ -134,7 +130,6 @@ mod tests {
 
 	#[test]
 	fn hardcoded_difficulty_16_roundtrip() {
-		// CIP01 transition: hardcoded 0x1c0ffff0
 		let (target, neg, ovf) = compact_to_target(0x1c0f_fff0);
 		assert!(!neg);
 		assert!(!ovf);
@@ -152,26 +147,21 @@ mod tests {
 
 	#[test]
 	fn small_exponent() {
-		// 0x03000001: size=3, mantissa=1 -> target=1
 		let (target, neg, ovf) = compact_to_target(0x0300_0001);
 		assert!(!neg);
 		assert!(!ovf);
 		assert_eq!(target, U256::from(1));
-		// Roundtrip is not exact for non-canonical compact values
-		// Encoding 1 produces a canonical form with size=1
 	}
 
 	#[test]
 	fn negative_flag() {
-		// Sign bit set with non-zero mantissa
-		let compact = 0x0380_0001; // size=3, mantissa has sign bit
+		let compact = 0x0380_0001;
 		let (_, neg, _) = compact_to_target(compact);
 		assert!(neg);
 	}
 
 	#[test]
 	fn overflow_detection() {
-		// size=35 with non-zero mantissa -> overflow
 		let compact = 0x2300_0001;
 		let (_, _, ovf) = compact_to_target(compact);
 		assert!(ovf);

@@ -64,7 +64,7 @@ pub(super) async fn handle_mempool(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
 	use super::*;
-	use crate::difficulty::ConsensusParams;
+	use crate::consensus::{ConsensusParams, ConsensusProfile};
 	use crate::mempool::Mempool;
 	use crate::nodes::test_helpers::{read_all_messages, tcp_pair, test_genesis};
 
@@ -73,8 +73,13 @@ mod tests {
 
 	#[tokio::test]
 	async fn empty_mempool_sends_nothing() {
-		let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
-		let mempool = Arc::new(RwLock::new(Mempool::new()));
+		let profile = Arc::new(ConsensusProfile::v1());
+		let nm = Arc::new(NodeManager::new(
+			test_genesis(),
+			ConsensusParams::mainnet(),
+			Arc::clone(&profile),
+		));
+		let mempool = Arc::new(RwLock::new(Mempool::new(profile)));
 		nm.set_mempool(mempool);
 
 		let (writer, mut reader) = tcp_pair().await;
@@ -89,7 +94,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn no_mempool_attached_sends_nothing() {
-		let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+		let profile = Arc::new(ConsensusProfile::v1());
+		let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet(), profile));
 
 		let (writer, mut reader) = tcp_pair().await;
 		let peer: IpAddr = "10.0.0.1".parse().unwrap();

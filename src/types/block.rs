@@ -10,16 +10,16 @@ use super::transaction::Transaction;
 use crate::auxpow::AuxPow;
 use crate::network::decode_varint;
 
-/// Size of a serialized block header in bytes
+/// Size of a serialized block header core in bytes
 pub const HEADER_SIZE: usize = 80;
 
-/// An 80-byte block header with optional `AuxPoW` data
+/// The 80-byte core shared by all block header versions
 ///
-/// The `block_hash()` method returns the identity hash (double SHA-256 of the
-/// 80-byte serialized header). For `AuxPoW` blocks (merge-mined), the actual
-/// proof-of-work is checked against the parent block header inside the `AuxPoW` data
+/// Contains the 6 fields that are common to every block header format.
+/// Version-specific extensions (`AuxPoW` for v1, interlink root for v2)
+/// are stored separately
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockHeader {
+pub struct HeaderCore {
 	/// Block version -- encodes chain ID (bits 16+), `AuxPoW` flag (bit 8), and base version (bits 0-7)
 	pub version: i32,
 	/// Hash of the previous block header
@@ -32,15 +32,10 @@ pub struct BlockHeader {
 	pub bits: u32,
 	/// Nonce varied by miners to find a valid proof-of-work
 	pub nonce: u32,
-	/// `AuxPoW` data, present when `version & 0x100` is set (heights >= 160,000)
-	///
-	/// Boxed to break the recursive type cycle (`AuxPow` contains a `BlockHeader`
-	/// for the parent block)
-	pub auxpow: Option<Box<AuxPow>>,
 }
 
-impl BlockHeader {
-	/// Returns true if this header carries `AuxPoW` data (version bit 8 set)
+impl HeaderCore {
+	/// Returns true if version bit 8 is set (`AuxPoW` flag)
 	pub const fn is_auxpow(&self) -> bool {
 		self.version & 0x100 != 0
 	}
@@ -61,10 +56,7 @@ impl BlockHeader {
 		self.version == 1
 	}
 
-	/// Serializes the header to exactly 80 bytes
-	///
-	/// This intentionally excludes `AuxPoW` data -- only the 80-byte core header
-	/// is serialized. `block_hash()` depends on this being exactly 80 bytes
+	/// Serializes the core to exactly 80 bytes
 	pub fn to_bytes(&self) -> Vec<u8> {
 		let mut bytes = Vec::with_capacity(HEADER_SIZE);
 		bytes.extend_from_slice(&self.version.to_le_bytes());
@@ -76,7 +68,7 @@ impl BlockHeader {
 		bytes
 	}
 
-	/// Deserializes a header from a byte slice (must be >= 80 bytes)
+	/// Deserializes a core from a byte slice (must be >= 80 bytes)
 	pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
 		if bytes.len() < HEADER_SIZE {
 			return Err(anyhow!(
@@ -85,12 +77,11 @@ impl BlockHeader {
 				HEADER_SIZE
 			));
 		}
-
 		let mut cursor = Cursor::new(bytes);
 		Self::from_cursor(&mut cursor)
 	}
 
-	/// Deserializes a header from a cursor, advancing it by 80 bytes
+	/// Deserializes a core from a cursor, advancing it by 80 bytes
 	pub fn from_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
 		let version = cursor
 			.read_i32::<LittleEndian>()
@@ -125,14 +116,145 @@ impl BlockHeader {
 			timestamp,
 			bits,
 			nonce,
+		})
+	}
+}
+
+/// V1 block header: 80-byte core with optional `AuxPoW` merge-mining proof
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V1Header {
+	/// The 80-byte core fields
+	pub core: HeaderCore,
+	/// `AuxPoW` data, present when `version & 0x100` is set (heights >= 160,000)
+	///
+	/// Boxed to break the recursive type cycle (`AuxPow` contains a `BlockHeader`
+	/// for the parent block)
+	pub auxpow: Option<Box<AuxPow>>,
+}
+
+/// Block header with version-specific extensions
+///
+/// The `block_hash()` method returns the identity hash (double SHA-256 of the
+/// 80-byte serialized core). For `AuxPoW` blocks (merge-mined), the actual
+/// proof-of-work is checked against the parent block header inside the `AuxPoW` data
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockHeader {
+	/// Pre-fork header (SHA-256d, optional `AuxPoW`)
+	V1(V1Header),
+}
+
+impl BlockHeader {
+	/// Creates a V1 header without `AuxPoW` data
+	pub const fn v1(
+		version: i32,
+		prev_hash: Hash256,
+		merkle_root: Hash256,
+		timestamp: u32,
+		bits: u32,
+		nonce: u32,
+	) -> Self {
+		Self::V1(V1Header {
+			core: HeaderCore {
+				version,
+				prev_hash,
+				merkle_root,
+				timestamp,
+				bits,
+				nonce,
+			},
 			auxpow: None,
 		})
 	}
 
+	/// Returns the 80-byte core shared by all header versions
+	pub const fn core(&self) -> &HeaderCore {
+		match self {
+			Self::V1(h) => &h.core,
+		}
+	}
+
+	/// Block version
+	pub const fn version(&self) -> i32 {
+		self.core().version
+	}
+
+	/// Hash of the previous block header
+	pub const fn prev_hash(&self) -> Hash256 {
+		self.core().prev_hash
+	}
+
+	/// Root of the Merkle tree of transactions
+	pub const fn merkle_root(&self) -> Hash256 {
+		self.core().merkle_root
+	}
+
+	/// Block creation timestamp (Unix seconds)
+	pub const fn timestamp(&self) -> u32 {
+		self.core().timestamp
+	}
+
+	/// Encoded difficulty target
+	pub const fn bits(&self) -> u32 {
+		self.core().bits
+	}
+
+	/// Nonce varied by miners to find a valid proof-of-work
+	pub const fn nonce(&self) -> u32 {
+		self.core().nonce
+	}
+
+	/// `AuxPoW` data, if present
+	pub fn auxpow(&self) -> Option<&AuxPow> {
+		match self {
+			Self::V1(h) => h.auxpow.as_deref(),
+		}
+	}
+
+	/// Returns true if this header carries `AuxPoW` data (version bit 8 set)
+	pub const fn is_auxpow(&self) -> bool {
+		self.core().is_auxpow()
+	}
+
+	/// Returns the base version (low 8 bits, excluding chain ID and `AuxPoW` flag)
+	pub const fn base_version(&self) -> i32 {
+		self.core().base_version()
+	}
+
+	/// Returns the chain ID encoded in bits 16+ of the version
+	#[allow(clippy::cast_sign_loss)] // chain ID extraction from version field
+	pub const fn chain_id(&self) -> u32 {
+		self.core().chain_id()
+	}
+
+	/// Returns true if this is a legacy v1 header (no chain ID, no `AuxPoW`)
+	pub const fn is_legacy(&self) -> bool {
+		self.core().is_legacy()
+	}
+
+	/// Serializes the header to exactly 80 bytes
+	///
+	/// This intentionally excludes `AuxPoW` data -- only the 80-byte core header
+	/// is serialized. `block_hash()` depends on this being exactly 80 bytes
+	pub fn to_bytes(&self) -> Vec<u8> {
+		self.core().to_bytes()
+	}
+
+	/// Deserializes a header from a byte slice (must be >= 80 bytes)
+	pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+		let core = HeaderCore::from_bytes(bytes)?;
+		Ok(Self::V1(V1Header { core, auxpow: None }))
+	}
+
+	/// Deserializes a header from a cursor, advancing it by 80 bytes
+	pub fn from_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
+		let core = HeaderCore::from_cursor(cursor)?;
+		Ok(Self::V1(V1Header { core, auxpow: None }))
+	}
+
 	/// Computes the identity hash of this block header (double SHA-256)
 	///
-	/// This is the hash used to reference blocks in the protocol. It is NOT
-	/// the proof-of-work hash (i0coin uses Scrypt for proof-of-work)
+	/// This is the hash used to reference blocks in the protocol.
+	// TODO(v2): dispatch through Hasher trait when V2 switches to BLAKE3
 	pub fn block_hash(&self) -> Hash256 {
 		double_sha256(&self.to_bytes())
 	}
@@ -159,14 +281,18 @@ impl Block {
 	/// Parses the 80-byte header, varint tx count, and each transaction
 	pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
 		let mut cursor = Cursor::new(bytes);
-		let mut header = BlockHeader::from_cursor(&mut cursor).context("failed to parse block header")?;
+		let core = HeaderCore::from_cursor(&mut cursor).context("failed to parse block header")?;
 
 		// AuxPoW data sits between the 80-byte header and the tx count.
 		// It is only present when the version flag (bit 8) is set
-		if header.is_auxpow() {
-			let auxpow = AuxPow::from_cursor(&mut cursor).context("failed to parse block auxpow data")?;
-			header.auxpow = Some(Box::new(auxpow));
-		}
+		let auxpow = if core.is_auxpow() {
+			let ap = AuxPow::from_cursor(&mut cursor).context("failed to parse block auxpow data")?;
+			Some(Box::new(ap))
+		} else {
+			None
+		};
+
+		let header = BlockHeader::V1(V1Header { core, auxpow });
 
 		let tx_count = decode_varint(&mut cursor).context("failed to read block tx count")?;
 		if tx_count > MAX_BLOCK_TXS {
@@ -208,10 +334,10 @@ impl Block {
 			return Err(anyhow!("block contains duplicate transaction (CVE-2012-2459)"));
 		}
 
-		if computed != block.header.merkle_root {
+		if computed != block.header.merkle_root() {
 			return Err(anyhow!(
 				"merkle root mismatch: header has {}, computed {}",
-				block.header.merkle_root,
+				block.header.merkle_root(),
 				computed
 			));
 		}
@@ -222,6 +348,7 @@ impl Block {
 
 /// Computes a Bitcoin-style merkle root from a list of transaction hashes
 ///
+// TODO(v2): dispatch through Hasher trait when V2 switches to BLAKE3
 /// At each level, if the number of hashes is odd the last hash is duplicated.
 /// Adjacent pairs are concatenated and double-SHA256'd until one root remains.
 ///

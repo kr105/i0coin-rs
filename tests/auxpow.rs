@@ -9,9 +9,9 @@
 use std::io::Cursor;
 
 use i0coin::auxpow::{AuxPow, check_merkle_branch, get_expected_index};
-use i0coin::difficulty::ConsensusParams;
-use i0coin::pow::pow_hash;
-use i0coin::types::block::BlockHeader;
+use i0coin::consensus::ConsensusParams;
+use i0coin::consensus::v1::pow::pow_hash;
+use i0coin::types::block::{BlockHeader, HeaderCore, V1Header};
 use i0coin::types::hash::{Hash256, double_sha256};
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
@@ -31,15 +31,7 @@ fn make_test_auxpow() -> AuxPow {
 		locktime: 0,
 	};
 
-	let parent_header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_600_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 12345,
-		auxpow: None,
-	};
+	let parent_header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_600_000_000, 0x1d00_ffff, 12345);
 
 	AuxPow {
 		coinbase_tx,
@@ -69,8 +61,8 @@ fn auxpow_roundtrip() {
 	assert_eq!(decoded.coinbase_index, auxpow.coinbase_index);
 	assert_eq!(decoded.chain_branch.len(), auxpow.chain_branch.len());
 	assert_eq!(decoded.chain_index, auxpow.chain_index);
-	assert_eq!(decoded.parent_header.version, auxpow.parent_header.version);
-	assert_eq!(decoded.parent_header.nonce, auxpow.parent_header.nonce);
+	assert_eq!(decoded.parent_header.version(), auxpow.parent_header.version());
+	assert_eq!(decoded.parent_header.nonce(), auxpow.parent_header.nonce());
 }
 
 #[test]
@@ -174,7 +166,14 @@ fn validate_rejects_nonzero_coinbase_index() {
 fn validate_rejects_same_chain_id() {
 	let mut auxpow = make_test_auxpow();
 	// Set parent header version to have our chain ID (0x0002)
-	auxpow.parent_header.version = 0x0002_0000;
+	auxpow.parent_header = BlockHeader::v1(
+		0x0002_0000,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		1_600_000_000,
+		0x1d00_ffff,
+		12345,
+	);
 	let params = ConsensusParams::mainnet();
 	let result = auxpow.validate(Hash256::ZERO, &params);
 	assert!(result.is_err());
@@ -198,15 +197,17 @@ fn pow_hash_uses_parent_header_for_auxpow() {
 	let auxpow = make_test_auxpow();
 	let parent_expected = *double_sha256(&auxpow.parent_header.to_bytes()).as_bytes();
 
-	let header = BlockHeader {
-		version: 0x0002_0100,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_600_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
+	let header = BlockHeader::V1(V1Header {
+		core: HeaderCore {
+			version: 0x0002_0100,
+			prev_hash: Hash256::ZERO,
+			merkle_root: Hash256::ZERO,
+			timestamp: 1_600_000_000,
+			bits: 0x1d00_ffff,
+			nonce: 42,
+		},
 		auxpow: Some(Box::new(auxpow)),
-	};
+	});
 
 	// PoW hash should be of the parent header, not the i0coin header
 	let result = pow_hash(&header);
@@ -215,15 +216,7 @@ fn pow_hash_uses_parent_header_for_auxpow() {
 
 #[test]
 fn pow_hash_uses_self_for_non_auxpow() {
-	let header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_600_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
-		auxpow: None,
-	};
+	let header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_600_000_000, 0x1d00_ffff, 42);
 
 	let self_expected = *double_sha256(&header.to_bytes()).as_bytes();
 	let result = pow_hash(&header);
@@ -234,15 +227,7 @@ fn pow_hash_uses_self_for_non_auxpow() {
 
 #[test]
 fn header_version_helpers() {
-	let header = BlockHeader {
-		version: 0x0002_0100, // chain ID 2, auxpow flag, base version 0
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0,
-		nonce: 0,
-		auxpow: None,
-	};
+	let header = BlockHeader::v1(0x0002_0100, Hash256::ZERO, Hash256::ZERO, 0, 0, 0);
 
 	assert!(header.is_auxpow());
 	assert_eq!(header.chain_id(), 2);
@@ -252,15 +237,7 @@ fn header_version_helpers() {
 
 #[test]
 fn header_legacy_version() {
-	let header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0,
-		nonce: 0,
-		auxpow: None,
-	};
+	let header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0, 0);
 
 	assert!(!header.is_auxpow());
 	assert_eq!(header.chain_id(), 0);

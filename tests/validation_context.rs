@@ -3,13 +3,13 @@
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use i0coin::difficulty::ChainLookup;
+use i0coin::consensus::ChainLookup;
+use i0coin::consensus::v1::block_rules::{check_block_context, compute_median_time_past};
 use i0coin::types::{
 	block::{Block, BlockHeader},
 	hash::Hash256,
 	transaction::{OutPoint, Transaction, TxIn, TxOut},
 };
-use i0coin::validation::{check_block_context, compute_median_time_past};
 
 /// Mock chain for MTP tests -- stores (timestamp, bits) indexed by height
 struct MockChain {
@@ -76,15 +76,7 @@ fn coinbase_with_height(height: u32, value: i64) -> Transaction {
 
 fn make_block(version: i32, timestamp: u32, height: u32, value: i64) -> Block {
 	Block {
-		header: BlockHeader {
-			version,
-			prev_hash: Hash256::ZERO,
-			merkle_root: Hash256::ZERO,
-			timestamp,
-			bits: 0x1d00_ffff,
-			nonce: 0,
-			auxpow: None,
-		},
+		header: BlockHeader::v1(version, Hash256::ZERO, Hash256::ZERO, timestamp, 0x1d00_ffff, 0),
 		transactions: vec![coinbase_with_height(height, value)],
 	}
 }
@@ -176,7 +168,7 @@ fn reject_coinbase_output_exceeds_sanity_cap() {
 		2,
 		2000,
 		111,
-		i0coin::validation::subsidy::MAX_MONEY + i0coin::validation::subsidy::get_block_subsidy(111) + 1,
+		i0coin::consensus::v1::subsidy::MAX_MONEY + i0coin::consensus::v1::subsidy::get_block_subsidy(111) + 1,
 	);
 	let err = check_block_context(&block, 111, 1000, 2100).unwrap_err();
 	assert!(err.to_string().contains("coinbase"), "{err}");

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use i0coin::chainstate::ChainState;
-use i0coin::difficulty::ConsensusParams;
+use i0coin::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin::mempool::Mempool;
 use i0coin::nodes::NodeManager;
 use i0coin::rpc::RpcState;
@@ -26,15 +26,7 @@ pub const AUTH_CREDENTIAL: &str = "__cookie__:testpassword123";
 
 /// Dummy genesis header for tests
 pub const fn test_genesis() -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0x1d00_ffff,
-		nonce: 0,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0x1d00_ffff, 0)
 }
 
 /// Finds a free port by binding to port 0, recording the address, then dropping the listener
@@ -46,11 +38,16 @@ pub fn free_port() -> SocketAddr {
 /// Spins up an RPC server on a free port and returns the address
 pub async fn spawn_server(datadir: &Path) -> SocketAddr {
 	let genesis = test_genesis();
-	let node_manager = Arc::new(NodeManager::new(genesis, ConsensusParams::mainnet()));
+	let profile = Arc::new(ConsensusProfile::v1());
+	let node_manager = Arc::new(NodeManager::new(
+		genesis,
+		ConsensusParams::mainnet(),
+		Arc::clone(&profile),
+	));
 
-	let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new()));
+	let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new(Arc::clone(&profile))));
 	let block_store = Arc::new(BlockStore::open(datadir).unwrap());
-	let chainstate = Arc::new(ChainState::open(datadir, 0).unwrap());
+	let chainstate = Arc::new(ChainState::open(datadir, 0, profile).unwrap());
 
 	node_manager.set_mempool(Arc::clone(&mempool));
 	node_manager.set_block_store(Arc::clone(&block_store));

@@ -22,15 +22,7 @@ use crate::types::hash::Hash256;
 
 /// Dummy genesis header for tests that don't care about header data
 pub const fn test_genesis() -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0,
-		nonce: 0,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0, 0)
 }
 
 /// Creates a loopback TCP pair and returns (writer for handler, reader for assertions)

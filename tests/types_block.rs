@@ -20,15 +20,14 @@ const fn i0coin_genesis_header() -> BlockHeader {
 		0x8d, 0x34, 0x15, 0xf8, 0x00, 0xfd, 0x66, 0xef, 0xc2, 0xe5, 0xf8, 0xc5, 0x4f, 0x76,
 	];
 
-	BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::from_bytes(merkle_bytes),
-		timestamp: 1_313_457_620,
-		bits: 0x1d00_ffff,
-		nonce: 2_831_549_010,
-		auxpow: None,
-	}
+	BlockHeader::v1(
+		1,
+		Hash256::ZERO,
+		Hash256::from_bytes(merkle_bytes),
+		1_313_457_620,
+		0x1d00_ffff,
+		2_831_549_010,
+	)
 }
 
 #[test]
@@ -37,12 +36,12 @@ fn block_header_roundtrip() {
 	let bytes = header.to_bytes();
 	let decoded = BlockHeader::from_bytes(&bytes).unwrap();
 
-	assert_eq!(decoded.version, header.version);
-	assert_eq!(decoded.prev_hash, header.prev_hash);
-	assert_eq!(decoded.merkle_root, header.merkle_root);
-	assert_eq!(decoded.timestamp, header.timestamp);
-	assert_eq!(decoded.bits, header.bits);
-	assert_eq!(decoded.nonce, header.nonce);
+	assert_eq!(decoded.version(), header.version());
+	assert_eq!(decoded.prev_hash(), header.prev_hash());
+	assert_eq!(decoded.merkle_root(), header.merkle_root());
+	assert_eq!(decoded.timestamp(), header.timestamp());
+	assert_eq!(decoded.bits(), header.bits());
+	assert_eq!(decoded.nonce(), header.nonce());
 }
 
 #[test]
@@ -110,20 +109,12 @@ fn serialize_block(header: &BlockHeader, txs: &[Transaction]) -> Vec<u8> {
 fn block_from_bytes_single_tx() {
 	let cb = coinbase_tx();
 	let (merkle, _) = compute_merkle_root(&[cb.txid()]);
-	let header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: merkle,
-		timestamp: 1_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
-		auxpow: None,
-	};
+	let header = BlockHeader::v1(1, Hash256::ZERO, merkle, 1_000_000, 0x1d00_ffff, 42);
 	let bytes = serialize_block(&header, &[cb]);
 	let block = Block::from_bytes(&bytes).unwrap();
 
-	assert_eq!(block.header.version, 1);
-	assert_eq!(block.header.merkle_root, merkle);
+	assert_eq!(block.header.version(), 1);
+	assert_eq!(block.header.merkle_root(), merkle);
 	assert_eq!(block.transactions.len(), 1);
 	assert_eq!(block.transactions[0].version, 1);
 	assert_eq!(block.transactions[0].vin[0].prev_output.txid, Hash256::ZERO);
@@ -186,45 +177,28 @@ fn block_validates_merkle_root() {
 	let (correct_merkle, _) = compute_merkle_root(&[cb.txid()]);
 
 	// Build block with wrong merkle root
-	let bad_header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::from_bytes([0xFF; 32]),
-		timestamp: 1_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
-		auxpow: None,
-	};
+	let bad_header = BlockHeader::v1(
+		1,
+		Hash256::ZERO,
+		Hash256::from_bytes([0xFF; 32]),
+		1_000_000,
+		0x1d00_ffff,
+		42,
+	);
 	let bytes = serialize_block(&bad_header, std::slice::from_ref(&cb));
 	let result = Block::from_bytes_and_validate(&bytes);
 	assert!(result.is_err(), "should reject block with wrong merkle root");
 
 	// Build block with correct merkle root
-	let good_header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: correct_merkle,
-		timestamp: 1_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
-		auxpow: None,
-	};
+	let good_header = BlockHeader::v1(1, Hash256::ZERO, correct_merkle, 1_000_000, 0x1d00_ffff, 42);
 	let bytes = serialize_block(&good_header, std::slice::from_ref(&cb));
 	let block = Block::from_bytes_and_validate(&bytes).unwrap();
-	assert_eq!(block.header.merkle_root, correct_merkle);
+	assert_eq!(block.header.merkle_root(), correct_merkle);
 }
 
 #[test]
 fn block_from_bytes_zero_txs() {
-	let header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
-		auxpow: None,
-	};
+	let header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_000_000, 0x1d00_ffff, 42);
 	let mut bytes = header.to_bytes();
 	bytes.push(0x00); // varint tx_count = 0
 	let block = Block::from_bytes(&bytes).unwrap();
@@ -233,15 +207,7 @@ fn block_from_bytes_zero_txs() {
 
 #[test]
 fn block_rejects_excessive_tx_count() {
-	let header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
-		auxpow: None,
-	};
+	let header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_000_000, 0x1d00_ffff, 42);
 	let mut bytes = header.to_bytes();
 	// Encode varint 100_001 (0x186A1) using 5-byte varint format (0xFE prefix + u32)
 	bytes.push(0xFE);
@@ -260,15 +226,7 @@ fn block_rejects_duplicate_final_tx() {
 	let txids: Vec<Hash256> = txs.iter().map(Transaction::txid).collect();
 	let (merkle, _) = compute_merkle_root(&txids);
 
-	let header = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: merkle,
-		timestamp: 1_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 42,
-		auxpow: None,
-	};
+	let header = BlockHeader::v1(1, Hash256::ZERO, merkle, 1_000_000, 0x1d00_ffff, 42);
 	let bytes = serialize_block(&header, &txs);
 	let result = Block::from_bytes_and_validate(&bytes);
 	assert!(result.is_err());

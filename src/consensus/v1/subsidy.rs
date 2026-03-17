@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Block subsidy (reward) calculation and monetary constants
+//! V1 block subsidy (reward) calculation and monetary constants
+
+use crate::consensus::SubsidyPolicy;
 
 /// Number of base units per coin (10^8)
 pub const COIN: i64 = 100_000_000;
@@ -17,6 +19,19 @@ pub const HALVING_INTERVAL: u32 = 218_750;
 /// Initial block reward in base units (48 coins)
 #[allow(clippy::arithmetic_side_effects)] // constant multiplication of known values
 pub const INITIAL_SUBSIDY: i64 = 48 * COIN;
+
+/// V1 subsidy policy implementation
+pub struct V1Subsidy;
+
+impl SubsidyPolicy for V1Subsidy {
+	fn block_subsidy(&self, height: u32) -> i64 {
+		get_block_subsidy(height)
+	}
+
+	fn max_money(&self) -> i64 {
+		MAX_MONEY
+	}
+}
 
 /// Returns the block reward in base units for a given chain height
 ///

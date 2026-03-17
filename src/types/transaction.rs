@@ -267,6 +267,7 @@ impl Transaction {
 	}
 
 	/// Computes the transaction ID (double SHA-256 of the serialized transaction)
+	// TODO(v2): dispatch through Hasher trait when V2 switches to BLAKE3
 	pub fn txid(&self) -> Hash256 {
 		double_sha256(&self.to_bytes())
 	}

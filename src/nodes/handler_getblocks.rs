@@ -104,7 +104,7 @@ pub(super) async fn handle_getblocks(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
 	use super::*;
-	use crate::difficulty::ConsensusParams;
+	use crate::consensus::{ConsensusParams, ConsensusProfile};
 	use crate::network::message_getheaders::MessageGetHeaders;
 	use crate::nodes::test_helpers::{read_all_messages, tcp_pair, test_genesis};
 
@@ -112,7 +112,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn getblocks_at_tip_sends_nothing() {
-		let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+		let profile = Arc::new(ConsensusProfile::v1());
+		let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet(), profile));
 
 		// Locator with genesis hash -- we're already at genesis (tip)
 		let genesis = nm.header_store.read().genesis();
@@ -130,7 +131,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn getblocks_empty_locator_at_genesis_sends_nothing() {
-		let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+		let profile = Arc::new(ConsensusProfile::v1());
+		let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet(), profile));
 
 		// Empty locator with only genesis in store: start_height=0, tip=0,
 		// so start_height >= tip_height returns early with no response

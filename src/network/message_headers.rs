@@ -53,7 +53,7 @@ impl MessageHeaders {
 		for header in &self.headers {
 			bytes.extend_from_slice(&header.to_bytes());
 			// Write AuxPoW data if present
-			if let Some(ref auxpow) = header.auxpow {
+			if let Some(auxpow) = header.auxpow() {
 				bytes.extend_from_slice(&auxpow.to_bytes());
 			}
 			// tx_count is always 0 in headers messages
@@ -88,7 +88,9 @@ impl MessageHeaders {
 			if header.is_auxpow() {
 				let auxpow = AuxPow::from_cursor(&mut cursor)
 					.with_context(|| format!("failed to read auxpow for header {i}"))?;
-				header.auxpow = Some(Box::new(auxpow));
+				match &mut header {
+					BlockHeader::V1(h) => h.auxpow = Some(Box::new(auxpow)),
+				}
 			}
 
 			let tx_count =

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Consensus rule abstractions and shared utilities
+//!
+//! Domain-specific traits abstract each axis of consensus divergence between
+//! chain versions. A [`ConsensusProfile`] bundles all traits into a single
+//! object passed through the block processing pipeline. Shared utilities
+//! (compact target encoding, chain parameters) live at this level;
+//! version-specific implementations live in submodules (`v1`, future `v2`)
+
+pub mod compact;
+pub mod params;
+pub mod v1;
+
+use anyhow::Result;
+
+use crate::types::hash::Hash256;
+
+pub use compact::{bits_u256, compact_to_target, target_to_compact, work_from_bits};
+pub use params::{AUXPOW_CHAIN_ID, AUXPOW_START_HEIGHT, ConsensusParams};
+
+// Re-export U256 so callers can import from consensus::
+pub use uint::construct_uint;
+construct_uint! {
+	/// 256-bit unsigned integer for difficulty target arithmetic
+	pub struct U256(4);
+}
+
+/// Provides access to historical block header data for difficulty algorithms
+///
+/// Implementations must return `(timestamp, bits)` for any height in the
+/// stored chain. The consensus layer never mutates state through this trait
+pub trait ChainLookup {
+	/// Returns `(timestamp, compact_bits)` for the block at `height`, or `None`
+	/// if the height is not in the chain
+	fn header_at(&self, height: u32) -> Option<(u32, u32)>;
+}
+
+/// Hashing functions used by the consensus layer
+pub trait Hasher: Send + Sync {
+	/// Hash for block identity (referencing blocks by hash)
+	fn block_hash(&self, header_bytes: &[u8]) -> Hash256;
+
+	/// Hash a pair of nodes in a Merkle tree
+	fn merkle_pair(&self, left: &Hash256, right: &Hash256) -> Hash256;
+
+	/// Hash for proof-of-work validation
+	fn pow_hash(&self, header_bytes: &[u8]) -> [u8; 32];
+
+	/// Hash for transaction ID computation
+	fn txid(&self, tx_bytes: &[u8]) -> Hash256;
+}
+
+/// Difficulty adjustment algorithm
+pub trait DifficultyPolicy: Send + Sync {
+	/// Compute expected nBits for block at the given height
+	fn next_work_required(&self, height: u32, chain: &dyn ChainLookup, params: &ConsensusParams) -> Result<u32>;
+
+	/// Name of the active algorithm at this height (for display)
+	fn active_algorithm(&self, height: u32) -> &'static str;
+}
+
+/// Block subsidy (reward) calculation
+pub trait SubsidyPolicy: Send + Sync {
+	/// Block reward in base units for the given height
+	fn block_subsidy(&self, height: u32) -> i64;
+
+	/// Maximum total supply in base units (for validation bounds)
+	fn max_money(&self) -> i64;
+}
+
+/// Block-level validation rules
+pub trait BlockRules: Send + Sync {
+	/// Validate block structure (no chain context needed)
+	fn check_block(&self, block: &crate::types::block::Block) -> Result<()>;
+
+	/// Validate block against chain context (timestamps, coinbase, etc)
+	fn check_block_context(
+		&self,
+		block: &crate::types::block::Block,
+		height: u32,
+		median_time_past: u32,
+		adjusted_time: u32,
+	) -> Result<()>;
+
+	/// Validate a single transaction (structural, no UTXO context)
+	fn check_transaction(&self, tx: &crate::types::transaction::Transaction) -> Result<()>;
+
+	/// Compute median-time-past for the given height
+	fn compute_median_time_past(&self, chain: &dyn ChainLookup, height: u32) -> Option<u32>;
+}
+
+/// Script execution configuration
+pub trait ScriptConfig: Send + Sync {
+	/// Verify a script (scriptSig + scriptPubKey) for a transaction input
+	fn verify_script(
+		&self,
+		script_sig: &[u8],
+		script_pubkey: &[u8],
+		tx: &crate::types::transaction::Transaction,
+		input_idx: usize,
+	) -> Result<(), crate::script::ScriptError>;
+}
+
+/// Proof-of-work validation
+pub trait PowValidator: Send + Sync {
+	/// Check whether a block header satisfies its claimed `PoW` target
+	///
+	/// Returns `Ok(())` on success, or an error describing why validation
+	/// failed (negative target, overflow, hash exceeds target)
+	fn check_proof_of_work(&self, header: &crate::types::block::BlockHeader) -> Result<()>;
+}
+
+/// Bundles all consensus traits for a given chain version
+///
+/// Created once at startup and shared (via `Arc`) across all components
+/// that need consensus validation. The version-specific logic is fully
+/// encapsulated behind the trait objects
+pub struct ConsensusProfile {
+	/// Hashing functions (block hash, merkle, txid)
+	pub hasher: Box<dyn Hasher>,
+	/// Difficulty adjustment algorithm
+	pub difficulty: Box<dyn DifficultyPolicy>,
+	/// Block subsidy / reward calculation
+	pub subsidy: Box<dyn SubsidyPolicy>,
+	/// Block and transaction validation rules
+	pub block_rules: Box<dyn BlockRules>,
+	/// Script verification configuration
+	pub script_config: Box<dyn ScriptConfig>,
+	/// Proof-of-work validation
+	pub pow: Box<dyn PowValidator>,
+}
+
+impl ConsensusProfile {
+	/// Returns the V1 consensus profile (pre-fork rules)
+	pub fn v1() -> Self {
+		v1::V1Profile::new().into_profile()
+	}
+}

@@ -6,7 +6,7 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use i0coin::difficulty::ConsensusParams;
+use i0coin::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin::network::message_inv::{InvItem, InvType, MessageInv};
 use i0coin::nodes::NodeManager;
 use i0coin::nodes::handler_inv::{MAX_BLOCKS_PER_GETDATA, handle_getdata};
@@ -24,7 +24,11 @@ async fn getdata_serves_block_from_store() {
 	store.store_block(&hash, &block_data).unwrap();
 	store.flush().unwrap();
 
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	));
 	nm.set_block_store(Arc::clone(&store));
 
 	let getdata = MessageInv::new(vec![InvItem {
@@ -49,7 +53,11 @@ async fn getdata_notfound_for_missing_block() {
 	let dir = tempfile::tempdir().unwrap();
 	let store = Arc::new(BlockStore::open(dir.path()).unwrap());
 
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	));
 	nm.set_block_store(Arc::clone(&store));
 
 	let missing_hash = Hash256::from_bytes([0xBB; 32]);
@@ -74,7 +82,11 @@ async fn getdata_notfound_for_missing_block() {
 
 #[tokio::test]
 async fn getdata_notfound_when_no_block_store() {
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	));
 
 	let hash = Hash256::from_bytes([0xCC; 32]);
 	let getdata = MessageInv::new(vec![InvItem {
@@ -117,7 +129,11 @@ async fn getdata_caps_blocks_at_limit() {
 	}
 	store.flush().unwrap();
 
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	));
 	nm.set_block_store(Arc::clone(&store));
 
 	let getdata = MessageInv::new(items);
@@ -139,7 +155,11 @@ async fn getdata_caps_blocks_at_limit() {
 
 #[tokio::test]
 async fn getdata_unsupported_types_return_notfound() {
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	));
 
 	let hash = Hash256::from_bytes([0xDD; 32]);
 	let getdata = MessageInv::new(vec![InvItem {

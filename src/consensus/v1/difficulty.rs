@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Difficulty adjustment algorithms for the i0coin blockchain
+//! V1 difficulty adjustment algorithms
 //!
 //! i0coin has three difficulty adjustment phases:
 //!
@@ -11,32 +11,11 @@
 //! | 14641 - 894999  | 120-block asymmetric retarget                   |
 //! | 895000+         | 120-block symmetric retarget (max +/-8.6%)      |
 
-pub mod compact;
-
 use anyhow::Result;
 use tracing::warn;
-use uint::construct_uint;
 
-construct_uint! {
-	/// 256-bit unsigned integer for difficulty target arithmetic
-	pub struct U256(4);
-}
-
-/// Provides access to historical block header data needed by difficulty algorithms
-///
-/// Implementations must return `(timestamp, bits)` for any height in the
-/// stored chain. The difficulty module never mutates state through this trait
-pub trait ChainLookup {
-	/// Returns `(timestamp, compact_bits)` for the block at `height`, or `None`
-	/// if the height is not in the chain
-	fn header_at(&self, height: u32) -> Option<(u32, u32)>;
-}
-
-/// Height at which `AuxPoW` (merge mining) activates
-pub const AUXPOW_START_HEIGHT: u32 = 160_000;
-
-/// i0coin's chain ID for merge mining
-pub const AUXPOW_CHAIN_ID: u32 = 0x0002;
+use crate::consensus::compact::{compact_to_target, target_to_compact};
+use crate::consensus::{ChainLookup, ConsensusParams, DifficultyPolicy, U256};
 
 /// Height at which the old (Bitcoin-like) algorithm ends and the reset occurs
 const RESET_HEIGHT: u32 = 14640;
@@ -67,80 +46,25 @@ const TARGET_SPACING: i64 = 90;
 #[allow(clippy::arithmetic_side_effects)] // constant division
 const INTERVAL: i64 = TARGET_TIMESPAN / TARGET_SPACING; // 120
 
-/// Consensus parameters that control difficulty adjustment behavior
-///
-/// Parameterized to support both mainnet and future testnet configurations.
-/// Use [`ConsensusParams::mainnet`] for production values
-#[derive(Debug, Clone)]
-pub struct ConsensusParams {
-	/// Maximum allowed proof-of-work target (lowest difficulty)
-	pub pow_limit: U256,
-	/// Whether min-difficulty blocks are allowed (false on mainnet, true on testnet)
-	pub allow_min_difficulty: bool,
-	/// Known-good block hashes at specific heights, sorted by height
-	///
-	/// Proof-of-work validation is skipped for headers at or below the last
-	/// checkpoint height. At exact checkpoint heights, the block hash is
-	/// verified against the checkpoint value
-	pub checkpoints: &'static [(u32, [u8; 32])],
-	/// Chain ID for merge mining (bits 16+ of nVersion)
-	pub auxpow_chain_id: u32,
-	/// Height at which `AuxPoW` activates
-	pub auxpow_start_height: u32,
-	/// Whether to enforce strict chain ID checks on parent blocks
-	pub strict_chain_id: bool,
-}
+/// V1 difficulty adjustment implementation
+pub struct V1Difficulty;
 
-impl ConsensusParams {
-	/// Returns the consensus parameters for i0coin mainnet
-	pub fn mainnet() -> Self {
-		Self {
-			// The lowest possible difficulty target, matching the reference client:
-			// uint256S("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
-			// 4 leading zero bytes (32 bits) followed by 28 bytes of 0xFF (224 bits)
-			#[allow(clippy::arithmetic_side_effects)] // constant expression, cannot overflow U256
-			pow_limit: (U256::one() << 224) - U256::one(),
-			allow_min_difficulty: false,
-			checkpoints: &[],
-			auxpow_chain_id: AUXPOW_CHAIN_ID,
-			auxpow_start_height: AUXPOW_START_HEIGHT,
-			strict_chain_id: true,
-		}
+impl DifficultyPolicy for V1Difficulty {
+	fn next_work_required(&self, height: u32, chain: &dyn ChainLookup, params: &ConsensusParams) -> Result<u32> {
+		get_next_work_required(height, chain, params)
 	}
 
-	/// Returns consensus parameters for tests using fake headers
-	///
-	/// Sets a checkpoint at `u32::MAX` so proof-of-work validation is skipped
-	/// for all heights. Use this when tests build chains with synthetic headers
-	/// that don't have valid SHA-256d hashes
-	pub fn testing() -> Self {
-		Self {
-			checkpoints: &[(u32::MAX, [0u8; 32])],
-			auxpow_start_height: u32::MAX, // disable AuxPoW checks in generic tests
-			..Self::mainnet()
-		}
-	}
-
-	/// Returns the height of the last checkpoint, or 0 if no checkpoints exist
-	pub fn last_checkpoint_height(&self) -> u32 {
-		self.checkpoints.last().map_or(0, |&(h, _)| h)
-	}
-
-	/// Returns the expected block hash at a checkpoint height, if one exists
-	pub fn checkpoint_hash_at(&self, height: u32) -> Option<[u8; 32]> {
-		self.checkpoints
-			.iter()
-			.find(|&&(h, _)| h == height)
-			.map(|&(_, hash)| hash)
+	fn active_algorithm(&self, height: u32) -> &'static str {
+		active_algorithm(height)
 	}
 }
 
 /// Converts a compact target (nBits) to a human-readable difficulty number
 ///
-/// Matches `GetDifficulty()` in the reference client. Difficulty 1 corresponds
-/// to nBits = `0x1d00ffff` (the standard minimum difficulty target)
+/// Difficulty 1 corresponds to nBits = `0x1d00ffff` (the standard minimum
+/// difficulty target)
 #[allow(clippy::float_arithmetic, clippy::cast_precision_loss)]
-// Floating-point arithmetic required to match reference client's GetDifficulty
+// Floating-point arithmetic required for difficulty display
 pub fn compact_to_difficulty(bits: u32) -> f64 {
 	let exponent = (bits >> 24) & 0xff;
 	let mantissa = bits & 0x00ff_ffff;
@@ -201,15 +125,14 @@ pub const fn active_algorithm(height: u32) -> &'static str {
 
 /// Computes the expected `nBits` (compact target) for a new block
 ///
-/// `height` is the height of the block being validated (i.e. `pindexLast->nHeight + 1`
-/// in the reference client). The function looks up previous headers via `chain` and
-/// selects the correct algorithm based on the height
+/// `height` is the height of the block being validated. The function looks up
+/// previous headers via `chain` and selects the correct algorithm based on
+/// the height
 ///
-/// Returns the expected compact target as a `u32`. The caller should compare this
-/// against the block header's `bits` field to validate difficulty
-pub fn get_next_work_required(height: u32, chain: &impl ChainLookup, params: &ConsensusParams) -> Result<u32> {
+/// Returns the expected compact target as a `u32`
+pub fn get_next_work_required(height: u32, chain: &dyn ChainLookup, params: &ConsensusParams) -> Result<u32> {
 	if height == 0 {
-		return Ok(compact::target_to_compact(params.pow_limit));
+		return Ok(target_to_compact(params.pow_limit));
 	}
 
 	if height <= RESET_HEIGHT {
@@ -235,7 +158,7 @@ pub fn get_next_work_required(height: u32, chain: &impl ChainLookup, params: &Co
 	clippy::cast_sign_loss,
 	clippy::manual_clamp
 )]
-fn get_next_work_old(height: u32, chain: &impl ChainLookup, params: &ConsensusParams) -> Result<u32> {
+fn get_next_work_old(height: u32, chain: &dyn ChainLookup, params: &ConsensusParams) -> Result<u32> {
 	let parent_height = height - 1;
 
 	// Hardcoded reset at height 14640
@@ -265,7 +188,7 @@ fn get_next_work_old(height: u32, chain: &impl ChainLookup, params: &ConsensusPa
 	}
 
 	// Retarget
-	let (target, _, _) = compact::compact_to_target(last_bits);
+	let (target, _, _) = compact_to_target(last_bits);
 	let mut new_target = target;
 	new_target = new_target * U256::from(actual_timespan as u64) / U256::from(TARGET_TIMESPAN_OLD as u64);
 
@@ -273,7 +196,7 @@ fn get_next_work_old(height: u32, chain: &impl ChainLookup, params: &ConsensusPa
 		new_target = params.pow_limit;
 	}
 
-	Ok(compact::target_to_compact(new_target))
+	Ok(target_to_compact(new_target))
 }
 
 /// New algorithm (heights >= 14641): 120-block retarget with asymmetric or symmetric clamping
@@ -284,7 +207,7 @@ fn get_next_work_old(height: u32, chain: &impl ChainLookup, params: &ConsensusPa
 	clippy::cast_sign_loss,
 	clippy::manual_clamp
 )]
-fn get_next_work_new(height: u32, chain: &impl ChainLookup, params: &ConsensusParams) -> Result<u32> {
+fn get_next_work_new(height: u32, chain: &dyn ChainLookup, params: &ConsensusParams) -> Result<u32> {
 	let parent_height = height - 1;
 
 	// Non-retarget blocks: return parent's bits
@@ -336,7 +259,7 @@ fn get_next_work_new(height: u32, chain: &impl ChainLookup, params: &ConsensusPa
 	}
 
 	// Retarget
-	let (target, _, _) = compact::compact_to_target(last_bits);
+	let (target, _, _) = compact_to_target(last_bits);
 	let mut new_target = target;
 	new_target = new_target * U256::from(actual_timespan as u64) / U256::from(TARGET_TIMESPAN as u64);
 
@@ -344,11 +267,11 @@ fn get_next_work_new(height: u32, chain: &impl ChainLookup, params: &ConsensusPa
 		new_target = params.pow_limit;
 	}
 
-	Ok(compact::target_to_compact(new_target))
+	Ok(target_to_compact(new_target))
 }
 
 /// Helper to retrieve header data, returning an error if the height is missing
-fn lookup_header(chain: &impl ChainLookup, height: u32) -> Result<(u32, u32)> {
+fn lookup_header(chain: &dyn ChainLookup, height: u32) -> Result<(u32, u32)> {
 	chain.header_at(height).ok_or_else(|| {
 		warn!(height, "missing header for difficulty calculation");
 		anyhow::anyhow!("missing header at height {height}")

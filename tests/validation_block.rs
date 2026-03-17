@@ -3,23 +3,15 @@
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use i0coin::consensus::v1::block_rules::check_block;
 use i0coin::types::{
 	block::{Block, BlockHeader},
 	hash::Hash256,
 	transaction::{OutPoint, Transaction, TxIn, TxOut},
 };
-use i0coin::validation::block::check_block;
 
 const fn dummy_header() -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_313_457_620,
-		bits: 0x1d00_ffff,
-		nonce: 0,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_313_457_620, 0x1d00_ffff, 0)
 }
 
 fn coinbase_tx() -> Transaction {

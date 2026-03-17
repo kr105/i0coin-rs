@@ -36,7 +36,7 @@ use tokio::{
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
-	difficulty::ConsensusParams,
+	consensus::{ConsensusParams, ConsensusProfile},
 	dns::DEFAULT_PORT,
 	headers::HeaderStore,
 	network::{
@@ -568,8 +568,8 @@ impl NodeManager {
 	/// Creates a new `NodeManager` with an empty node set and random nonce and relay key
 	///
 	/// Headers are kept in-memory only (no persistence backend)
-	pub fn new(genesis_header: BlockHeader, params: ConsensusParams) -> Self {
-		Self::with_header_backend(genesis_header, params, None)
+	pub fn new(genesis_header: BlockHeader, params: ConsensusParams, profile: Arc<ConsensusProfile>) -> Self {
+		Self::with_header_backend(genesis_header, params, profile, None)
 	}
 
 	/// Creates a new `NodeManager` with an optional header persistence backend
@@ -579,10 +579,11 @@ impl NodeManager {
 	pub fn with_header_backend(
 		genesis_header: BlockHeader,
 		params: ConsensusParams,
+		profile: Arc<ConsensusProfile>,
 		backend: Option<Arc<dyn HeaderStoreBackend>>,
 	) -> Self {
 		let mut rng = rand::rng();
-		let store = HeaderStore::with_backend(genesis_header, params, backend);
+		let store = HeaderStore::with_backend(genesis_header, params, profile, backend);
 		let initial_height = store.height();
 		let initial_bits = store.tip_bits();
 		Self {

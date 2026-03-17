@@ -11,6 +11,7 @@
 pub mod entry;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use tokio::sync::broadcast;
@@ -19,10 +20,9 @@ use tracing::{debug, info};
 pub use entry::MempoolEntry;
 
 use crate::chainstate::ChainState;
-use crate::script::verify::verify_script;
+use crate::consensus::ConsensusProfile;
 use crate::types::hash::Hash256;
 use crate::types::transaction::{OutPoint, Transaction};
-use crate::validation::transaction::check_transaction;
 
 /// Maximum mempool size in bytes (50 MB)
 const MAX_MEMPOOL_SIZE: usize = 50 * 1024 * 1024;
@@ -68,22 +68,18 @@ pub struct Mempool {
 	max_size: usize,
 	/// Channel to notify relay task of newly accepted transactions
 	tx_notify: broadcast::Sender<Hash256>,
-}
-
-impl Default for Mempool {
-	fn default() -> Self {
-		Self::new()
-	}
+	/// Consensus rules for transaction validation and script verification
+	profile: Arc<ConsensusProfile>,
 }
 
 impl Mempool {
 	/// Creates a new empty mempool with the default 50 MB size limit
-	pub fn new() -> Self {
-		Self::with_max_size(MAX_MEMPOOL_SIZE)
+	pub fn new(profile: Arc<ConsensusProfile>) -> Self {
+		Self::with_max_size(MAX_MEMPOOL_SIZE, profile)
 	}
 
 	/// Creates a new empty mempool with a custom size limit (for testing)
-	pub fn with_max_size(max_size: usize) -> Self {
+	pub fn with_max_size(max_size: usize, profile: Arc<ConsensusProfile>) -> Self {
 		let (tx_notify, _) = broadcast::channel(NOTIFY_CAPACITY);
 		Self {
 			txs: HashMap::new(),
@@ -91,6 +87,7 @@ impl Mempool {
 			total_size: 0,
 			max_size,
 			tx_notify,
+			profile,
 		}
 	}
 
@@ -132,7 +129,7 @@ impl Mempool {
 	/// and inserts on success. Notifies the relay task via broadcast channel
 	pub fn accept_tx(&mut self, tx: Transaction, chainstate: &ChainState) -> Result<Hash256> {
 		// Context-free validation
-		check_transaction(&tx)?;
+		self.profile.block_rules.check_transaction(&tx)?;
 
 		// Reject coinbase
 		if tx.is_coinbase() {
@@ -207,7 +204,9 @@ impl Mempool {
 				bail!("input {i} script_pubkey not found (shouldn't happen after resolution)");
 			};
 
-			verify_script(&input.script_sig, &script_pubkey, &tx, i)
+			self.profile
+				.script_config
+				.verify_script(&input.script_sig, &script_pubkey, &tx, i)
 				.map_err(|e| anyhow::anyhow!("script verification failed for input {i}: {e:?}"))?;
 		}
 

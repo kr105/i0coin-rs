@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use i0coin::difficulty::ConsensusParams;
+use i0coin::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin::network::{ServiceMask, SharedTcpWriter};
 use i0coin::nodes::{
 	ADDR_TOKEN_CAPACITY, ADDR_TOKEN_INITIAL, BACKOFF_MAX_SECS, BanReason, ConnectionType, MAX_USER_AGENT_DISPLAY,
@@ -24,15 +24,7 @@ use tokio::time::Instant;
 
 /// Dummy genesis header for tests that don't care about header data
 const fn test_genesis() -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0,
-		nonce: 0,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0, 0)
 }
 
 #[test]
@@ -157,7 +149,11 @@ fn refill_addr_tokens_zero_elapsed() {
 
 #[test]
 fn record_external_ip_vote_counts() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "8.8.8.8".parse().unwrap();
 	nm.record_external_ip_vote(ip);
 	nm.record_external_ip_vote(ip);
@@ -167,7 +163,11 @@ fn record_external_ip_vote_counts() {
 
 #[test]
 fn get_external_ip_requires_three_votes() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "8.8.8.8".parse().unwrap();
 	nm.record_external_ip_vote(ip);
 	nm.record_external_ip_vote(ip);
@@ -176,7 +176,11 @@ fn get_external_ip_requires_three_votes() {
 
 #[test]
 fn get_external_ip_returns_majority() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip_a: IpAddr = "8.8.8.8".parse().unwrap();
 	let ip_b: IpAddr = "1.1.1.1".parse().unwrap();
 	nm.record_external_ip_vote(ip_a);
@@ -191,7 +195,11 @@ fn get_external_ip_returns_majority() {
 
 #[test]
 fn record_external_ip_vote_rejects_private() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let private_ip: IpAddr = "192.168.1.1".parse().unwrap();
 	nm.record_external_ip_vote(private_ip);
 	nm.record_external_ip_vote(private_ip);
@@ -222,13 +230,21 @@ fn relay_score_rotates_daily() {
 
 #[test]
 fn port_reachable_defaults_to_false() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	assert!(!nm.is_port_reachable());
 }
 
 #[tokio::test]
 async fn probe_reachability_succeeds_against_local_listener() {
-	let mut nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let mut nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	// Bind a local listener on an OS-assigned port
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -245,7 +261,11 @@ async fn probe_reachability_succeeds_against_local_listener() {
 
 #[tokio::test]
 async fn probe_reachability_fails_when_nothing_listening() {
-	let mut nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let mut nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	// Bind and immediately drop to get a port that nobody is listening on
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -262,7 +282,11 @@ async fn probe_reachability_fails_when_nothing_listening() {
 
 #[tokio::test]
 async fn probe_reachability_resets_after_failure() {
-	let mut nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let mut nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let port = listener.local_addr().unwrap().port();
@@ -283,7 +307,11 @@ async fn probe_reachability_resets_after_failure() {
 
 #[test]
 fn insert_incoming_rejects_loopback() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let loopback: IpAddr = "127.0.0.1".parse().unwrap();
 
 	let result = nm.insert_incoming(loopback, 7333);
@@ -293,7 +321,11 @@ fn insert_incoming_rejects_loopback() {
 
 #[test]
 fn insert_incoming_rejects_own_external_ip() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let external: IpAddr = "8.8.8.8".parse().unwrap();
 
 	// Build consensus on external IP
@@ -308,7 +340,11 @@ fn insert_incoming_rejects_own_external_ip() {
 
 #[test]
 fn addr_known_dedup_prevents_duplicate_insert() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -323,7 +359,11 @@ fn addr_known_dedup_prevents_duplicate_insert() {
 
 #[test]
 fn addr_known_clears_on_bucket_rotation() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -348,7 +388,11 @@ fn addr_known_clears_on_bucket_rotation() {
 
 #[test]
 fn sent_getaddr_defaults_to_false() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -358,7 +402,11 @@ fn sent_getaddr_defaults_to_false() {
 
 #[test]
 fn sent_getaddr_can_be_set() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -372,7 +420,11 @@ fn sent_getaddr_can_be_set() {
 
 #[test]
 fn new_node_starts_with_initial_token_bucket() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -392,7 +444,11 @@ fn relay_score_same_key_different_addresses_differ() {
 
 #[test]
 fn same_ip_different_port_deduplicates() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 
 	assert!(nm.insert(ip, 7333, ConnectionType::Outgoing));
@@ -402,7 +458,11 @@ fn same_ip_different_port_deduplicates() {
 
 #[test]
 fn insert_updates_port_when_disconnected() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -422,7 +482,11 @@ fn insert_updates_port_when_disconnected() {
 
 #[test]
 fn insert_updates_port_when_dead() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -439,7 +503,11 @@ fn insert_updates_port_when_dead() {
 
 #[test]
 fn insert_ignores_when_connecting() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -453,7 +521,11 @@ fn insert_ignores_when_connecting() {
 
 #[test]
 fn insert_incoming_new_node() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 
 	let result = nm.insert_incoming(ip, 54321);
@@ -467,7 +539,11 @@ fn insert_incoming_new_node() {
 
 #[test]
 fn insert_incoming_replaces_disconnected() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -489,7 +565,11 @@ fn insert_incoming_replaces_disconnected() {
 
 #[test]
 fn insert_incoming_replaces_dead() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -508,7 +588,11 @@ fn insert_incoming_replaces_dead() {
 
 #[test]
 fn insert_incoming_rejects_when_connecting() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -522,7 +606,11 @@ fn insert_incoming_rejects_when_connecting() {
 
 #[test]
 fn insert_ignores_when_banned() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -543,7 +631,11 @@ fn insert_ignores_when_banned() {
 
 #[test]
 fn insert_incoming_rejects_when_banned() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -561,7 +653,11 @@ fn insert_incoming_rejects_when_banned() {
 
 #[tokio::test]
 async fn insert_ignores_when_connected() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -585,7 +681,11 @@ async fn insert_ignores_when_connected() {
 
 #[tokio::test]
 async fn insert_incoming_rejects_when_connected() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -608,7 +708,11 @@ async fn insert_incoming_rejects_when_connected() {
 
 #[test]
 fn collect_peers_includes_connected_peer() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "1.2.3.4".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -629,7 +733,11 @@ fn collect_peers_includes_connected_peer() {
 
 #[test]
 fn collect_peers_excludes_unconnected_loaded_peer() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "1.2.3.4".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -644,7 +752,11 @@ fn collect_peers_excludes_unconnected_loaded_peer() {
 
 #[test]
 fn collect_peers_excludes_incoming() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "1.2.3.4".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Incoming);
 
@@ -659,7 +771,11 @@ fn collect_peers_excludes_incoming() {
 
 #[test]
 fn collect_peers_includes_disconnected_peer_with_version() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "1.2.3.4".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -681,7 +797,11 @@ fn collect_peers_includes_disconnected_peer_with_version() {
 
 #[tokio::test(start_paused = true)]
 async fn reaper_clears_expired_bans() {
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	));
 	let ip: IpAddr = "1.2.3.4".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -717,7 +837,11 @@ async fn reaper_clears_expired_bans() {
 
 #[test]
 fn collect_bans_excludes_expired() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "1.2.3.4".parse().unwrap();
 	nm.insert(ip, 7333, ConnectionType::Outgoing);
 
@@ -762,7 +886,11 @@ fn sanitize_user_agent_truncates_long_input() {
 
 #[test]
 fn load_saved_peers_skips_unknown_version() {
-	let nm = Arc::new(NodeManager::new(test_genesis(), ConsensusParams::mainnet()));
+	let nm = Arc::new(NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	));
 	let db = i0coin::storage::peers::PeerDb {
 		version: 999,
 		peers: vec![i0coin::storage::peers::SavedPeer {
@@ -780,7 +908,11 @@ fn load_saved_peers_skips_unknown_version() {
 
 #[test]
 fn load_saved_bans_skips_unknown_version() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let db = i0coin::storage::bans::BanDb {
 		version: 999,
 		bans: vec![i0coin::storage::bans::SavedBan {
@@ -796,7 +928,11 @@ fn load_saved_bans_skips_unknown_version() {
 
 #[test]
 fn incoming_cooldown_rejects_rapid_reconnect() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 
 	// First connection should succeed
@@ -818,7 +954,11 @@ fn incoming_cooldown_rejects_rapid_reconnect() {
 fn incoming_guard_decrements_on_drop() {
 	use std::sync::atomic::Ordering;
 
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();
 
 	let guard = nm.insert_incoming(ip, 54321);
@@ -831,13 +971,21 @@ fn incoming_guard_decrements_on_drop() {
 
 #[test]
 fn block_store_none_by_default() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	assert!(nm.block_store().is_none());
 }
 
 #[test]
 fn block_store_set_and_get() {
-	let nm = NodeManager::new(test_genesis(), ConsensusParams::mainnet());
+	let nm = NodeManager::new(
+		test_genesis(),
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let dir = tempfile::tempdir().unwrap();
 	let store = Arc::new(i0coin::storage::block_store::BlockStore::open(dir.path()).unwrap());
 	nm.set_block_store(Arc::clone(&store));

@@ -9,11 +9,14 @@
 	clippy::arithmetic_side_effects
 )]
 
+use std::sync::Arc;
+
 use i0coin::chainstate::ChainState;
+use i0coin::consensus::ConsensusProfile;
+use i0coin::consensus::v1::subsidy::{COIN, get_block_subsidy};
 use i0coin::types::block::{Block, BlockHeader};
 use i0coin::types::hash::{Hash256, double_sha256};
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
-use i0coin::validation::subsidy::{COIN, get_block_subsidy};
 
 /// Creates a coinbase transaction with BIP34 height encoding in the `script_sig`
 fn make_coinbase(height: u32, value: i64) -> Transaction {
@@ -72,15 +75,7 @@ fn make_spend_tx(outpoint: OutPoint, value: i64) -> Transaction {
 /// Creates a block with the given previous hash and transactions
 const fn make_block(prev_hash: Hash256, txs: Vec<Transaction>) -> Block {
 	Block {
-		header: BlockHeader {
-			version: 1,
-			prev_hash,
-			merkle_root: Hash256::ZERO, // not validated by ChainState
-			timestamp: 1_700_000_000,
-			bits: 0x1d00_ffff,
-			nonce: 0,
-			auxpow: None,
-		},
+		header: BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_700_000_000, 0x1d00_ffff, 0),
 		transactions: txs,
 	}
 }
@@ -92,7 +87,7 @@ fn block_hash(block: &Block) -> Hash256 {
 
 fn open_chainstate() -> (tempfile::TempDir, ChainState) {
 	let dir = tempfile::tempdir().unwrap();
-	let cs = ChainState::open(dir.path(), u32::MAX).unwrap();
+	let cs = ChainState::open(dir.path(), u32::MAX, Arc::new(ConsensusProfile::v1())).unwrap();
 	(dir, cs)
 }
 

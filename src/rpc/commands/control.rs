@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tracing::info;
 
 use super::{RpcCommand, RpcState};
-use crate::difficulty::compact_to_difficulty;
+use crate::consensus::v1::difficulty::compact_to_difficulty;
 use crate::rpc::error::{self, RpcError};
 
 /// Returns all control RPC commands

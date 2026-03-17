@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use i0coin::chainstate::ChainState;
 use i0coin::chainstate::coin::Coin;
-use i0coin::difficulty::ConsensusParams;
+use i0coin::consensus::v1::subsidy::COIN;
+use i0coin::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin::headers::HeaderStore;
 use i0coin::mempool::Mempool;
 use i0coin::network::write_varint;
@@ -24,18 +25,9 @@ use i0coin::storage::block_store::BlockStore;
 use i0coin::types::block::{Block, BlockHeader};
 use i0coin::types::hash::{Hash256, double_sha256};
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
-use i0coin::validation::subsidy::COIN;
 
 /// Test genesis block header (not real i0coin genesis, just for test isolation)
-const GENESIS_HEADER: BlockHeader = BlockHeader {
-	version: 1,
-	prev_hash: Hash256::ZERO,
-	merkle_root: Hash256::ZERO,
-	timestamp: 1_313_457_620,
-	bits: 0x1d00_ffff,
-	nonce: 42,
-	auxpow: None,
-};
+const GENESIS_HEADER: BlockHeader = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_313_457_620, 0x1d00_ffff, 42);
 
 /// Shared constants for test block headers. All helpers must use
 /// identical values so that header hashes match between `make_block`
@@ -93,15 +85,7 @@ fn make_coinbase(height: u32, value: i64) -> Transaction {
 
 fn make_block(prev_hash: Hash256, nonce: u32, txs: Vec<Transaction>) -> Block {
 	Block {
-		header: BlockHeader {
-			version: 1,
-			prev_hash,
-			merkle_root: Hash256::ZERO,
-			timestamp: TEST_TIMESTAMP,
-			bits: TEST_BITS,
-			nonce,
-			auxpow: None,
-		},
+		header: BlockHeader::v1(1, prev_hash, Hash256::ZERO, TEST_TIMESTAMP, TEST_BITS, nonce),
 		transactions: txs,
 	}
 }
@@ -166,10 +150,11 @@ struct ReorgTestCtx {
 impl ReorgTestCtx {
 	fn new() -> Self {
 		let dir = tempfile::tempdir().unwrap();
-		let chainstate = Arc::new(ChainState::open(dir.path(), u32::MAX).unwrap());
+		let profile = Arc::new(ConsensusProfile::v1());
+		let chainstate = Arc::new(ChainState::open(dir.path(), u32::MAX, Arc::clone(&profile)).unwrap());
 		let block_store = Arc::new(BlockStore::open(dir.path()).unwrap());
-		let headers = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
-		let mempool = Mempool::new();
+		let headers = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing(), Arc::clone(&profile));
+		let mempool = Mempool::new(profile);
 		Self {
 			chainstate,
 			block_store,
@@ -461,8 +446,9 @@ fn activate_best_chain_rolls_back_on_invalid_fork_block() {
 #[test]
 fn readd_disconnected_txs_handles_dependencies() {
 	let dir = tempfile::tempdir().unwrap();
-	let cs = Arc::new(ChainState::open(dir.path(), u32::MAX).unwrap());
-	let mut mempool = Mempool::new();
+	let profile = Arc::new(ConsensusProfile::v1());
+	let cs = Arc::new(ChainState::open(dir.path(), u32::MAX, Arc::clone(&profile)).unwrap());
+	let mut mempool = Mempool::new(profile);
 
 	// Seed a UTXO that tx_a will spend
 	let seed_outpoint = OutPoint {

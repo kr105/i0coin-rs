@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use i0coin::chainstate::ChainState;
+use i0coin::consensus::ConsensusProfile;
 use i0coin::mempool::Mempool;
 use i0coin::types::block::{Block, BlockHeader};
 use i0coin::types::hash::Hash256;
@@ -14,7 +15,7 @@ use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
 /// Creates a temporary chainstate for testing
 fn test_chainstate(dir: &Path) -> Arc<ChainState> {
-	Arc::new(ChainState::open(dir, 0).unwrap())
+	Arc::new(ChainState::open(dir, 0, Arc::new(ConsensusProfile::v1())).unwrap())
 }
 
 /// Creates a simple transaction spending the given outpoint
@@ -41,15 +42,7 @@ fn make_tx(inputs: Vec<OutPoint>, outputs: Vec<i64>) -> Transaction {
 }
 
 const fn dummy_block_header() -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::ZERO,
-		timestamp: 0,
-		bits: 0,
-		nonce: 0,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0, 0)
 }
 
 /// Helper: inserts a UTXO directly into the chainstate database for testing
@@ -83,7 +76,7 @@ fn seed_utxo(cs: &ChainState, outpoint: &OutPoint, value: i64) {
 fn accept_rejects_coinbase() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let coinbase = Transaction {
 		version: 1,
@@ -107,7 +100,7 @@ fn accept_rejects_coinbase() {
 fn accept_rejects_duplicate() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([1u8; 32]),
@@ -127,7 +120,7 @@ fn accept_rejects_duplicate() {
 fn accept_rejects_missing_inputs() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let tx = make_tx(
 		vec![OutPoint {
@@ -145,7 +138,7 @@ fn accept_rejects_missing_inputs() {
 fn accept_valid_tx() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([2u8; 32]),
@@ -165,7 +158,7 @@ fn accept_valid_tx() {
 fn accept_rejects_double_spend_in_mempool() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([3u8; 32]),
@@ -185,7 +178,7 @@ fn accept_rejects_double_spend_in_mempool() {
 fn accept_tx_chain_parent_in_mempool() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([4u8; 32]),
@@ -212,7 +205,7 @@ fn accept_tx_chain_parent_in_mempool() {
 fn evict_removes_lowest_fee_rate() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::with_max_size(100);
+	let mut mempool = Mempool::with_max_size(100, Arc::new(ConsensusProfile::v1()));
 
 	let outpoint1 = OutPoint {
 		txid: Hash256::from_bytes([10u8; 32]),
@@ -239,7 +232,7 @@ fn evict_removes_lowest_fee_rate() {
 fn evict_cascades_to_descendants() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([20u8; 32]),
@@ -272,7 +265,7 @@ fn evict_cascades_to_descendants() {
 fn remove_block_txs_removes_confirmed() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([30u8; 32]),
@@ -297,7 +290,7 @@ fn remove_block_txs_removes_confirmed() {
 fn remove_block_txs_cascades_conflicts() {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = test_chainstate(dir.path());
-	let mut mempool = Mempool::new();
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
 
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([31u8; 32]),

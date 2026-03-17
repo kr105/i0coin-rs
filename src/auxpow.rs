@@ -16,7 +16,7 @@ use std::io::{Cursor, Read};
 use anyhow::{Context, Result, anyhow};
 use byteorder::{LittleEndian, ReadBytesExt};
 
-use crate::difficulty::ConsensusParams;
+use crate::consensus::ConsensusParams;
 use crate::network::{decode_varint, write_varint};
 use crate::types::block::BlockHeader;
 use crate::types::hash::{HASH_LEN, Hash256, double_sha256};
@@ -143,7 +143,7 @@ impl AuxPow {
 		// same PoW for both the parent and child -- effectively free mining
 		if params.strict_chain_id {
 			#[allow(clippy::cast_sign_loss)] // version >> 16 for chain ID extraction
-			let parent_chain_id = (self.parent_header.version >> 16) as u32;
+			let parent_chain_id = (self.parent_header.version() >> 16) as u32;
 			if parent_chain_id == params.auxpow_chain_id {
 				return Err(anyhow!("auxpow parent has our chain ID {}", params.auxpow_chain_id));
 			}
@@ -173,11 +173,11 @@ impl AuxPow {
 		// to the parent header's merkle root field
 		let coinbase_hash = self.coinbase_tx.txid();
 		let computed_merkle_root = check_merkle_branch(coinbase_hash, &self.coinbase_branch, self.coinbase_index);
-		if computed_merkle_root != self.parent_header.merkle_root {
+		if computed_merkle_root != self.parent_header.merkle_root() {
 			return Err(anyhow!(
 				"auxpow coinbase merkle root mismatch: computed {}, parent header has {}",
 				computed_merkle_root,
-				self.parent_header.merkle_root
+				self.parent_header.merkle_root()
 			));
 		}
 

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tracing::error;
 
 use super::{RpcCommand, RpcState};
-use crate::difficulty::compact_to_difficulty;
+use crate::consensus::v1::difficulty::compact_to_difficulty;
 use crate::rpc::error::{self, RpcError};
 use crate::types::hash::Hash256;
 
@@ -125,7 +125,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// Formats a `U256` as a zero-padded 64-character hex string
-fn chainwork_hex(work: &crate::difficulty::U256) -> String {
+fn chainwork_hex(work: &crate::consensus::U256) -> String {
 	format!("{work:064x}")
 }
 
@@ -260,7 +260,7 @@ fn handle_getblockheader<'a>(
 		let height = stored.height;
 		let chainwork = stored.chainwork;
 		let _ = stored;
-		let difficulty = compact_to_difficulty(header.bits);
+		let difficulty = compact_to_difficulty(header.bits());
 
 		let tip_height = header_store.height();
 		#[allow(clippy::arithmetic_side_effects)] // tip_height >= height for active chain blocks
@@ -274,10 +274,10 @@ fn handle_getblockheader<'a>(
 		#[allow(clippy::arithmetic_side_effects)] // height + 1 checked via saturating_add
 		let next_hash = header_store.hash_at_height(height.saturating_add(1));
 
-		let prev_hash_str = if header.prev_hash == Hash256::ZERO {
+		let prev_hash_str = if header.prev_hash() == Hash256::ZERO {
 			None
 		} else {
-			Some(header.prev_hash.to_string())
+			Some(header.prev_hash().to_string())
 		};
 
 		drop(header_store);
@@ -286,11 +286,11 @@ fn handle_getblockheader<'a>(
 			"hash": hash.to_string(),
 			"confirmations": confirmations,
 			"height": height,
-			"version": header.version,
-			"merkleroot": header.merkle_root.to_string(),
-			"time": header.timestamp,
-			"bits": format!("{:08x}", header.bits),
-			"nonce": header.nonce,
+			"version": header.version(),
+			"merkleroot": header.merkle_root().to_string(),
+			"time": header.timestamp(),
+			"bits": format!("{:08x}", header.bits()),
+			"nonce": header.nonce(),
 			"difficulty": difficulty,
 			"chainwork": chainwork_hex(&chainwork),
 		});
@@ -379,14 +379,14 @@ fn handle_getblock<'a>(
 
 		#[allow(clippy::arithmetic_side_effects)] // height + 1 checked via saturating_add
 		let next_hash = header_store.hash_at_height(height.saturating_add(1));
-		let prev_hash = if block.header.prev_hash == Hash256::ZERO {
+		let prev_hash = if block.header.prev_hash() == Hash256::ZERO {
 			None
 		} else {
-			Some(block.header.prev_hash.to_string())
+			Some(block.header.prev_hash().to_string())
 		};
 		drop(header_store);
 
-		let difficulty = compact_to_difficulty(block.header.bits);
+		let difficulty = compact_to_difficulty(block.header.bits());
 		let block_size = raw.len();
 		let n_tx = block.transactions.len();
 
@@ -410,12 +410,12 @@ fn handle_getblock<'a>(
 			"confirmations": confirmations,
 			"size": block_size,
 			"height": height,
-			"version": block.header.version,
-			"merkleroot": block.header.merkle_root.to_string(),
+			"version": block.header.version(),
+			"merkleroot": block.header.merkle_root().to_string(),
 			"tx": tx_value,
-			"time": block.header.timestamp,
-			"bits": format!("{:08x}", block.header.bits),
-			"nonce": block.header.nonce,
+			"time": block.header.timestamp(),
+			"bits": format!("{:08x}", block.header.bits()),
+			"nonce": block.header.nonce(),
 			"difficulty": difficulty,
 			"chainwork": chainwork_hex(&chainwork),
 			"nTx": n_tx,

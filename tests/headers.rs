@@ -3,36 +3,22 @@
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::cast_possible_truncation)]
 
+use std::sync::Arc;
+
 use i0coin::{
-	difficulty::ConsensusParams,
+	consensus::{ConsensusParams, ConsensusProfile},
 	headers::HeaderStore,
 	types::{block::BlockHeader, hash::Hash256},
 };
 
 /// Test genesis block header (not real i0coin genesis, just for test isolation)
-const GENESIS_HEADER: BlockHeader = BlockHeader {
-	version: 1,
-	prev_hash: Hash256::ZERO,
-	merkle_root: Hash256::ZERO,
-	timestamp: 1_313_457_620,
-	bits: 0x1d00_ffff,
-	nonce: 42,
-	auxpow: None,
-};
+const GENESIS_HEADER: BlockHeader = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_313_457_620, 0x1d00_ffff, 42);
 
 /// Builds a fake block header whose `prev_hash` is the given hash
 ///
 /// Each header is unique because the "nonce" field varies via the nonce param
 const fn make_header(prev_hash: Hash256, nonce: u32) -> BlockHeader {
-	BlockHeader {
-		version: 1,
-		prev_hash,
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_400_000_000,
-		bits: 0x1d00_ffff,
-		nonce,
-		auxpow: None,
-	}
+	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_400_000_000, 0x1d00_ffff, nonce)
 }
 
 /// Helper: compute genesis hash from the test genesis header
@@ -45,18 +31,17 @@ fn i0coin_genesis_hash_matches_reference() {
 	// i0coin mainnet genesis from chainparams.cpp:
 	// CreateGenesisBlock(1313457620, 2831549010, 0x1d00ffff, 1, 48 * COIN)
 	// Hash: 00000000de13b7f748fb214e3f9c284fe6a57e1559fee545bfe473f72599c0d1
-	let genesis = BlockHeader {
-		version: 1,
-		prev_hash: Hash256::ZERO,
-		merkle_root: Hash256::from_bytes([
+	let genesis = BlockHeader::v1(
+		1,
+		Hash256::ZERO,
+		Hash256::from_bytes([
 			0x34, 0x40, 0x86, 0x68, 0xaa, 0xec, 0x36, 0x93, 0x0e, 0xe2, 0x79, 0x03, 0x80, 0x52, 0xa8, 0x80, 0x5b, 0x96,
 			0x8d, 0x34, 0x15, 0xf8, 0x00, 0xfd, 0x66, 0xef, 0xc2, 0xe5, 0xf8, 0xc5, 0x4f, 0x76,
 		]),
-		timestamp: 1_313_457_620,
-		bits: 0x1d00_ffff,
-		nonce: 2_831_549_010,
-		auxpow: None,
-	};
+		1_313_457_620,
+		0x1d00_ffff,
+		2_831_549_010,
+	);
 	let hash = genesis.block_hash();
 	// Wire order: first byte is 0xd1
 	assert_eq!(hash.as_bytes()[0], 0xd1);
@@ -70,7 +55,11 @@ fn i0coin_genesis_hash_matches_reference() {
 
 #[test]
 fn new_store_has_genesis_as_tip() {
-	let store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let (tip_hash, tip_height) = store.tip();
 	assert_eq!(tip_hash, genesis_hash());
 	assert_eq!(tip_height, 0);
@@ -78,19 +67,31 @@ fn new_store_has_genesis_as_tip() {
 
 #[test]
 fn new_store_height_is_zero() {
-	let store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	assert_eq!(store.height(), 0);
 }
 
 #[test]
 fn new_store_genesis_returns_genesis_hash() {
-	let store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	assert_eq!(store.genesis(), genesis_hash());
 }
 
 #[test]
 fn add_header_extends_tip() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let header = make_header(genesis_hash(), 1);
 	let height = store.add_header(&header).unwrap();
 	assert_eq!(height, 1);
@@ -103,7 +104,11 @@ fn add_header_extends_tip() {
 
 #[test]
 fn add_header_rejects_orphan() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let bogus_prev = Hash256::from_bytes([0xAA; 32]);
 	let header = make_header(bogus_prev, 1);
 	let result = store.add_header(&header);
@@ -112,7 +117,11 @@ fn add_header_rejects_orphan() {
 
 #[test]
 fn add_header_rejects_fork_off_non_tip() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let h1 = make_header(genesis_hash(), 1);
 	let h1_hash = h1.block_hash();
@@ -131,7 +140,11 @@ fn add_header_rejects_fork_off_non_tip() {
 
 #[test]
 fn batch_rejects_broken_continuity() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let h1 = make_header(genesis_hash(), 1);
 	// h2 should chain to h1 but instead chains to something else
@@ -149,7 +162,11 @@ fn batch_rejects_broken_continuity() {
 
 #[test]
 fn add_header_rejects_duplicate() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let header = make_header(genesis_hash(), 1);
 	store.add_header(&header).unwrap();
 	let result = store.add_header(&header);
@@ -158,7 +175,11 @@ fn add_header_rejects_duplicate() {
 
 #[test]
 fn get_returns_stored_header() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let header = make_header(genesis_hash(), 1);
 	let hash = header.block_hash();
 	store.add_header(&header).unwrap();
@@ -170,14 +191,22 @@ fn get_returns_stored_header() {
 
 #[test]
 fn get_returns_none_for_unknown_hash() {
-	let store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let unknown = Hash256::from_bytes([0xFF; 32]);
 	assert!(store.get(&unknown).is_none());
 }
 
 #[test]
 fn hash_at_height_returns_correct_hash() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let h1 = make_header(genesis_hash(), 1);
 	let h1_hash = h1.block_hash();
 	store.add_header(&h1).unwrap();
@@ -189,7 +218,11 @@ fn hash_at_height_returns_correct_hash() {
 
 #[test]
 fn chain_of_three_headers() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let h1 = make_header(genesis_hash(), 1);
 	let h1_hash = h1.block_hash();
@@ -213,7 +246,11 @@ fn chain_of_three_headers() {
 
 #[test]
 fn batch_add_headers_works() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let h1 = make_header(genesis_hash(), 10);
 	let h1_hash = h1.block_hash();
@@ -228,7 +265,11 @@ fn batch_add_headers_works() {
 
 #[test]
 fn batch_add_headers_skips_duplicates() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let h1 = make_header(genesis_hash(), 10);
 	let h1_hash = h1.block_hash();
@@ -246,7 +287,11 @@ fn batch_add_headers_skips_duplicates() {
 
 /// Builds a chain of `n` headers on top of genesis, returning the store
 fn build_chain(n: u32) -> HeaderStore {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let mut prev = genesis_hash();
 	for i in 0..n {
 		let h = make_header(prev, i);
@@ -260,7 +305,11 @@ fn build_chain(n: u32) -> HeaderStore {
 
 #[test]
 fn locator_genesis_only() {
-	let store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let locator = store.build_locator();
 	assert_eq!(locator.len(), 1);
 	assert_eq!(locator[0], genesis_hash());
@@ -350,17 +399,13 @@ fn get_headers_after_at_tip_returns_empty() {
 
 #[test]
 fn add_header_rejects_wrong_difficulty() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	// Header with wrong bits (should be 0x1e0ffff0 at height 1)
-	let bad = BlockHeader {
-		version: 1,
-		prev_hash: genesis_hash(),
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_400_000_000,
-		bits: 0x1c0f_fff0, // wrong difficulty
-		nonce: 1,
-		auxpow: None,
-	};
+	let bad = BlockHeader::v1(1, genesis_hash(), Hash256::ZERO, 1_400_000_000, 0x1c0f_fff0, 1);
 	let result = store.add_header(&bad);
 	assert!(result.is_err());
 	let msg = result.unwrap_err().to_string();
@@ -372,7 +417,11 @@ fn add_header_rejects_wrong_difficulty() {
 
 #[test]
 fn add_header_accepts_correct_difficulty() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	// bits = 0x1e0ffff0 matches genesis (no retarget until block 2016)
 	let good = make_header(genesis_hash(), 1);
 	assert!(store.add_header(&good).is_ok());
@@ -380,17 +429,13 @@ fn add_header_accepts_correct_difficulty() {
 
 #[test]
 fn batch_rejects_wrong_difficulty() {
-	let mut store = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing());
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	let h1 = make_header(genesis_hash(), 1);
-	let h2 = BlockHeader {
-		version: 1,
-		prev_hash: h1.block_hash(),
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_400_000_000,
-		bits: 0x1c0f_fff0, // wrong difficulty
-		nonce: 2,
-		auxpow: None,
-	};
+	let h2 = BlockHeader::v1(1, h1.block_hash(), Hash256::ZERO, 1_400_000_000, 0x1c0f_fff0, 2);
 	let result = store.add_headers(&[h1, h2]);
 	assert!(result.is_err());
 	let msg = result.unwrap_err().to_string();
@@ -405,33 +450,35 @@ fn batch_rejects_wrong_difficulty() {
 // --- proof-of-work validation tests ---
 
 /// Real i0coin mainnet genesis block header (valid SHA-256d `PoW`)
-const REAL_GENESIS: BlockHeader = BlockHeader {
-	version: 1,
-	prev_hash: Hash256::ZERO,
-	merkle_root: Hash256::from_bytes([
+const REAL_GENESIS: BlockHeader = BlockHeader::v1(
+	1,
+	Hash256::ZERO,
+	Hash256::from_bytes([
 		0x34, 0x40, 0x86, 0x68, 0xaa, 0xec, 0x36, 0x93, 0x0e, 0xe2, 0x79, 0x03, 0x80, 0x52, 0xa8, 0x80, 0x5b, 0x96,
 		0x8d, 0x34, 0x15, 0xf8, 0x00, 0xfd, 0x66, 0xef, 0xc2, 0xe5, 0xf8, 0xc5, 0x4f, 0x76,
 	]),
-	timestamp: 1_313_457_620,
-	bits: 0x1d00_ffff,
-	nonce: 2_831_549_010,
-	auxpow: None,
-};
+	1_313_457_620,
+	0x1d00_ffff,
+	2_831_549_010,
+);
 
 #[test]
 fn pow_rejects_fake_header_without_checkpoint() {
 	// Use mainnet params (no checkpoints), so PoW is enforced
-	let mut store = HeaderStore::new(REAL_GENESIS, ConsensusParams::mainnet());
+	let mut store = HeaderStore::new(
+		REAL_GENESIS,
+		ConsensusParams::mainnet(),
+		Arc::new(ConsensusProfile::v1()),
+	);
 	// Fake header with correct difficulty but invalid SHA-256d hash
-	let fake = BlockHeader {
-		version: 1,
-		prev_hash: REAL_GENESIS.block_hash(),
-		merkle_root: Hash256::ZERO,
-		timestamp: 1_400_000_000,
-		bits: 0x1d00_ffff,
-		nonce: 1, // not a valid PoW nonce
-		auxpow: None,
-	};
+	let fake = BlockHeader::v1(
+		1,
+		REAL_GENESIS.block_hash(),
+		Hash256::ZERO,
+		1_400_000_000,
+		0x1d00_ffff,
+		1,
+	);
 	let result = store.add_header(&fake);
 	assert!(result.is_err());
 	let msg = result.unwrap_err().to_string();
@@ -445,7 +492,7 @@ fn pow_skipped_below_checkpoint() {
 		checkpoints: &[(1000, [0u8; 32])],
 		..ConsensusParams::mainnet()
 	};
-	let mut store = HeaderStore::new(GENESIS_HEADER, params);
+	let mut store = HeaderStore::new(GENESIS_HEADER, params, Arc::new(ConsensusProfile::v1()));
 	// Fake header with no valid PoW -- should be accepted because height 1 < 1000
 	let fake = make_header(genesis_hash(), 1);
 	assert!(store.add_header(&fake).is_ok());
@@ -458,7 +505,7 @@ fn checkpoint_hash_mismatch_rejected() {
 		checkpoints: &[(1, [0xAA; 32])],
 		..ConsensusParams::mainnet()
 	};
-	let mut store = HeaderStore::new(GENESIS_HEADER, params);
+	let mut store = HeaderStore::new(GENESIS_HEADER, params, Arc::new(ConsensusProfile::v1()));
 	// Header at checkpoint height 1 but with wrong hash
 	let header = make_header(genesis_hash(), 1);
 	let result = store.add_header(&header);

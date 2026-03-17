@@ -3,6 +3,7 @@
 //! UTXO set management and block connection/disconnection
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use parking_lot::RwLock;
@@ -10,11 +11,10 @@ use rayon::prelude::*;
 use redb::{Database, ReadableDatabase, ReadableTable, Table, TableDefinition};
 use tracing::{debug, info};
 
-use crate::script::verify::verify_script;
+use crate::consensus::ConsensusProfile;
 use crate::types::block::Block;
 use crate::types::hash::{HASH_LEN, Hash256};
 use crate::types::transaction::OutPoint;
-use crate::validation::subsidy::get_block_subsidy;
 
 use self::coin::Coin;
 use self::undo::{BlockUndo, TxUndo};
@@ -51,6 +51,8 @@ pub struct ChainState {
 	tip: RwLock<(Hash256, u32)>,
 	/// Blocks at or below this height skip script verification
 	script_verify_height: u32,
+	/// Consensus rules for subsidy and script verification
+	profile: Arc<ConsensusProfile>,
 }
 
 /// Formats a base-unit value as a coin string (e.g. 50.00000000)
@@ -107,7 +109,7 @@ impl ChainState {
 	/// required tables (`UTXO_SET`, `META`, `UNDO_INDEX`). Loads the current
 	/// tip from the META table, defaulting to the zero hash
 	#[allow(clippy::missing_panics_doc)] // unwrap is after a length check, can't panic
-	pub fn open(datadir: &Path, script_verify_height: u32) -> Result<Self> {
+	pub fn open(datadir: &Path, script_verify_height: u32, profile: Arc<ConsensusProfile>) -> Result<Self> {
 		let db_path = datadir.join("chainstate.redb");
 		let db = crate::storage::open_or_recreate_db(&db_path)?;
 
@@ -169,6 +171,7 @@ impl ChainState {
 			undo_store,
 			tip: RwLock::new((tip, tip_height)),
 			script_verify_height,
+			profile,
 		})
 	}
 
@@ -291,7 +294,14 @@ impl ChainState {
 							.try_for_each(|(input_idx, coin)| {
 								// spent_outputs has exactly tx.vin.len() entries, so input_idx is always valid
 								#[allow(clippy::indexing_slicing)]
-								verify_script(&tx.vin[input_idx].script_sig, &coin.tx_out.script_pubkey, tx, input_idx)
+								self.profile
+									.script_config
+									.verify_script(
+										&tx.vin[input_idx].script_sig,
+										&coin.tx_out.script_pubkey,
+										tx,
+										input_idx,
+									)
 									.map_err(|e| {
 										anyhow::anyhow!(
 											"script verification failed for input {input_idx} of tx {txid_display}: {e}"
@@ -341,7 +351,7 @@ impl ChainState {
 					.ok_or_else(|| anyhow::anyhow!("coinbase value sum overflow"))?;
 			}
 
-			let subsidy = get_block_subsidy(height);
+			let subsidy = self.profile.subsidy.block_subsidy(height);
 			let max_coinbase = subsidy
 				.checked_add(total_fees)
 				.ok_or_else(|| anyhow::anyhow!("subsidy + fees overflow"))?;
@@ -505,7 +515,7 @@ impl ChainState {
 				.open_table(META)
 				.context("failed to open meta table for tip update during disconnect")?;
 			meta_table
-				.insert(TIP_KEY, block.header.prev_hash.as_bytes().as_slice())
+				.insert(TIP_KEY, block.header.prev_hash().as_bytes().as_slice())
 				.context("failed to update chain tip during disconnect")?;
 			meta_table
 				.insert(TIP_HEIGHT_KEY, prev_height.to_le_bytes().as_slice())
@@ -514,12 +524,12 @@ impl ChainState {
 
 		txn.commit().context("failed to commit disconnect_block")?;
 
-		*self.tip.write() = (block.header.prev_hash, prev_height);
+		*self.tip.write() = (block.header.prev_hash(), prev_height);
 
 		debug!(
 			height,
 			hash = %block_hash,
-			prev_hash = %block.header.prev_hash,
+			prev_hash = %block.header.prev_hash(),
 			"Disconnected block"
 		);
 

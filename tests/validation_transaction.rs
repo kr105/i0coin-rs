@@ -3,10 +3,10 @@
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use i0coin::consensus::v1::block_rules::check_transaction;
+use i0coin::consensus::v1::subsidy::MAX_MONEY;
 use i0coin::types::hash::Hash256;
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
-use i0coin::validation::subsidy::MAX_MONEY;
-use i0coin::validation::transaction::check_transaction;
 
 /// Helper: builds a minimal valid coinbase transaction
 fn make_coinbase(scriptsig: Vec<u8>, value: i64) -> Transaction {

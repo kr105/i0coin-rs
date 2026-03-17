@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use tracing::error;
 
-use crate::difficulty::U256;
+use crate::consensus::U256;
 use crate::types::block::{BlockHeader, HEADER_SIZE};
 use crate::types::hash::Hash256;
 

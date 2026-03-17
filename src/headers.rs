@@ -7,9 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
-	difficulty::compact::work_from_bits,
-	difficulty::{self, ChainLookup, ConsensusParams, U256},
-	pow,
+	consensus::{ChainLookup, ConsensusParams, ConsensusProfile, U256, work_from_bits},
 	storage::header_store_backend::HeaderStoreBackend,
 	types::{block::BlockHeader, hash::Hash256},
 };
@@ -62,13 +60,14 @@ pub struct HeaderStore {
 	invalid_tips: HashSet<Hash256>,
 	backend: Option<Arc<dyn HeaderStoreBackend>>,
 	params: ConsensusParams,
+	profile: Arc<ConsensusProfile>,
 }
 
 impl ChainLookup for HeaderStore {
 	fn header_at(&self, height: u32) -> Option<(u32, u32)> {
 		let hash = self.active_chain.get(height as usize)?;
 		let stored = self.by_hash.get(hash)?;
-		Some((stored.header.timestamp, stored.header.bits))
+		Some((stored.header.timestamp(), stored.header.bits()))
 	}
 }
 
@@ -92,7 +91,7 @@ impl ChainLookup for BatchLookup<'_> {
 			#[allow(clippy::arithmetic_side_effects)] // height >= first_height checked above
 			let idx = (height - first_height) as usize;
 			if let Some(&(_, header, _, _)) = self.pending.get(idx) {
-				return Some((header.timestamp, header.bits));
+				return Some((header.timestamp(), header.bits()));
 			}
 		}
 		// Fall back to committed store
@@ -121,11 +120,11 @@ impl ForkLookup<'_> {
 			if store.active_set.contains(&current) {
 				break;
 			}
-			fork_headers.insert(stored.height, (stored.header.timestamp, stored.header.bits));
+			fork_headers.insert(stored.height, (stored.header.timestamp(), stored.header.bits()));
 			if stored.height == 0 {
 				break;
 			}
-			current = stored.header.prev_hash;
+			current = stored.header.prev_hash();
 		}
 		ForkLookup { store, fork_headers }
 	}
@@ -146,8 +145,8 @@ impl HeaderStore {
 	///
 	/// The `HashMap` is pre-allocated for 500,000 entries to reduce rehashing
 	/// during initial block download. No persistence backend is used
-	pub fn new(genesis_header: BlockHeader, params: ConsensusParams) -> Self {
-		Self::with_backend(genesis_header, params, None)
+	pub fn new(genesis_header: BlockHeader, params: ConsensusParams, profile: Arc<ConsensusProfile>) -> Self {
+		Self::with_backend(genesis_header, params, profile, None)
 	}
 
 	/// Creates a header store with an optional persistence backend
@@ -159,6 +158,7 @@ impl HeaderStore {
 	pub fn with_backend(
 		genesis_header: BlockHeader,
 		params: ConsensusParams,
+		profile: Arc<ConsensusProfile>,
 		backend: Option<Arc<dyn HeaderStoreBackend>>,
 	) -> Self {
 		let genesis_hash = genesis_header.block_hash();
@@ -178,24 +178,25 @@ impl HeaderStore {
 						invalid_tips,
 						backend,
 						params,
+						profile,
 					};
 				}
 				Ok(None) => {
 					// Empty database or cleared after mismatch, persist genesis
-					let genesis_chainwork = work_from_bits(genesis_header.bits);
+					let genesis_chainwork = work_from_bits(genesis_header.bits());
 					if let Err(e) = be.persist_header(&genesis_hash, &genesis_header, 0, genesis_chainwork) {
 						error!(error = %e, "failed to persist genesis header, disabling backend");
-						return Self::make_fresh(genesis_header, genesis_hash, params, None);
+						return Self::make_fresh(genesis_header, genesis_hash, params, profile, None);
 					}
 				}
 				Err(e) => {
 					error!(error = %e, "failed to load headers from backend, disabling backend");
-					return Self::make_fresh(genesis_header, genesis_hash, params, None);
+					return Self::make_fresh(genesis_header, genesis_hash, params, profile, None);
 				}
 			}
 		}
 
-		Self::make_fresh(genesis_header, genesis_hash, params, backend)
+		Self::make_fresh(genesis_header, genesis_hash, params, profile, backend)
 	}
 
 	/// Attempts to load headers from the backend, validating genesis and chain continuity
@@ -247,7 +248,7 @@ impl HeaderStore {
 		}
 
 		// Identify tips (headers not referenced as prev_hash by anyone)
-		let referenced: HashSet<Hash256> = by_hash.values().map(|s| s.header.prev_hash).collect();
+		let referenced: HashSet<Hash256> = by_hash.values().map(|s| s.header.prev_hash()).collect();
 		let tips: HashSet<Hash256> = by_hash
 			.keys()
 			.filter(|h| !referenced.contains(h) && !invalid_tips.contains(h))
@@ -270,7 +271,7 @@ impl HeaderStore {
 			if stored.height == 0 {
 				break;
 			}
-			current = stored.header.prev_hash;
+			current = stored.header.prev_hash();
 		}
 		active_chain.reverse();
 
@@ -307,9 +308,10 @@ impl HeaderStore {
 		genesis_header: BlockHeader,
 		genesis_hash: Hash256,
 		params: ConsensusParams,
+		profile: Arc<ConsensusProfile>,
 		backend: Option<Arc<dyn HeaderStoreBackend>>,
 	) -> Self {
-		let genesis_chainwork = work_from_bits(genesis_header.bits);
+		let genesis_chainwork = work_from_bits(genesis_header.bits());
 		let mut by_hash = HashMap::with_capacity(500_000);
 		by_hash.insert(
 			genesis_hash,
@@ -335,6 +337,7 @@ impl HeaderStore {
 			invalid_tips: HashSet::new(),
 			backend,
 			params,
+			profile,
 		}
 	}
 
@@ -375,7 +378,7 @@ impl HeaderStore {
 				let genesis_hash = self.genesis();
 				#[allow(clippy::indexing_slicing)] // genesis is always present
 				let genesis_header = &self.by_hash[&genesis_hash].header;
-				let genesis_chainwork = work_from_bits(genesis_header.bits);
+				let genesis_chainwork = work_from_bits(genesis_header.bits());
 				if let Err(e) = backend.persist_header(&genesis_hash, genesis_header, 0, genesis_chainwork) {
 					error!(error = %e, "failed to persist genesis header, disabling backend");
 					return;
@@ -398,22 +401,22 @@ impl HeaderStore {
 		tip_hash: Hash256,
 		tip_height: u32,
 	) -> Result<u32> {
-		if header.prev_hash != tip_hash {
-			if self.by_hash.contains_key(&header.prev_hash) {
+		if header.prev_hash() != tip_hash {
+			if self.by_hash.contains_key(&header.prev_hash()) {
 				warn!(
 					block_hash = %hash,
-					prev_hash = %header.prev_hash,
+					prev_hash = %header.prev_hash(),
 					tip = %tip_hash,
 					"rejecting header that forks off a non-tip block"
 				);
-				bail!("header {hash} chains to {}, not tip {tip_hash}", header.prev_hash);
+				bail!("header {hash} chains to {}, not tip {tip_hash}", header.prev_hash());
 			}
 			warn!(
 				block_hash = %hash,
-				prev_hash = %header.prev_hash,
+				prev_hash = %header.prev_hash(),
 				"rejecting orphan header with unknown prev_hash"
 			);
-			bail!("orphan header {hash}: unknown prev_hash {}", header.prev_hash);
+			bail!("orphan header {hash}: unknown prev_hash {}", header.prev_hash());
 		}
 
 		let height = tip_height.checked_add(1).context("chain height would overflow u32")?;
@@ -486,8 +489,7 @@ impl HeaderStore {
 		// parent header automatically for AuxPoW blocks)
 		if header.is_auxpow() && height > last_cp {
 			let auxpow = header
-				.auxpow
-				.as_ref()
+				.auxpow()
 				.ok_or_else(|| anyhow!("block at height {height} has auxpow flag but no auxpow data"))?;
 			auxpow
 				.validate(hash, &self.params)
@@ -495,9 +497,11 @@ impl HeaderStore {
 		}
 
 		// PoW validation: skip for heights at or below last checkpoint
-		if height > last_cp && !pow::check_proof_of_work(header) {
-			warn!(height, block_hash = %hash, "header fails proof-of-work validation");
-			bail!("header at height {height} fails proof-of-work check");
+		if height > last_cp {
+			self.profile
+				.pow
+				.check_proof_of_work(header)
+				.with_context(|| format!("header at height {height} fails proof-of-work check"))?;
 		}
 
 		Ok(())
@@ -506,7 +510,7 @@ impl HeaderStore {
 	/// Inserts a validated header into the in-memory maps (active chain extension only)
 	fn commit_to_memory(&mut self, hash: Hash256, header: &BlockHeader, height: u32, chainwork: U256) {
 		// Update tips: the new header's parent is no longer a tip since it has a child
-		self.tips.remove(&header.prev_hash);
+		self.tips.remove(&header.prev_hash());
 		self.tips.insert(hash);
 
 		self.by_hash.insert(
@@ -539,17 +543,20 @@ impl HeaderStore {
 		let (hash, height) = self.validate_header(header)?;
 
 		// Validate difficulty target matches expected value
-		let expected_bits = difficulty::get_next_work_required(height, self as &Self, &self.params)?;
-		if header.bits != expected_bits {
+		let expected_bits = self
+			.profile
+			.difficulty
+			.next_work_required(height, self as &Self, &self.params)?;
+		if header.bits() != expected_bits {
 			warn!(
 				height,
 				expected = format_args!("{expected_bits:#010x}"),
-				got = format_args!("{:#010x}", header.bits),
+				got = format_args!("{:#010x}", header.bits()),
 				"rejecting header with invalid difficulty"
 			);
 			bail!(
 				"invalid difficulty at height {height}: expected {expected_bits:#010x}, got {:#010x}",
-				header.bits
+				header.bits()
 			);
 		}
 
@@ -562,7 +569,7 @@ impl HeaderStore {
 			.and_then(|h| self.by_hash.get(h))
 			.map_or_else(U256::zero, |s| s.chainwork);
 		#[allow(clippy::arithmetic_side_effects)] // chainwork addition cannot overflow U256 in practice
-		let chainwork = parent_chainwork + work_from_bits(header.bits);
+		let chainwork = parent_chainwork + work_from_bits(header.bits());
 
 		// Persist first, then commit to memory
 		if let Some(ref be) = self.backend {
@@ -652,11 +659,11 @@ impl HeaderStore {
 			let expected_prev = headers[i - 1].block_hash();
 			#[allow(clippy::indexing_slicing)] // i < headers.len() by loop bound
 			let current = &headers[i];
-			if current.prev_hash != expected_prev {
+			if current.prev_hash() != expected_prev {
 				warn!(
 					index = i,
 					expected = %expected_prev,
-					got = %current.prev_hash,
+					got = %current.prev_hash(),
 					"headers batch has broken chain continuity"
 				);
 				bail!("header at index {i} does not chain to previous header in batch");
@@ -682,17 +689,20 @@ impl HeaderStore {
 				store: self,
 				pending: &validated,
 			};
-			let expected_bits = difficulty::get_next_work_required(height, &lookup, &self.params)?;
-			if header.bits != expected_bits {
+			let expected_bits = self
+				.profile
+				.difficulty
+				.next_work_required(height, &lookup, &self.params)?;
+			if header.bits() != expected_bits {
 				warn!(
 					height,
 					expected = format_args!("{expected_bits:#010x}"),
-					got = format_args!("{:#010x}", header.bits),
+					got = format_args!("{:#010x}", header.bits()),
 					"rejecting header with invalid difficulty"
 				);
 				bail!(
 					"invalid difficulty at height {height}: expected {expected_bits:#010x}, got {:#010x}",
-					header.bits
+					header.bits()
 				);
 			}
 
@@ -717,7 +727,7 @@ impl HeaderStore {
 			}
 
 			// Compute cumulative chainwork
-			let prev_hash = header.prev_hash;
+			let prev_hash = header.prev_hash();
 			let parent_chainwork = self.by_hash.get(&prev_hash).map_or_else(
 				|| {
 					// Parent is in the pending batch (not yet committed)
@@ -730,7 +740,7 @@ impl HeaderStore {
 				|stored| stored.chainwork,
 			);
 			#[allow(clippy::arithmetic_side_effects)] // chainwork addition cannot overflow U256 in practice
-			let chainwork = parent_chainwork + work_from_bits(header.bits);
+			let chainwork = parent_chainwork + work_from_bits(header.bits());
 
 			validated.push((hash, header, height, chainwork));
 			shadow_tip = (hash, height);
@@ -745,7 +755,7 @@ impl HeaderStore {
 			let pow_failure = validated
 				.par_iter()
 				.filter(|(_, _, height, _)| *height > last_cp)
-				.find_any(|(_, header, _, _)| !pow::check_proof_of_work(header));
+				.find_any(|(_, header, _, _)| self.profile.pow.check_proof_of_work(header).is_err());
 
 			if let Some(&(hash, _, height, _)) = pow_failure {
 				warn!(height, block_hash = %hash, "header fails proof-of-work validation");
@@ -760,8 +770,7 @@ impl HeaderStore {
 				.filter(|(_, header, height, _)| *height > last_cp && header.is_auxpow())
 				.find_any(|(hash, header, _, _)| {
 					header
-						.auxpow
-						.as_ref()
+						.auxpow()
 						.is_none_or(|auxpow| auxpow.validate(*hash, &self.params).is_err())
 				});
 
@@ -827,7 +836,7 @@ impl HeaderStore {
 		let (tip_hash, _) = self.tip();
 		// tip hash always exists in by_hash
 		#[allow(clippy::indexing_slicing)] // tip hash is always present
-		self.by_hash[&tip_hash].header.bits
+		self.by_hash[&tip_hash].header.bits()
 	}
 
 	/// Returns the current active chain tip as (hash, height)
@@ -969,23 +978,26 @@ impl HeaderStore {
 		}
 
 		// Reject headers extending invalid tips
-		if self.invalid_tips.contains(&header.prev_hash) {
+		if self.invalid_tips.contains(&header.prev_hash()) {
 			bail!("header extends invalid chain");
 		}
 
 		// Get parent
 		let parent = self
 			.by_hash
-			.get(&header.prev_hash)
+			.get(&header.prev_hash())
 			.context("orphan header: unknown prev_hash")?;
 		let height = parent.height.checked_add(1).context("chain height overflow")?;
 		#[allow(clippy::arithmetic_side_effects)] // chainwork addition cannot overflow U256 in practice
-		let chainwork = parent.chainwork + work_from_bits(header.bits);
+		let chainwork = parent.chainwork + work_from_bits(header.bits());
 
 		// Difficulty check using ForkLookup for correct ancestor traversal
-		let fork_lookup = ForkLookup::build(self, header.prev_hash);
-		let expected_bits = difficulty::get_next_work_required(height, &fork_lookup, &self.params)?;
-		if header.bits != expected_bits {
+		let fork_lookup = ForkLookup::build(self, header.prev_hash());
+		let expected_bits = self
+			.profile
+			.difficulty
+			.next_work_required(height, &fork_lookup, &self.params)?;
+		if header.bits() != expected_bits {
 			bail!("invalid difficulty on fork header at height {height}");
 		}
 
@@ -1001,8 +1013,7 @@ impl HeaderStore {
 			let last_cp = self.params.last_checkpoint_height();
 			if height > last_cp {
 				let auxpow = header
-					.auxpow
-					.as_ref()
+					.auxpow()
 					.ok_or_else(|| anyhow!("fork header at height {height} missing auxpow data"))?;
 				auxpow
 					.validate(hash, &self.params)
@@ -1012,8 +1023,11 @@ impl HeaderStore {
 
 		// Validate PoW (skip if below checkpoint)
 		let last_cp = self.params.last_checkpoint_height();
-		if height > last_cp && !pow::check_proof_of_work(&header) {
-			bail!("fork header at height {height} fails proof-of-work check");
+		if height > last_cp {
+			self.profile
+				.pow
+				.check_proof_of_work(&header)
+				.with_context(|| format!("fork header at height {height} fails proof-of-work check"))?;
 		}
 
 		// Persist before moving header into StoredHeader
@@ -1022,7 +1036,7 @@ impl HeaderStore {
 		}
 
 		// Update tips: remove parent from tips (no longer a tip), add new hash
-		let prev_hash = header.prev_hash;
+		let prev_hash = header.prev_hash();
 		self.tips.remove(&prev_hash);
 		self.tips.insert(hash);
 
@@ -1060,7 +1074,7 @@ impl HeaderStore {
 		// Equalize heights
 		while height_a > height_b {
 			let stored = self.by_hash.get(&a).context("broken chain")?;
-			a = stored.header.prev_hash;
+			a = stored.header.prev_hash();
 			#[allow(clippy::arithmetic_side_effects)] // height_a > height_b, so decrement is safe
 			{
 				height_a -= 1;
@@ -1068,7 +1082,7 @@ impl HeaderStore {
 		}
 		while height_b > height_a {
 			let stored = self.by_hash.get(&b).context("broken chain")?;
-			b = stored.header.prev_hash;
+			b = stored.header.prev_hash();
 			#[allow(clippy::arithmetic_side_effects)] // height_b > height_a, so decrement is safe
 			{
 				height_b -= 1;
@@ -1083,8 +1097,8 @@ impl HeaderStore {
 			}
 			let sa = self.by_hash.get(&a).context("broken chain")?;
 			let sb = self.by_hash.get(&b).context("broken chain")?;
-			a = sa.header.prev_hash;
-			b = sb.header.prev_hash;
+			a = sa.header.prev_hash();
+			b = sb.header.prev_hash();
 			steps = steps.saturating_add(1);
 		}
 
@@ -1099,7 +1113,7 @@ impl HeaderStore {
 		while current != from {
 			let stored = self.by_hash.get(&current).context("broken chain in get_path")?;
 			path.push((current, stored.height));
-			current = stored.header.prev_hash;
+			current = stored.header.prev_hash();
 		}
 		path.reverse();
 		Ok(path)
@@ -1118,7 +1132,7 @@ impl HeaderStore {
 			if stored.height == 0 {
 				break; // genesis
 			}
-			current = stored.header.prev_hash;
+			current = stored.header.prev_hash();
 		}
 		chain.reverse();
 		self.active_set = chain.iter().copied().collect();
@@ -1220,7 +1234,7 @@ impl HeaderStore {
 		let mut current = tip;
 		while current != ancestor {
 			match self.by_hash.get(&current) {
-				Some(stored) if stored.height > 0 => current = stored.header.prev_hash,
+				Some(stored) if stored.height > 0 => current = stored.header.prev_hash(),
 				_ => return false,
 			}
 		}
@@ -1255,12 +1269,12 @@ impl HeaderStore {
 				break;
 			}
 			let prev = match self.by_hash.get(&current) {
-				Some(s) => s.header.prev_hash,
+				Some(s) => s.header.prev_hash(),
 				None => break,
 			};
 			self.by_hash.remove(&current);
 			// Stop if prev still has other children in the tree (shared ancestor)
-			let has_remaining_child = self.by_hash.values().any(|s| s.header.prev_hash == prev);
+			let has_remaining_child = self.by_hash.values().any(|s| s.header.prev_hash() == prev);
 			if has_remaining_child {
 				break;
 			}

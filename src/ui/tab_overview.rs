@@ -10,7 +10,7 @@ use ratatui::{
 	widgets::{Block, Borders, Paragraph},
 };
 
-use crate::difficulty;
+use crate::consensus::v1::difficulty;
 use crate::mempool::MempoolStats;
 use crate::nodes::{NodeSnapshot, NodeStats};
 

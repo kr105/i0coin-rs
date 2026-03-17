@@ -10,11 +10,8 @@
 
 use std::collections::HashMap;
 
-use i0coin::difficulty::{
-	ChainLookup, ConsensusParams, U256,
-	compact::{compact_to_target, target_to_compact},
-	compact_to_difficulty, format_difficulty, get_next_work_required,
-};
+use i0coin::consensus::v1::difficulty::{compact_to_difficulty, format_difficulty, get_next_work_required};
+use i0coin::consensus::{ChainLookup, ConsensusParams, U256, compact::compact_to_target, compact::target_to_compact};
 
 /// Mock chain for testing: maps height -> (timestamp, bits)
 struct MockChain {

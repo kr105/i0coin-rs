@@ -11,7 +11,7 @@ use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitEx
 use i0coin::{
 	chainstate::ChainState,
 	cli::Args,
-	difficulty::ConsensusParams,
+	consensus::{ConsensusParams, ConsensusProfile},
 	dns,
 	headers::HeaderStore,
 	mempool::Mempool,
@@ -30,18 +30,17 @@ use i0coin::{
 ///
 /// From chainparams.cpp: CreateGenesisBlock(1313457620, 2831549010, 0x1d00ffff, 1, 48 * COIN)
 /// Hash: 00000000de13b7f748fb214e3f9c284fe6a57e1559fee545bfe473f72599c0d1
-const GENESIS_HEADER: BlockHeader = BlockHeader {
-	version: 1,
-	prev_hash: Hash256::ZERO,
-	merkle_root: Hash256::from_bytes([
+const GENESIS_HEADER: BlockHeader = BlockHeader::v1(
+	1,
+	Hash256::ZERO,
+	Hash256::from_bytes([
 		0x34, 0x40, 0x86, 0x68, 0xaa, 0xec, 0x36, 0x93, 0x0e, 0xe2, 0x79, 0x03, 0x80, 0x52, 0xa8, 0x80, 0x5b, 0x96,
 		0x8d, 0x34, 0x15, 0xf8, 0x00, 0xfd, 0x66, 0xef, 0xc2, 0xe5, 0xf8, 0xc5, 0x4f, 0x76,
 	]),
-	timestamp: 1_313_457_620,
-	bits: 0x1d00_ffff,
-	nonce: 2_831_549_010,
-	auxpow: None,
-};
+	1_313_457_620,
+	0x1d00_ffff,
+	2_831_549_010,
+);
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -121,13 +120,16 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	std::fs::create_dir_all(&args.datadir)
 		.with_context(|| format!("failed to create data directory {}", args.datadir.display()))?;
 
+	// Create consensus profile once at startup, shared across all components
+	let profile = Arc::new(ConsensusProfile::v1());
+
 	// Create NodeManager without backend first so the TUI can start immediately
-	let mut nm = NodeManager::new(GENESIS_HEADER, ConsensusParams::mainnet());
+	let mut nm = NodeManager::new(GENESIS_HEADER, ConsensusParams::mainnet(), Arc::clone(&profile));
 	nm.listen_port = args.port;
 	let node_manager = Arc::new(nm);
 
 	// Create mempool early so the TUI can display it from the start
-	let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new()));
+	let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new(Arc::clone(&profile))));
 	node_manager.set_mempool(Arc::clone(&mempool));
 
 	// Spawn TUI before any heavy I/O so loading progress is visible
@@ -161,7 +163,8 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	info!("opening chainstate database...");
 	let consensus = ConsensusParams::mainnet();
 	let chainstate = Arc::new(
-		ChainState::open(&args.datadir, consensus.last_checkpoint_height()).context("failed to open chainstate")?,
+		ChainState::open(&args.datadir, consensus.last_checkpoint_height(), Arc::clone(&profile))
+			.context("failed to open chainstate")?,
 	);
 
 	// Wire block store and chainstate into the node manager
@@ -336,11 +339,13 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 
 	// Spawn block download manager on blocking pool because the constructor
 	// loads all indexed hashes from redb (can take several seconds depending on block count)
-	let (block_announce_tx, mut block_announce_rx) = tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
+	let (block_announce_tx, mut block_announce_rx) =
+		tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
 	let nm = Arc::clone(&node_manager);
 	let bs = Arc::clone(&block_store);
 	let cs = Arc::clone(&chainstate);
 	let mp = Arc::clone(&mempool);
+	let dl_profile = Arc::clone(&profile);
 	let download_handle = tokio::spawn(async move {
 		let mut manager = match tokio::task::spawn_blocking({
 			let nm = Arc::clone(&nm);
@@ -355,6 +360,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					cs,
 					mp,
 					block_announce_tx,
+					dl_profile,
 				)
 			}
 		})
