@@ -5,4 +5,5 @@
 //! Contains consensus logic for the v2 hard fork: BLAKE3 hashing, ASERT
 //! difficulty, tail emission subsidy, and expanded script VM
 
+pub mod difficulty;
 pub mod hash;
