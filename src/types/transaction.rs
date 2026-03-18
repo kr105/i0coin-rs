@@ -128,12 +128,17 @@ impl TxIn {
 pub struct TxOut {
 	/// Amount in base units (can be negative on wire, consensus validates later)
 	pub value: i64,
+	/// Output type (V2 only): 0 = legacy script, 1 = v2 script, 2-255 reserved
+	///
+	/// V1 transactions always have type 0. The field is not present in the V1
+	/// wire format -- it is only serialized/deserialized in V2 transactions
+	pub output_type: u8,
 	/// Locking script (scriptPubKey)
 	pub script_pubkey: Vec<u8>,
 }
 
 impl TxOut {
-	/// Serializes the output to bytes
+	/// Serializes the output to V1 bytes (no `output_type` field)
 	pub fn to_bytes(&self) -> Vec<u8> {
 		// 8 (value) + varint + script
 		// All operands are bounded by available memory; sum can't overflow usize
@@ -149,7 +154,21 @@ impl TxOut {
 		bytes
 	}
 
-	/// Deserializes an output from a cursor
+	/// Serializes the output to V2 bytes (includes `output_type` field)
+	pub fn to_v2_bytes(&self) -> Vec<u8> {
+		#[allow(clippy::arithmetic_side_effects)]
+		let capacity = 8 + 1 + 9 + self.script_pubkey.len();
+		let mut bytes = Vec::with_capacity(capacity);
+		bytes.extend_from_slice(&self.value.to_le_bytes());
+		bytes.push(self.output_type);
+
+		#[allow(clippy::cast_possible_truncation)]
+		write_varint(&mut bytes, self.script_pubkey.len() as u64);
+		bytes.extend_from_slice(&self.script_pubkey);
+		bytes
+	}
+
+	/// Deserializes a V1 output from a cursor (no `output_type` field)
 	pub fn from_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
 		let value = cursor
 			.read_i64::<LittleEndian>()
@@ -162,7 +181,6 @@ impl TxOut {
 			));
 		}
 
-		// script_len validated <= MAX_SCRIPT_SIZE (10K), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let script_len = script_len as usize;
 
@@ -171,7 +189,41 @@ impl TxOut {
 			.read_exact(&mut script_pubkey)
 			.context("failed to read txout script bytes")?;
 
-		Ok(Self { value, script_pubkey })
+		Ok(Self {
+			value,
+			output_type: 0,
+			script_pubkey,
+		})
+	}
+
+	/// Deserializes a V2 output from a cursor (includes `output_type` field)
+	pub fn from_v2_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
+		let value = cursor
+			.read_i64::<LittleEndian>()
+			.context("failed to read txout value")?;
+
+		let output_type = cursor.read_u8().context("failed to read txout output_type")?;
+
+		let script_len = decode_varint(cursor).context("failed to read txout script length")?;
+		if script_len > MAX_SCRIPT_SIZE as u64 {
+			return Err(anyhow!(
+				"txout script too large: {script_len} bytes, max {MAX_SCRIPT_SIZE}"
+			));
+		}
+
+		#[allow(clippy::cast_possible_truncation)]
+		let script_len = script_len as usize;
+
+		let mut script_pubkey = vec![0u8; script_len];
+		cursor
+			.read_exact(&mut script_pubkey)
+			.context("failed to read txout script bytes")?;
+
+		Ok(Self {
+			value,
+			output_type,
+			script_pubkey,
+		})
 	}
 }
 
@@ -278,6 +330,8 @@ pub struct V2Transaction {
 	pub max_fee_storage: u32,
 	/// Maximum base fee for bandwidth dimension (`u32::MAX` = no limit)
 	pub max_fee_bandwidth: u32,
+	/// Priority fee rate (tip to miner for mempool ordering)
+	pub priority_fee_rate: u32,
 	/// List of inputs
 	pub vin: Vec<TxIn>,
 	/// List of outputs
@@ -296,6 +350,7 @@ impl V2Transaction {
 		bytes.extend_from_slice(&self.max_fee_cpu.to_le_bytes());
 		bytes.extend_from_slice(&self.max_fee_storage.to_le_bytes());
 		bytes.extend_from_slice(&self.max_fee_bandwidth.to_le_bytes());
+		bytes.extend_from_slice(&self.priority_fee_rate.to_le_bytes());
 
 		#[allow(clippy::cast_possible_truncation)]
 		write_varint(&mut bytes, self.vin.len() as u64);
@@ -306,7 +361,7 @@ impl V2Transaction {
 		#[allow(clippy::cast_possible_truncation)]
 		write_varint(&mut bytes, self.vout.len() as u64);
 		for output in &self.vout {
-			bytes.extend_from_slice(&output.to_bytes());
+			bytes.extend_from_slice(&output.to_v2_bytes());
 		}
 
 		#[allow(clippy::cast_possible_truncation)]
@@ -330,6 +385,9 @@ impl V2Transaction {
 		let max_fee_bandwidth = cursor
 			.read_u32::<LittleEndian>()
 			.context("failed to read v2 max_fee_bandwidth")?;
+		let priority_fee_rate = cursor
+			.read_u32::<LittleEndian>()
+			.context("failed to read v2 priority_fee_rate")?;
 
 		let vin_count = decode_varint(cursor).context("failed to read vin count")?;
 		if vin_count > MAX_TX_IN_OUT {
@@ -350,7 +408,7 @@ impl V2Transaction {
 		#[allow(clippy::cast_possible_truncation)]
 		let mut vout = Vec::with_capacity(vout_count as usize);
 		for _ in 0..vout_count {
-			vout.push(TxOut::from_cursor(cursor)?);
+			vout.push(TxOut::from_v2_cursor(cursor)?);
 		}
 
 		let data_in_count = decode_varint(cursor).context("failed to read data_in count")?;
@@ -375,6 +433,7 @@ impl V2Transaction {
 			max_fee_cpu,
 			max_fee_storage,
 			max_fee_bandwidth,
+			priority_fee_rate,
 			vin,
 			vout,
 			data_inputs,
@@ -422,13 +481,14 @@ impl Transaction {
 		})
 	}
 
-	/// Creates a V2 transaction with no fee caps and empty data inputs
+	/// Creates a V2 transaction with no fee caps, zero priority, and empty data inputs
 	pub const fn v2(vin: Vec<TxIn>, vout: Vec<TxOut>, locktime: u32) -> Self {
 		Self::V2(V2Transaction {
 			version: 2,
 			max_fee_cpu: u32::MAX,
 			max_fee_storage: u32::MAX,
 			max_fee_bandwidth: u32::MAX,
+			priority_fee_rate: 0,
 			vin,
 			vout,
 			data_inputs: Vec::new(),

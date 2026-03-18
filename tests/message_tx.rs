@@ -20,6 +20,7 @@ fn tx_roundtrip_serialization() {
 		}],
 		vec![TxOut {
 			value: 50_000,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9, 0x14], // P2PKH prefix
 		}],
 		0,

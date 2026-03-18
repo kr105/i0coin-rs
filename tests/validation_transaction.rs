@@ -19,6 +19,7 @@ fn make_coinbase(scriptsig: Vec<u8>, value: i64) -> Transaction {
 		}],
 		vec![TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9], // dummy scriptPubKey
 		}],
 		0,
@@ -47,6 +48,7 @@ fn make_input(txid_byte: u8, index: u32) -> TxIn {
 fn make_output(value: i64) -> TxOut {
 	TxOut {
 		value,
+		output_type: 0,
 		script_pubkey: vec![0x76, 0xa9],
 	}
 }

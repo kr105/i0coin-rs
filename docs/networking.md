@@ -33,19 +33,10 @@ One connection per IP is enforced as a sybil/eclipse defense. Incoming connectio
 
 On startup (unless `--no-dns-seed`), i0coin resolves all i0coin DNS seeds in parallel to discover initial peers. Each seed hostname is queried with a 5-second timeout. Results are deduplicated and shuffled before connecting.
 
-Seeds (from i0coin Core `chainparams.cpp`):
+Seeds:
 
-- `i0coin.seeds.multicoin.co`
-- `dnsseed.catalyst.ovh`
-- `dnsseed.i0cointomars.top`
-- `dnsseed.wildcat.ovh`
-- `dnsseed.i0coin.ovh`
-- `dnsseed.bcats.top`
-- `dnsseed.jji0coin.top`
-- `dnsseed.catsonmylap.top`
-- `dnsseed.i0coin.party`
-- `dnsseed.remembermeasyoupassby.top`
-- `seed.i0coinwallets.com`
+- `seed.i0coin.network`
+- `seed.i0coin.org`
 
 The `--seed` node always connects regardless of DNS results, serving as a fallback.
 

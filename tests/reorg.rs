@@ -77,6 +77,7 @@ fn make_coinbase(height: u32, value: i64) -> Transaction {
 		}],
 		vec![TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9, 0x14],
 		}],
 		0,
@@ -106,6 +107,7 @@ fn make_tx(inputs: Vec<OutPoint>, outputs: Vec<i64>) -> Transaction {
 			.into_iter()
 			.map(|value| TxOut {
 				value,
+				output_type: 0,
 				script_pubkey: vec![0x51], // OP_TRUE
 			})
 			.collect(),
@@ -120,6 +122,7 @@ fn seed_utxo(cs: &ChainState, outpoint: &OutPoint, value: i64) {
 	let coin = Coin {
 		tx_out: TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: vec![0x51],
 		},
 		height: 1,

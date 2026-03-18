@@ -16,7 +16,7 @@ Key modules:
 
 ## Difficulty Algorithms
 
-i0coin has three difficulty adjustment phases, each activated at a specific block height:
+i0coin has four difficulty adjustment phases, each activated at a specific block height:
 
 | Height Range | Algorithm | Description |
 |-------------|-----------|-------------|

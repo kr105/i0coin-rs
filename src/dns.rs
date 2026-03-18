@@ -7,7 +7,7 @@ use tokio::time::timeout;
 use tracing::{info, warn};
 
 /// DNS seed hostnames for i0coin mainnet
-const DNS_SEEDS: &[&str] = &["seed.i0coin.domob.eu"];
+const DNS_SEEDS: &[&str] = &["seed.i0coin.network", "seed.i0coin.org"];
 
 /// Default port for i0coin mainnet P2P protocol
 pub const DEFAULT_PORT: u16 = 7333;

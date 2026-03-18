@@ -18,7 +18,7 @@ const fn test_v2_header() -> BlockHeader {
 		0x1C00_FFFF,                     // bits
 		42,                              // nonce
 		100_000,                         // height
-		Hash256::from_bytes([0x33; 32]), // hash_interlink_root
+		Hash256::from_bytes([0x33; 32]), // hash_history_root
 		Hash256::from_bytes([0x44; 32]), // hash_utxo_commitment
 		Hash256::from_bytes([0x55; 32]), // hash_filter_root
 		0,                               // signal_bits
@@ -50,7 +50,7 @@ fn v2_header_roundtrip() {
 		panic!("expected V2 header")
 	};
 	assert_eq!(v2.height, 100_000);
-	assert_eq!(v2.hash_interlink_root, Hash256::from_bytes([0x33; 32]));
+	assert_eq!(v2.hash_history_root, Hash256::from_bytes([0x33; 32]));
 	assert_eq!(v2.hash_utxo_commitment, Hash256::from_bytes([0x44; 32]));
 	assert_eq!(v2.hash_filter_root, Hash256::from_bytes([0x55; 32]));
 	assert_eq!(v2.signal_bits, 0);
@@ -209,7 +209,7 @@ fn v2_byte_layout() {
 	assert_eq!(&bytes[76..80], &99u32.to_le_bytes());
 	// height at offset 80 (4 bytes LE)
 	assert_eq!(&bytes[80..84], &500_000u32.to_le_bytes());
-	// hash_interlink_root at offset 84 (32 bytes)
+	// hash_history_root at offset 84 (32 bytes)
 	assert_eq!(&bytes[84..116], &[0u8; 32]);
 	// hash_utxo_commitment at offset 116 (32 bytes)
 	assert_eq!(&bytes[116..148], &[0u8; 32]);

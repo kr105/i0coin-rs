@@ -9,6 +9,7 @@ version:            i32 (4 bytes LE) -- must be 2
 max_fee_cpu:        u32 (4 bytes LE) -- max base fee for CPU dimension
 max_fee_storage:    u32 (4 bytes LE) -- max base fee for storage dimension
 max_fee_bandwidth:  u32 (4 bytes LE) -- max base fee for bandwidth dimension
+priority_fee_rate:  u32 (4 bytes LE) -- tip rate for miner ordering
 vin_count:          varint
 vin[]:
   prev_output:      OutPoint (36 bytes: txid 32 + index 4 LE)
@@ -17,6 +18,7 @@ vin[]:
 vout_count:         varint
 vout[]:
   value:            i64 (8 bytes LE)
+  output_type:      u8 (1 byte) -- 0 = legacy script, 1 = v2 script, 2-255 reserved
   script_pubkey:    varint length + bytes
 data_in_count:      varint
 data_inputs[]:
@@ -24,11 +26,11 @@ data_inputs[]:
 locktime:           u32 (4 bytes LE)
 ```
 
-The first 16 bytes (version + 3 fee caps) can be read before parsing any variable-length data, allowing nodes to reject transactions that exceed the current block's base fees without verifying signatures.
+The first 20 bytes (version + 3 fee caps + priority fee rate) can be read before parsing any variable-length data, allowing nodes to reject ineligible transactions and rank by priority without verifying signatures.
 
 ## Minimum serialized size
 
-A v2 transaction with 1 input, 1 output, empty scripts, and 0 data inputs serializes to exactly 73 bytes:
+A v2 transaction with 1 input, 1 output, empty scripts, and 0 data inputs serializes to exactly 78 bytes:
 
 | Field | Bytes |
 |-------|-------|
@@ -36,27 +38,30 @@ A v2 transaction with 1 input, 1 output, empty scripts, and 0 data inputs serial
 | max_fee_cpu | 4 |
 | max_fee_storage | 4 |
 | max_fee_bandwidth | 4 |
+| priority_fee_rate | 4 |
 | vin_count (varint 1) | 1 |
 | outpoint | 36 |
 | script_sig_len (varint 0) | 1 |
 | sequence | 4 |
 | vout_count (varint 1) | 1 |
 | value | 8 |
+| output_type | 1 |
 | script_pubkey_len (varint 0) | 1 |
 | data_in_count (varint 0) | 1 |
 | locktime | 4 |
-| **Total** | **73** |
+| **Total** | **78** |
 
-The minimum V2 transaction (73 bytes) already exceeds the 65-byte Merkle ambiguity threshold, so the 65-byte rule is automatically satisfied for all valid V2 transactions.
+The minimum valid V2 transaction is 78 bytes, above the 65-byte Merkle ambiguity threshold.
 
 ## Differences from V1
 
 | Aspect | V1 | V2 |
 |--------|----|----|
 | Version field | 1 | 2 |
-| Fee caps | Not present | 3x u32 after version (CPU, storage, bandwidth) |
+| Fee caps | Not present | 3x u32 after version (CPU, storage, bandwidth) + priority_fee_rate u32 |
 | Data inputs | Not present | varint count + OutPoint[] between vout and locktime |
-| Minimum size | Not enforced (historical) | 73 bytes (naturally exceeds 65-byte Merkle threshold) |
+| Minimum size | Not enforced (historical) | 78 bytes (naturally exceeds 65-byte Merkle threshold) |
+| Output type byte | Not present | 1 byte per output (0=legacy, 1=v2 script, 2-255 reserved) |
 | txid hash | SHA-256d of full serialized tx | BLAKE3 of full serialized tx |
 | Sighash | Legacy | BIP-143 style with fork ID `0x49304332` (Step 6) |
 | Max size | 1MB | Constrained by block size and fees |
@@ -89,7 +94,7 @@ All v2 features activate at the same fork height.
 - Data inputs do NOT consume the UTXO -- the referenced output remains spendable
 - `data_in_count` is capped at 256
 
-**Fee treatment (Step 18):** Data inputs have no UTXO set impact (they neither create nor destroy entries), so they contribute 0 to the storage fee dimension. They contribute only to bandwidth (36 bytes per outpoint) and CPU (introspection opcodes executed against them). This makes referencing shared code UTXOs cheap, incentivizing the pattern of permanent library UTXOs referenced by many transactions
+**Fee treatment (Step 18):** Data inputs have no UTXO set impact (they neither create nor destroy entries), so they contribute 0 to the storage fee dimension. They contribute only to bandwidth (36 bytes per outpoint) and CPU (introspection opcodes executed against them). Referencing shared code UTXOs is cheap, which supports the pattern of permanent library UTXOs referenced by many transactions
 
 **Effect on txid:** Data inputs are included in the serialized bytes hashed for the txid. Changing data inputs changes the txid.
 
@@ -115,14 +120,15 @@ The signature algorithm (ECDSA vs Schnorr) is NOT a field in the transaction. It
 
 The fork ID `0x49304332` ("I0C2" in ASCII) does NOT appear in the transaction wire format. It is included only in the v2 sighash preimage (Step 6) to provide replay protection.
 
-## Base Fee Caps (Step 18)
+## Fee Fields (Step 18)
 
-The three `max_fee_*` fields (CPU, storage, bandwidth) protect users from unexpected fee burns in the 3D fee market (Step 18). They work like Ethereum's `maxFeePerGas`:
+The four fee fields after version serve two purposes:
 
-- At validation time: if `block.base_fee[dim] > tx.max_fee[dim]` for any dimension, the transaction is invalid for that block but remains valid for future blocks where base fees drop
-- `u32::MAX` (`0xFFFFFFFF`) disables the cap for that dimension, making the transaction valid at any fee level. This is the default for simple wallets
-- The fields are in the wire format (not just sighash) so nodes can reject ineligible transactions from the mempool without verifying signatures. Reading 16 bytes (version + 3 fee caps) is enough to determine eligibility
-- The sighash preimage also covers these fields, so signatures commit to the fee caps
+**Base fee caps** (`max_fee_cpu`, `max_fee_storage`, `max_fee_bandwidth`): Protect users from unexpected fee burns. At validation time, if `block.base_fee[dim] > tx.max_fee[dim]` for any dimension, the transaction is invalid for that block but remains valid for future blocks where base fees drop. `u32::MAX` (`0xFFFFFFFF`) disables the cap, making the transaction valid at any fee level. This is the default for simple wallets.
+
+**Priority fee rate** (`priority_fee_rate`): The tip rate offered to the miner. Miners use this to rank transactions in the mempool without executing scripts or computing base fees. The total miner tip is `priority_fee_rate * tx_weight` where weight is defined by the fee market (Step 18). Higher rate = higher priority for block inclusion.
+
+All four fields are in the wire format so nodes can read the first 20 bytes (version + 4 fee fields) to determine eligibility and priority without parsing inputs, outputs, or verifying signatures. The sighash preimage covers these fields, so signatures commit to them.
 
 ## Structural Validation (consensus)
 
@@ -134,12 +140,13 @@ These rules apply to v2 transactions at the structural level (no UTXO context ne
 4. `vin_count` and `vout_count` are constrained by block size and fee market (no per-tx hardcap; parser implementations use a sanity cap to prevent OOM)
 5. `data_in_count` must be <= 256
 6. No duplicate outpoints within `data_inputs`
-7. No per-tx size upper bound (constrained by block size and bandwidth fees). The 65-byte Merkle ambiguity minimum is automatically satisfied since the smallest V2 tx is 73 bytes
-8. `script_pubkey` must be <= 10,000 bytes (UTXO set storage protection)
-9. `script_sig` has no per-script size limit -- controlled by max TX size (1MB) and the density budget (Step 15). This follows BCH's unified bytecode length approach
-10. Output values must be non-negative (>= 0) and <= MAX_MONEY
+7. No per-tx size upper bound (constrained by block size and bandwidth fees). Minimum V2 tx is 78 bytes, above the 65-byte Merkle ambiguity threshold
+8. `output_type` must be 0 or 1 (values 2-255 are reserved and rejected until a future fork defines them)
+9. `script_pubkey` must be <= 10,000 bytes (UTXO set storage protection)
+10. `script_sig` has no per-script size limit -- controlled by max TX size (1MB) and the density budget (Step 15)
+11. Output values must be non-negative (>= 0) and <= MAX_MONEY
 
-Duplicate outpoints within `vin` are NOT checked at the structural level. They are caught during contextual validation (UTXO set check) because the second spend will fail to find the already-consumed output.
+Duplicate outpoints within `vin` are not checked at the structural level. Contextual validation (UTXO set check) rejects them when the second spend fails to find the consumed output.
 
 Data inputs ordering is significant: the serialized bytes (including data_inputs in wire order) determine the txid. Implementations must NOT sort or deduplicate data_inputs during parsing.
 

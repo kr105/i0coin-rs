@@ -83,6 +83,7 @@ fn make_auxpow_header(nonce: u32) -> BlockHeader {
 		}],
 		vec![TxOut {
 			value: 5_000_000_000,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
 		0,

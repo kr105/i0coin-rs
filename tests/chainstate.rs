@@ -49,6 +49,7 @@ fn make_coinbase(height: u32, value: i64) -> Transaction {
 		}],
 		vec![TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9, 0x14], // dummy P2PKH prefix
 		}],
 		0,
@@ -66,6 +67,7 @@ fn make_spend_tx(outpoint: OutPoint, value: i64) -> Transaction {
 		}],
 		vec![TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9, 0x14],
 		}],
 		0,

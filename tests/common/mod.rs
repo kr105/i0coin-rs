@@ -52,6 +52,7 @@ pub fn make_tx() -> Transaction {
 		}],
 		vec![TxOut {
 			value: 49_0000_0000,
+			output_type: 0,
 			script_pubkey: vec![],
 		}],
 		0,

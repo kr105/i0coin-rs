@@ -77,7 +77,11 @@ impl Coin {
 			.context("failed to read coin script bytes")?;
 
 		Ok(Self {
-			tx_out: TxOut { value, script_pubkey },
+			tx_out: TxOut {
+				value,
+				output_type: 0,
+				script_pubkey,
+			},
 			height,
 			is_coinbase,
 		})

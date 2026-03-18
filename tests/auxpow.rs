@@ -26,6 +26,7 @@ fn make_test_auxpow() -> AuxPow {
 		}],
 		vec![TxOut {
 			value: 5_000_000_000,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9, 0x14],
 		}],
 		0,

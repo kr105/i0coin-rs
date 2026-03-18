@@ -11,6 +11,7 @@ fn make_coin(value: i64, height: u32, is_coinbase: bool) -> Coin {
 	Coin {
 		tx_out: TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9],
 		},
 		height,

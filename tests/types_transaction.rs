@@ -26,6 +26,7 @@ fn sample_txin() -> TxIn {
 fn sample_txout() -> TxOut {
 	TxOut {
 		value: 50_0000_0000,
+		output_type: 0,
 		script_pubkey: vec![0x76, 0xa9, 0x14, 0x01, 0x02, 0x03],
 	}
 }
@@ -143,6 +144,7 @@ fn is_coinbase_true_for_coinbase_tx() {
 		}],
 		vec![TxOut {
 			value: 50_0000_0000,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
 		0,
@@ -164,6 +166,7 @@ fn is_coinbase_false_for_regular_tx() {
 		}],
 		vec![TxOut {
 			value: 1_0000_0000,
+			output_type: 0,
 			script_pubkey: vec![0x76],
 		}],
 		0,
@@ -192,6 +195,7 @@ fn is_coinbase_false_for_multiple_inputs() {
 		],
 		vec![TxOut {
 			value: 1_0000_0000,
+			output_type: 0,
 			script_pubkey: vec![0x76],
 		}],
 		0,

@@ -24,6 +24,7 @@ fn sample_txin() -> TxIn {
 fn sample_txout() -> TxOut {
 	TxOut {
 		value: 50_0000_0000,
+		output_type: 0,
 		script_pubkey: vec![0x76, 0xa9, 0x14, 0x01, 0x02, 0x03],
 	}
 }
@@ -58,6 +59,7 @@ fn v2_roundtrip_with_data_inputs() {
 		max_fee_cpu: u32::MAX,
 		max_fee_storage: u32::MAX,
 		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
 		vin: vec![sample_txin()],
 		vout: vec![sample_txout()],
 		data_inputs: vec![sample_data_input(), sample_data_input()],
@@ -153,6 +155,7 @@ fn data_inputs_affect_txid() {
 		max_fee_cpu: u32::MAX,
 		max_fee_storage: u32::MAX,
 		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
 		vin: vec![sample_txin()],
 		vout: vec![sample_txout()],
 		data_inputs: vec![sample_data_input()],
@@ -192,6 +195,7 @@ fn v2_coinbase_detection() {
 		max_fee_cpu: u32::MAX,
 		max_fee_storage: u32::MAX,
 		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
 		vin: vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![0x03, 0x01, 0x00, 0x00],
@@ -221,6 +225,7 @@ fn v2_wire_format_has_data_inputs_between_vout_and_locktime() {
 		max_fee_cpu: u32::MAX,
 		max_fee_storage: u32::MAX,
 		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
 		vin: vec![TxIn {
 			prev_output: OutPoint::COINBASE,
 			script_sig: vec![],
@@ -228,6 +233,7 @@ fn v2_wire_format_has_data_inputs_between_vout_and_locktime() {
 		}],
 		vout: vec![TxOut {
 			value: 0,
+			output_type: 0,
 			script_pubkey: vec![],
 		}],
 		data_inputs: vec![],

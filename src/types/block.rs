@@ -22,7 +22,7 @@ const V2_RESERVED_SIZE: usize = 72;
 /// The 80-byte core shared by all block header versions
 ///
 /// Contains the 6 fields that are common to every block header format.
-/// Version-specific extensions (`AuxPoW` for v1, interlink root for v2)
+/// Version-specific extensions (`AuxPoW` for v1, history/UTXO/filter roots for v2)
 /// are stored separately
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderCore {
@@ -141,7 +141,7 @@ pub struct V1Header {
 /// V2 block header: 256-byte fixed format with commitment fields
 ///
 /// Extends the 80-byte core with height, three commitment hashes
-/// (interlink, UTXO, block filter), signaling bits for soft fork
+/// (history, UTXO, block filter), signaling bits for soft fork
 /// coordination, and reserved space for future extensions
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V2Header {
@@ -149,8 +149,8 @@ pub struct V2Header {
 	pub core: HeaderCore,
 	/// Block height encoded directly in the header
 	pub height: u32,
-	/// Merkle root of the `NiPoPoW` interlink vector
-	pub hash_interlink_root: Hash256,
+	/// Root of the Balanced Merkle Forest over all historical headers
+	pub hash_history_root: Hash256,
 	/// Commitment to the UTXO set state
 	pub hash_utxo_commitment: Hash256,
 	/// Commitment to the compact block filter
@@ -209,7 +209,7 @@ impl BlockHeader {
 		bits: u32,
 		nonce: u32,
 		height: u32,
-		hash_interlink_root: Hash256,
+		hash_history_root: Hash256,
 		hash_utxo_commitment: Hash256,
 		hash_filter_root: Hash256,
 		signal_bits: u32,
@@ -224,7 +224,7 @@ impl BlockHeader {
 				nonce,
 			},
 			height,
-			hash_interlink_root,
+			hash_history_root,
 			hash_utxo_commitment,
 			hash_filter_root,
 			signal_bits,
@@ -318,7 +318,7 @@ impl BlockHeader {
 				let mut bytes = Vec::with_capacity(V2_HEADER_SIZE);
 				bytes.extend_from_slice(&h.core.to_bytes());
 				bytes.extend_from_slice(&h.height.to_le_bytes());
-				bytes.extend_from_slice(h.hash_interlink_root.as_bytes());
+				bytes.extend_from_slice(h.hash_history_root.as_bytes());
 				bytes.extend_from_slice(h.hash_utxo_commitment.as_bytes());
 				bytes.extend_from_slice(h.hash_filter_root.as_bytes());
 				bytes.extend_from_slice(&h.signal_bits.to_le_bytes());
@@ -365,10 +365,10 @@ impl BlockHeader {
 			.read_u32::<LittleEndian>()
 			.context("failed to read v2 header height")?;
 
-		let mut interlink_bytes = [0u8; HASH_LEN];
+		let mut history_bytes = [0u8; HASH_LEN];
 		cursor
-			.read_exact(&mut interlink_bytes)
-			.context("failed to read v2 header hash_interlink_root")?;
+			.read_exact(&mut history_bytes)
+			.context("failed to read v2 header hash_history_root")?;
 
 		let mut utxo_bytes = [0u8; HASH_LEN];
 		cursor
@@ -396,7 +396,7 @@ impl BlockHeader {
 		Ok(Self::V2(V2Header {
 			core,
 			height,
-			hash_interlink_root: Hash256::from_bytes(interlink_bytes),
+			hash_history_root: Hash256::from_bytes(history_bytes),
 			hash_utxo_commitment: Hash256::from_bytes(utxo_bytes),
 			hash_filter_root: Hash256::from_bytes(filter_bytes),
 			signal_bits,

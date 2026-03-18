@@ -34,6 +34,7 @@ fn make_block_undo(num_txs: usize) -> BlockUndo {
 			spent_outputs: vec![Coin {
 				tx_out: TxOut {
 					value: (i as i64 + 1) * 1_0000_0000,
+					output_type: 0,
 					script_pubkey: vec![0x76, 0xa9, 0x14],
 				},
 				height: (i as u32 + 1) * 100,

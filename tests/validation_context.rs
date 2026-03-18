@@ -68,6 +68,7 @@ fn coinbase_with_height(height: u32, value: i64) -> Transaction {
 		}],
 		vec![TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9],
 		}],
 		0,

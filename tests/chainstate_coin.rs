@@ -10,6 +10,7 @@ const fn make_coin(value: i64, script: Vec<u8>, height: u32, is_coinbase: bool) 
 	Coin {
 		tx_out: TxOut {
 			value,
+			output_type: 0,
 			script_pubkey: script,
 		},
 		height,
