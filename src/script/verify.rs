@@ -2,6 +2,8 @@
 
 use super::ScriptError;
 use super::engine::{Engine, OutputType, SignatureContext, is_truthy};
+use super::rules::ScriptRules;
+use super::sighash_v2::SighashContext;
 use crate::types::transaction::Transaction;
 
 /// Verifies a transaction input by executing scriptSig and scriptPubKey
@@ -10,24 +12,24 @@ use crate::types::transaction::Transaction;
 /// If the scriptPubKey matches the P2SH pattern, also evaluates the
 /// redeem script embedded in scriptSig.
 ///
-/// Only consensus-level script flags are enforced. For i0coin this means
-/// only `SCRIPT_VERIFY_P2SH` (from height 16). Policy-level flags like
-/// `DERSIG`, `LOW_S`, `STRICTENC`, `NULLFAIL`, `NULLDUMMY`, `MINIMALDATA`,
-/// and `CLEANSTACK` are not enforced here
-pub fn verify_script(
+/// Generic over `R: ScriptRules` so callers choose which signature
+/// validation rules apply (v1 lenient vs v2 strict)
+pub fn verify_script<R: ScriptRules>(
 	script_sig: &[u8],
 	script_pubkey: &[u8],
 	tx: &Transaction,
 	input_idx: usize,
+	output_type: OutputType,
+	sighash_ctx: Option<&SighashContext<'_>>,
 ) -> Result<(), ScriptError> {
 	// Phase 1: Execute scriptSig
 	let sig_ctx = SignatureContext {
 		tx,
 		input_idx,
-		output_type: OutputType::Ecdsa,
-		sighash_ctx: None,
+		output_type,
+		sighash_ctx,
 	};
-	let mut engine = Engine::with_sig_context(script_sig, sig_ctx);
+	let mut engine = Engine::<R>::with_sig_context(script_sig, sig_ctx);
 	let sig_stack = engine.execute()?;
 
 	// Save a copy for P2SH evaluation before passing to scriptPubKey
@@ -37,10 +39,10 @@ pub fn verify_script(
 	let sig_ctx = SignatureContext {
 		tx,
 		input_idx,
-		output_type: OutputType::Ecdsa,
-		sighash_ctx: None,
+		output_type,
+		sighash_ctx,
 	};
-	let mut engine = Engine::with_stack_and_sig_context(script_pubkey, sig_stack, sig_ctx);
+	let mut engine = Engine::<R>::with_stack_and_sig_context(script_pubkey, sig_stack, sig_ctx);
 	let final_stack = engine.execute()?;
 
 	require_truthy_top(&final_stack)?;
@@ -57,13 +59,14 @@ pub fn verify_script(
 		let redeem_script = redeem_stack.pop().ok_or(ScriptError::InvalidRedeemScript)?;
 
 		// Execute the redeem script with the remaining stack elements
+		// P2SH is always ECDSA with legacy sighash regardless of output type
 		let sig_ctx = SignatureContext {
 			tx,
 			input_idx,
 			output_type: OutputType::Ecdsa,
 			sighash_ctx: None,
 		};
-		let mut engine = Engine::with_stack_and_sig_context(&redeem_script, redeem_stack, sig_ctx);
+		let mut engine = Engine::<R>::with_stack_and_sig_context(&redeem_script, redeem_stack, sig_ctx);
 		let redeem_result = engine.execute()?;
 
 		require_truthy_top(&redeem_result)?;

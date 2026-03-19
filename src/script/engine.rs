@@ -6,8 +6,9 @@ use sha2::{Digest, Sha256};
 
 use super::ScriptError;
 use super::opcodes::Opcode;
+use super::rules::ScriptRules;
 use super::schnorr::{check_schnorr_pubkey_encoding, check_schnorr_signature_encoding, verify_schnorr};
-use super::signature::{find_and_delete, signature_hash, verify_ecdsa};
+use super::signature::{check_low_s, check_signature_encoding, find_and_delete, signature_hash, verify_ecdsa};
 use crate::types::transaction::Transaction;
 
 /// Maximum allowed script size in bytes
@@ -64,7 +65,7 @@ pub struct SignatureContext<'a> {
 }
 
 /// Script execution engine that processes Bitcoin script bytecode
-pub struct Engine<'a> {
+pub struct Engine<'a, R: ScriptRules> {
 	stack: Vec<Vec<u8>>,
 	alt_stack: Vec<Vec<u8>>,
 	script: &'a [u8],
@@ -76,9 +77,11 @@ pub struct Engine<'a> {
 	codesep_pos: usize,
 	/// Transaction context for signature verification, if available
 	sig_ctx: Option<SignatureContext<'a>>,
+	/// Marker for compile-time rule dispatch
+	_rules: std::marker::PhantomData<R>,
 }
 
-impl<'a> Engine<'a> {
+impl<'a, R: ScriptRules> Engine<'a, R> {
 	/// Creates a new engine with empty stacks
 	pub const fn new(script: &'a [u8]) -> Self {
 		Self {
@@ -90,6 +93,7 @@ impl<'a> Engine<'a> {
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: None,
+			_rules: std::marker::PhantomData,
 		}
 	}
 
@@ -104,6 +108,7 @@ impl<'a> Engine<'a> {
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: None,
+			_rules: std::marker::PhantomData,
 		}
 	}
 
@@ -118,6 +123,7 @@ impl<'a> Engine<'a> {
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: Some(sig_ctx),
+			_rules: std::marker::PhantomData,
 		}
 	}
 
@@ -136,6 +142,7 @@ impl<'a> Engine<'a> {
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: Some(sig_ctx),
+			_rules: std::marker::PhantomData,
 		}
 	}
 
@@ -777,6 +784,12 @@ impl<'a> Engine<'a> {
 	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 	fn checksig_ecdsa(&mut self, sig: &[u8], pubkey: &[u8], verify: bool) -> Result<(), ScriptError> {
 		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckSigFailed)?;
+		if R::STRICT_DER {
+			check_signature_encoding(sig)?;
+		}
+		if R::LOW_S {
+			check_low_s(sig)?;
+		}
 		let hash_type = sig[sig.len() - 1];
 
 		let sighash = if let Some(ctx) = sig_ctx.sighash_ctx {
@@ -820,12 +833,18 @@ impl<'a> Engine<'a> {
 	}
 
 	/// Shared helper for pushing `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` results
+	///
+	/// `NULLFAIL` (`R::NULLFAIL`): if verification failed, return
+	/// `NullFailViolation`. The sig is guaranteed non-empty here -- empty
+	/// sigs short-circuit in `op_checksig` before reaching this function
 	fn push_checksig_result(&mut self, valid: bool, verify: bool) -> Result<(), ScriptError> {
 		if valid {
 			if !verify {
 				self.stack.push(vec![1]);
 			}
 			Ok(())
+		} else if R::NULLFAIL {
+			Err(ScriptError::NullFailViolation)
 		} else if verify {
 			Err(ScriptError::CheckSigFailed)
 		} else {
@@ -883,7 +902,10 @@ impl<'a> Engine<'a> {
 		}
 
 		// Pop the dummy element (Bitcoin's off-by-one bug)
-		let _dummy = self.pop()?;
+		let dummy = self.pop()?;
+		if R::NULLDUMMY && !dummy.is_empty() {
+			return Err(ScriptError::NullDummyViolation);
+		}
 
 		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckMultiSigFailed)?;
 		let script_code_raw = &self.script[self.codesep_pos..];
@@ -908,6 +930,13 @@ impl<'a> Engine<'a> {
 				break;
 			}
 
+			if R::STRICT_DER {
+				check_signature_encoding(sig)?;
+			}
+			if R::LOW_S {
+				check_low_s(sig)?;
+			}
+
 			let hash_type = sig[sig.len() - 1];
 			let sighash = if let Some(ctx) = sig_ctx.sighash_ctx {
 				ctx.signature_hash(sig_ctx.input_idx, &script_code, hash_type)
@@ -929,6 +958,15 @@ impl<'a> Engine<'a> {
 			if !matched {
 				success = false;
 				break;
+			}
+		}
+
+		// NULLFAIL: if result is false, ALL signatures must be empty
+		if !success && R::NULLFAIL {
+			for sig in &sigs {
+				if !sig.is_empty() {
+					return Err(ScriptError::NullFailViolation);
+				}
 			}
 		}
 

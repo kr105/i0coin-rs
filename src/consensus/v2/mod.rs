@@ -7,3 +7,4 @@
 
 pub mod difficulty;
 pub mod hash;
+pub mod script_config;

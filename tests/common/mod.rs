@@ -32,6 +32,39 @@ pub fn sign_tx(sk: &SigningKey, tx: &Transaction, input_idx: usize, script_code:
 	der
 }
 
+/// Sign a sighash and return DER sig with HIGH-S (for testing low-S rejection)
+///
+/// Negates the S value by computing secp256k1_order - S in the DER bytes
+pub fn sign_tx_high_s(sk: &SigningKey, tx: &Transaction, input_idx: usize, script_code: &[u8]) -> Vec<u8> {
+	let sighash = signature_hash(tx, input_idx, script_code, 0x01);
+	let sig: k256::ecdsa::Signature = sk.sign_prehash(sighash.as_bytes()).unwrap();
+	// Ensure we start with low-S
+	let sig = sig.normalize_s().unwrap_or(sig);
+	// Get fixed-size (r, s) bytes and negate S
+	let bytes = sig.to_bytes();
+	let r_bytes: [u8; 32] = bytes[..32].try_into().unwrap();
+	let s_bytes: [u8; 32] = bytes[32..].try_into().unwrap();
+	// secp256k1 order
+	let order: [u8; 32] = [
+		0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xBA, 0xAE,
+		0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
+	];
+	// Compute high_s = order - s (big-endian subtraction)
+	let mut high_s = [0u8; 32];
+	let mut borrow: i32 = 0;
+	for i in (0..32).rev() {
+		let diff = order[i] as i32 - s_bytes[i] as i32 - borrow;
+		high_s[i] = diff as u8;
+		borrow = if diff < 0 { 1 } else { 0 };
+	}
+	// Reconstruct signature with high-S and re-encode as DER
+	let high_sig =
+		k256::ecdsa::Signature::from_scalars(k256::FieldBytes::from(r_bytes), k256::FieldBytes::from(high_s)).unwrap();
+	let mut der = high_sig.to_der().to_bytes().to_vec();
+	der.push(0x01); // SIGHASH_ALL
+	der
+}
+
 /// Compute HASH160(pubkey) = RIPEMD160(SHA256(pubkey))
 pub fn pubkey_hash(pubkey: &[u8]) -> Vec<u8> {
 	let sha = sha2::Sha256::digest(pubkey);

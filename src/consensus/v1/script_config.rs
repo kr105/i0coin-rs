@@ -7,6 +7,8 @@
 
 use crate::consensus::ScriptConfig;
 use crate::script::ScriptError;
+use crate::script::engine::OutputType;
+use crate::script::rules::V1Rules;
 use crate::types::transaction::Transaction;
 
 /// V1 script configuration
@@ -20,6 +22,13 @@ impl ScriptConfig for V1ScriptConfig {
 		tx: &Transaction,
 		input_idx: usize,
 	) -> Result<(), ScriptError> {
-		crate::script::verify::verify_script(script_sig, script_pubkey, tx, input_idx)
+		crate::script::verify::verify_script::<V1Rules>(
+			script_sig,
+			script_pubkey,
+			tx,
+			input_idx,
+			OutputType::Ecdsa,
+			None,
+		)
 	}
 }

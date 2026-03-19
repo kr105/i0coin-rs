@@ -12,6 +12,7 @@ mod common;
 use common::gen_schnorr_keypair;
 use i0coin::script::ScriptError;
 use i0coin::script::engine::{Engine, OutputType, SignatureContext};
+use i0coin::script::rules::V1Rules;
 use i0coin::script::schnorr::verify_schnorr;
 use i0coin::script::sighash_v2::{SighashContext, SpentUtxo};
 use i0coin::types::hash::Hash256;
@@ -272,7 +273,7 @@ fn engine_checksig_schnorr_valid() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
+	let mut engine = Engine::<V1Rules>::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
 	// Execute scriptPubKey with sig_stack
@@ -282,7 +283,7 @@ fn engine_checksig_schnorr_valid() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
+	let mut engine2 = Engine::<V1Rules>::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 
 	let top = final_stack.last().unwrap();
@@ -320,7 +321,7 @@ fn engine_checksigverify_schnorr_valid() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
+	let mut engine = Engine::<V1Rules>::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
 	let sig_ctx2 = SignatureContext {
@@ -329,7 +330,7 @@ fn engine_checksigverify_schnorr_valid() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
+	let mut engine2 = Engine::<V1Rules>::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 
 	// CHECKSIGVERIFY consumed the sig result, OP_1 pushed 1
@@ -367,7 +368,7 @@ fn engine_checksigverify_schnorr_wrong_key_errors() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
+	let mut engine = Engine::<V1Rules>::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
 	let sig_ctx2 = SignatureContext {
@@ -376,7 +377,7 @@ fn engine_checksigverify_schnorr_wrong_key_errors() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
+	let mut engine2 = Engine::<V1Rules>::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	assert_eq!(engine2.execute().unwrap_err(), ScriptError::CheckSigFailed);
 }
 
@@ -410,7 +411,7 @@ fn engine_checksig_schnorr_wrong_key_pushes_false() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
+	let mut engine = Engine::<V1Rules>::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
 	let sig_ctx2 = SignatureContext {
@@ -419,7 +420,7 @@ fn engine_checksig_schnorr_wrong_key_pushes_false() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: Some(&sighash_ctx),
 	};
-	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
+	let mut engine2 = Engine::<V1Rules>::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 
 	// Wrong key -> push false (empty vec)
@@ -442,7 +443,7 @@ fn engine_checkmultisig_rejected_for_output_type_1() {
 		sighash_ctx: None,
 	};
 	// Need a dummy element on stack for the multisig dummy pop
-	let mut engine = Engine::with_stack_and_sig_context(&script, vec![vec![0x00]], sig_ctx);
+	let mut engine = Engine::<V1Rules>::with_stack_and_sig_context(&script, vec![vec![0x00]], sig_ctx);
 	let err = engine.execute().unwrap_err();
 	assert_eq!(err, ScriptError::DisabledOpcode(0xae));
 }
@@ -461,7 +462,7 @@ fn engine_checkmultisigverify_rejected_for_output_type_1() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: None,
 	};
-	let mut engine = Engine::with_stack_and_sig_context(&script, vec![vec![0x00]], sig_ctx);
+	let mut engine = Engine::<V1Rules>::with_stack_and_sig_context(&script, vec![vec![0x00]], sig_ctx);
 	let err = engine.execute().unwrap_err();
 	assert_eq!(err, ScriptError::DisabledOpcode(0xaf));
 }
@@ -499,7 +500,7 @@ fn engine_empty_sig_pushes_false() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: None,
 	};
-	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
+	let mut engine = Engine::<V1Rules>::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
 	let sig_ctx2 = SignatureContext {
@@ -508,7 +509,7 @@ fn engine_empty_sig_pushes_false() {
 		output_type: OutputType::Schnorr,
 		sighash_ctx: None,
 	};
-	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
+	let mut engine2 = Engine::<V1Rules>::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 
 	let top = final_stack.last().unwrap();

@@ -10,6 +10,8 @@
 mod common;
 
 use common::{gen_keypair, make_tx, pubkey_hash, sign_tx};
+use i0coin::script::engine::OutputType;
+use i0coin::script::rules::V1Rules;
 use i0coin::script::verify::verify_script;
 use i0coin::types::hash::Hash256;
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
@@ -34,7 +36,7 @@ fn verify_valid_p2pkh() {
 	script_sig.push(pk.len() as u8);
 	script_sig.extend_from_slice(&pk);
 
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_ok());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_ok());
 }
 
 #[test]
@@ -58,7 +60,7 @@ fn verify_invalid_p2pkh_bad_sig() {
 	script_sig.extend_from_slice(&pk);
 
 	// Should fail: CHECKSIG returns false, then script ends with false on stack
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_err());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_err());
 }
 
 #[test]
@@ -75,7 +77,7 @@ fn verify_valid_p2pk() {
 	let mut script_sig = vec![sig.len() as u8];
 	script_sig.extend_from_slice(&sig);
 
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_ok());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_ok());
 }
 
 #[test]
@@ -83,7 +85,7 @@ fn verify_op_return_unspendable() {
 	let tx = make_tx();
 	let script_sig = vec![];
 	let script_pubkey = vec![0x6a, 0x04, 0xde, 0xad, 0xbe, 0xef];
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_err());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_err());
 }
 
 #[test]
@@ -103,7 +105,7 @@ fn verify_p2sh_simple() {
 	script_sig.extend_from_slice(&redeem_script);
 
 	let tx = make_tx();
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_ok());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_ok());
 }
 
 #[test]
@@ -143,7 +145,7 @@ fn verify_p2sh_with_p2pkh_redeem() {
 	script_sig.push(redeem_script.len() as u8);
 	script_sig.extend_from_slice(&redeem_script);
 
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_ok());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_ok());
 }
 
 #[test]
@@ -161,7 +163,7 @@ fn verify_p2sh_wrong_hash_fails() {
 
 	let tx = make_tx();
 	// OP_HASH160 won't match, OP_EQUAL returns false
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_err());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_err());
 }
 
 #[test]
@@ -182,14 +184,14 @@ fn verify_p2sh_redeem_fails() {
 
 	let tx = make_tx();
 	// Hash matches (OP_EQUAL passes) but redeem script pushes false
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_err());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_err());
 }
 
 #[test]
 fn verify_empty_scripts() {
 	let tx = make_tx();
 	// Empty scriptSig + empty scriptPubKey = empty stack = FalseReturned
-	assert!(verify_script(&[], &[], &tx, 0).is_err());
+	assert!(verify_script::<V1Rules>(&[], &[], &tx, 0, OutputType::Ecdsa, None).is_err());
 }
 
 #[test]
@@ -211,7 +213,7 @@ fn p2sh_rejects_non_push_only_scriptsig() {
 	script_sig.extend_from_slice(&redeem_script);
 
 	let tx = make_tx();
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_err());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_err());
 }
 
 #[test]
@@ -286,7 +288,7 @@ fn block_2547_tx_verifies() {
 		"44438840c2fa450e8e6ce4a283378440fb72d9da1abb1c98c22a2910cb352601"
 	);
 
-	let result = verify_script(&script_sig, &script_pubkey, &tx, 0);
+	let result = verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None);
 	assert!(result.is_ok(), "block 2547 tx verification failed: {result:?}");
 }
 
@@ -310,5 +312,5 @@ fn p2sh_push_only_allows_op_n() {
 	script_sig.extend_from_slice(&redeem_script);
 
 	let tx = make_tx();
-	assert!(verify_script(&script_sig, &script_pubkey, &tx, 0).is_ok());
+	assert!(verify_script::<V1Rules>(&script_sig, &script_pubkey, &tx, 0, OutputType::Ecdsa, None).is_ok());
 }

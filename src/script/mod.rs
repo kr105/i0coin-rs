@@ -2,6 +2,7 @@
 
 pub mod engine;
 pub mod opcodes;
+pub mod rules;
 pub mod schnorr;
 pub mod sighash_v2;
 pub mod signature;
@@ -56,6 +57,10 @@ pub enum ScriptError {
 	MultisigSigCount,
 	/// Stack index is out of bounds
 	InvalidStackIndex,
+	/// Non-empty signature in a failed signature check (BIP-146 NULLFAIL)
+	NullFailViolation,
+	/// Non-empty dummy element in `OP_CHECKMULTISIG` (BIP-147 NULLDUMMY)
+	NullDummyViolation,
 }
 
 impl fmt::Display for ScriptError {
@@ -83,6 +88,8 @@ impl fmt::Display for ScriptError {
 			Self::MultisigKeyCount => write!(f, "multisig key count out of range"),
 			Self::MultisigSigCount => write!(f, "multisig signature count out of range"),
 			Self::InvalidStackIndex => write!(f, "invalid stack index"),
+			Self::NullFailViolation => write!(f, "non-empty signature in failed check (NULLFAIL)"),
+			Self::NullDummyViolation => write!(f, "non-empty dummy in checkmultisig (NULLDUMMY)"),
 		}
 	}
 }
