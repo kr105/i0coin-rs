@@ -16,7 +16,7 @@ i0coin-rs is an independent full node implementation that doesn't share code wit
 - AuxPoW merge mining validation from block 160,000
 - Block download via sliding-window manager with parallel peer fetching
 - Block and transaction validation (structural, contextual, and script verification)
-- Script engine with P2SH support, 45+ opcodes, ECDSA signature verification
+- Script engine with P2SH support, 45+ opcodes, ECDSA and BIP-340 Schnorr signature verification
 - Chainstate with UTXO tracking, coinbase maturity, and undo data for reorg support
 - Chain reorganization with cumulative chainwork tracking, fork detection, and atomic disconnect/connect
 - Transaction mempool with fee-based eviction, script verification, and parent chain resolution
@@ -152,7 +152,7 @@ Options: `--rpchost`, `--rpcport`, `--datadir`, `--host`, `--port`. Defaults to 
 ## Notable dependencies
 
 - **redb** -- Pure Rust embedded key-value database for persistent header, block index, and chainstate storage. ACID transactions, zero C/C++ linkage
-- **k256** -- secp256k1 elliptic curve for ECDSA signature verification in the script engine
+- **k256** -- secp256k1 elliptic curve for ECDSA and BIP-340 Schnorr signature verification in the script engine
 - **rkyv** -- Zero-copy serialization for efficient block storage
 - **siphasher** -- Keyed SipHash for deterministic addr relay peer selection
 - **axum** -- HTTP server powering the JSON-RPC interface

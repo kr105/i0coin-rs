@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::ScriptError;
-use super::engine::{Engine, SignatureContext, is_truthy};
+use super::engine::{Engine, OutputType, SignatureContext, is_truthy};
 use crate::types::transaction::Transaction;
 
 /// Verifies a transaction input by executing scriptSig and scriptPubKey
@@ -21,7 +21,12 @@ pub fn verify_script(
 	input_idx: usize,
 ) -> Result<(), ScriptError> {
 	// Phase 1: Execute scriptSig
-	let sig_ctx = SignatureContext { tx, input_idx };
+	let sig_ctx = SignatureContext {
+		tx,
+		input_idx,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(script_sig, sig_ctx);
 	let sig_stack = engine.execute()?;
 
@@ -29,7 +34,12 @@ pub fn verify_script(
 	let p2sh_stack = sig_stack.clone();
 
 	// Phase 2: Execute scriptPubKey with the resulting stack
-	let sig_ctx = SignatureContext { tx, input_idx };
+	let sig_ctx = SignatureContext {
+		tx,
+		input_idx,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_stack_and_sig_context(script_pubkey, sig_stack, sig_ctx);
 	let final_stack = engine.execute()?;
 
@@ -47,7 +57,12 @@ pub fn verify_script(
 		let redeem_script = redeem_stack.pop().ok_or(ScriptError::InvalidRedeemScript)?;
 
 		// Execute the redeem script with the remaining stack elements
-		let sig_ctx = SignatureContext { tx, input_idx };
+		let sig_ctx = SignatureContext {
+			tx,
+			input_idx,
+			output_type: OutputType::Ecdsa,
+			sighash_ctx: None,
+		};
 		let mut engine = Engine::with_stack_and_sig_context(&redeem_script, redeem_stack, sig_ctx);
 		let redeem_result = engine.execute()?;
 

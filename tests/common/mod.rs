@@ -10,7 +10,7 @@
 
 use i0coin::script::signature::signature_hash;
 use i0coin::types::hash::Hash256;
-use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
+use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
 use k256::ecdsa::{SigningKey, signature::hazmat::PrehashSigner};
 use sha2::Digest;
 
@@ -67,4 +67,46 @@ pub fn p2pkh_script_pubkey(pubkey: &[u8]) -> Vec<u8> {
 	s.push(0x88); // OP_EQUALVERIFY
 	s.push(0xac); // OP_CHECKSIG
 	s
+}
+
+/// Build a V2 transaction with one input and one Schnorr output
+pub fn make_v2_tx() -> V2Transaction {
+	V2Transaction {
+		version: 2,
+		max_fee_cpu: u32::MAX,
+		max_fee_storage: u32::MAX,
+		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
+		vin: vec![TxIn {
+			prev_output: OutPoint {
+				txid: Hash256::from_bytes([0xaa; 32]),
+				index: 0,
+			},
+			script_sig: vec![],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vout: vec![TxOut {
+			value: 49_0000_0000,
+			output_type: 1,
+			script_pubkey: vec![],
+		}],
+		data_inputs: vec![],
+		locktime: 0,
+	}
+}
+
+/// Generate a Schnorr keypair and return (signing key, x-only pubkey bytes)
+pub fn gen_schnorr_keypair(seed: &[u8; 32]) -> (k256::schnorr::SigningKey, Vec<u8>) {
+	let sk = k256::schnorr::SigningKey::from_bytes(seed).unwrap();
+	let pk = sk.verifying_key().to_bytes().to_vec();
+	(sk, pk)
+}
+
+/// Sign a sighash with Schnorr and append `SIGHASH_ALL` (0x01)
+pub fn schnorr_sign_prehash(sk: &k256::schnorr::SigningKey, sighash: &Hash256) -> Vec<u8> {
+	use k256::schnorr::signature::hazmat::PrehashSigner;
+	let sig: k256::schnorr::Signature = sk.sign_prehash(sighash.as_bytes()).unwrap();
+	let mut result = sig.to_bytes().to_vec();
+	result.push(0x01); // SIGHASH_ALL
+	result
 }

@@ -15,7 +15,7 @@ ratatui = "0.30.0"
 rkyv = { version = "0.8", features = ["std", "alloc", "bytecheck"] }
 dirs = "6"
 sha2 = "0.10.9"
-k256 = { version = "0.13", features = ["ecdsa"] }
+k256 = { version = "0.13", features = ["ecdsa", "schnorr"] }
 ripemd = "0.1"
 sha1 = "0.10"
 parking_lot = "0.12"

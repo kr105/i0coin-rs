@@ -11,7 +11,7 @@ mod common;
 
 use common::{gen_keypair, make_tx, p2pkh_script_pubkey, sign_tx};
 use i0coin::script::ScriptError;
-use i0coin::script::engine::{Engine, SignatureContext};
+use i0coin::script::engine::{Engine, OutputType, SignatureContext};
 use sha2::Digest;
 
 #[test]
@@ -713,12 +713,22 @@ fn op_checksig_valid_p2pkh() {
 	script_sig.extend_from_slice(&pk);
 
 	// Execute scriptSig
-	let sig_ctx = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
 	// Execute scriptPubKey with sig_stack
-	let sig_ctx2 = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 
@@ -746,11 +756,21 @@ fn op_checksig_wrong_key_pushes_false() {
 	let mut script_sig = vec![sig.len() as u8];
 	script_sig.extend_from_slice(&sig);
 
-	let sig_ctx = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
-	let sig_ctx2 = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 	// Wrong key -> push false (empty vec)
@@ -775,11 +795,21 @@ fn op_checksigverify_wrong_key_errors() {
 	let mut script_sig = vec![sig.len() as u8];
 	script_sig.extend_from_slice(&sig);
 
-	let sig_ctx = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
-	let sig_ctx2 = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	assert_eq!(engine2.execute().unwrap_err(), ScriptError::CheckSigFailed);
 }
@@ -799,11 +829,21 @@ fn op_checksig_p2pk() {
 	let mut script_sig = vec![sig.len() as u8];
 	script_sig.extend_from_slice(&sig);
 
-	let sig_ctx = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
-	let sig_ctx2 = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 
@@ -843,11 +883,21 @@ fn op_checkmultisig_2of3() {
 	script_sig.push(sig2.len() as u8);
 	script_sig.extend_from_slice(&sig2);
 
-	let sig_ctx = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
-	let sig_ctx2 = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 
@@ -874,11 +924,21 @@ fn op_checkmultisig_non_null_dummy_accepted() {
 	script_sig.push(sig1.len() as u8);
 	script_sig.extend_from_slice(&sig1);
 
-	let sig_ctx = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
-	let sig_ctx2 = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 	let top = final_stack.last().unwrap();
@@ -1003,11 +1063,21 @@ fn op_checksig_empty_sig_pushes_false() {
 	let script_sig = vec![0x00];
 	let tx = make_tx();
 
-	let sig_ctx = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine = Engine::with_sig_context(&script_sig, sig_ctx);
 	let sig_stack = engine.execute().unwrap();
 
-	let sig_ctx2 = SignatureContext { tx: &tx, input_idx: 0 };
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
 	let mut engine2 = Engine::with_stack_and_sig_context(&script_pubkey_p2pk, sig_stack, sig_ctx2);
 	let final_stack = engine2.execute().unwrap();
 	// Empty sig -> push canonical false (empty vec)

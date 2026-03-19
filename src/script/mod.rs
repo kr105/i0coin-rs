@@ -2,6 +2,7 @@
 
 pub mod engine;
 pub mod opcodes;
+pub mod schnorr;
 pub mod sighash_v2;
 pub mod signature;
 pub mod verify;

@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::ScriptError;
 use super::opcodes::Opcode;
+use super::schnorr::{check_schnorr_pubkey_encoding, check_schnorr_signature_encoding, verify_schnorr};
 use super::signature::{find_and_delete, signature_hash, verify_ecdsa};
 use crate::types::transaction::Transaction;
 
@@ -24,12 +25,42 @@ const MAX_PUSH_SIZE: usize = 520;
 /// Maximum number of public keys allowed in a single `OP_CHECKMULTISIG`
 const MAX_MULTISIG_KEYS: i64 = 20;
 
+/// Signature verification scheme for a UTXO being spent
+///
+/// Parsed from the `output_type` byte in the transaction output.
+/// Invalid values are rejected at parse time rather than during
+/// script execution
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputType {
+	/// Legacy ECDSA verification (`output_type` 0)
+	Ecdsa,
+	/// BIP-340 Schnorr verification (`output_type` 1)
+	Schnorr,
+}
+
+impl OutputType {
+	/// Parses an output type from the wire format byte
+	///
+	/// Returns `None` for unrecognized values (2-255 are reserved)
+	pub const fn from_byte(byte: u8) -> Option<Self> {
+		match byte {
+			0 => Some(Self::Ecdsa),
+			1 => Some(Self::Schnorr),
+			_ => None,
+		}
+	}
+}
+
 /// Transaction context needed for signature verification opcodes
 pub struct SignatureContext<'a> {
 	/// The transaction being validated
 	pub tx: &'a Transaction,
 	/// The index of the input being verified
 	pub input_idx: usize,
+	/// Verification scheme for the UTXO being spent
+	pub output_type: OutputType,
+	/// Pre-built sighash context for v2 transactions
+	pub sighash_ctx: Option<&'a crate::script::sighash_v2::SighashContext<'a>>,
 }
 
 /// Script execution engine that processes Bitcoin script bytecode
@@ -603,11 +634,11 @@ impl<'a> Engine<'a> {
 				Ok(())
 			}
 			Opcode::OpCheckMultiSig => {
-				self.op_checkmultisig(false)?;
+				self.op_checkmultisig(false, 0xae)?;
 				Ok(())
 			}
 			Opcode::OpCheckMultiSigVerify => {
-				self.op_checkmultisig(true)?;
+				self.op_checkmultisig(true, 0xaf)?;
 				Ok(())
 			}
 
@@ -715,15 +746,13 @@ impl<'a> Engine<'a> {
 
 	/// Implements `OP_CHECKSIG` and `OP_CHECKSIGVERIFY`
 	///
-	/// Pops pubkey and signature, verifies the ECDSA signature against the
-	/// transaction sighash. If `verify` is true, returns an error on failure
+	/// Pops pubkey and signature, dispatches to ECDSA or Schnorr based on
+	/// `output_type`. If `verify` is true, returns an error on failure
 	/// instead of pushing false
-	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // sig length checked before indexing
 	fn op_checksig(&mut self, verify: bool) -> Result<(), ScriptError> {
 		let pubkey = self.pop()?;
 		let sig = self.pop()?;
 
-		// Empty sig means "no signature provided", push false
 		if sig.is_empty() {
 			if verify {
 				return Err(ScriptError::CheckSigFailed);
@@ -732,17 +761,66 @@ impl<'a> Engine<'a> {
 			return Ok(());
 		}
 
-		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckSigFailed)?;
+		let output_type = self.sig_ctx.as_ref().ok_or(ScriptError::CheckSigFailed)?.output_type;
 
+		match output_type {
+			OutputType::Ecdsa => self.checksig_ecdsa(&sig, &pubkey, verify),
+			OutputType::Schnorr => self.checksig_schnorr(&sig, &pubkey, verify),
+		}
+	}
+
+	/// ECDSA signature verification path for `OP_CHECKSIG`
+	///
+	/// If `sighash_ctx` is present, uses v2 sighash (no `find_and_delete`).
+	/// Otherwise falls back to legacy sighash with `find_and_delete`
+	// sig length checked before indexing; arithmetic on validated lengths
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+	fn checksig_ecdsa(&mut self, sig: &[u8], pubkey: &[u8], verify: bool) -> Result<(), ScriptError> {
+		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckSigFailed)?;
 		let hash_type = sig[sig.len() - 1];
 
+		let sighash = if let Some(ctx) = sig_ctx.sighash_ctx {
+			// V2 path: use pre-built SighashContext, no find_and_delete
+			let script_code = &self.script[self.codesep_pos..];
+			ctx.signature_hash(sig_ctx.input_idx, script_code, hash_type)
+				.map_err(|_| ScriptError::CheckSigFailed)?
+		} else {
+			// V1 path: legacy sighash with find_and_delete
+			let input_idx = sig_ctx.input_idx;
+			let tx = sig_ctx.tx;
+			let script_code = &self.script[self.codesep_pos..];
+			let script_code = find_and_delete(script_code, sig);
+			signature_hash(tx, input_idx, &script_code, hash_type)
+		};
+
+		let valid = verify_ecdsa(sig, pubkey, &sighash);
+		self.push_checksig_result(valid, verify)
+	}
+
+	/// Schnorr signature verification path for `OP_CHECKSIG`
+	///
+	/// Validates encoding, requires a v2 sighash context, and calls
+	/// `verify_schnorr` on the 64-byte signature
+	// sig length validated by check_schnorr_signature_encoding before slicing
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+	fn checksig_schnorr(&mut self, sig: &[u8], pubkey: &[u8], verify: bool) -> Result<(), ScriptError> {
+		check_schnorr_signature_encoding(sig)?;
+		check_schnorr_pubkey_encoding(pubkey)?;
+
+		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckSigFailed)?;
+		let hash_type = sig[sig.len() - 1];
+		let sighash_ctx = sig_ctx.sighash_ctx.ok_or(ScriptError::CheckSigFailed)?;
 		let script_code = &self.script[self.codesep_pos..];
-		// FindAndDelete: remove the signature push from script_code before hashing
-		let script_code = find_and_delete(script_code, &sig);
-		let sighash = signature_hash(sig_ctx.tx, sig_ctx.input_idx, &script_code, hash_type);
+		let sighash = sighash_ctx
+			.signature_hash(sig_ctx.input_idx, script_code, hash_type)
+			.map_err(|_| ScriptError::CheckSigFailed)?;
 
-		let valid = verify_ecdsa(&sig, &pubkey, &sighash);
+		let valid = verify_schnorr(&sig[..64], pubkey, &sighash);
+		self.push_checksig_result(valid, verify)
+	}
 
+	/// Shared helper for pushing `OP_CHECKSIG` / `OP_CHECKSIGVERIFY` results
+	fn push_checksig_result(&mut self, valid: bool, verify: bool) -> Result<(), ScriptError> {
 		if valid {
 			if !verify {
 				self.stack.push(vec![1]);
@@ -760,9 +838,15 @@ impl<'a> Engine<'a> {
 	///
 	/// Verifies M-of-N multisig. Pops key count, keys, sig count, signatures,
 	/// and the dummy element. Signatures must match keys in order. If `verify`
-	/// is true, returns an error on failure instead of pushing false
+	/// is true, returns an error on failure instead of pushing false.
+	/// `opcode_byte` is the raw opcode (0xae or 0xaf) for accurate error reporting
 	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // indices guarded by length checks
-	fn op_checkmultisig(&mut self, verify: bool) -> Result<(), ScriptError> {
+	fn op_checkmultisig(&mut self, verify: bool, opcode_byte: u8) -> Result<(), ScriptError> {
+		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckMultiSigFailed)?;
+		if sig_ctx.output_type == OutputType::Schnorr {
+			return Err(ScriptError::DisabledOpcode(opcode_byte));
+		}
+
 		let n_keys = self.pop_number()?;
 		if !(0..=MAX_MULTISIG_KEYS).contains(&n_keys) {
 			return Err(ScriptError::MultisigKeyCount);
@@ -802,13 +886,15 @@ impl<'a> Engine<'a> {
 		let _dummy = self.pop()?;
 
 		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckMultiSigFailed)?;
-		let script_code = &self.script[self.codesep_pos..];
+		let script_code_raw = &self.script[self.codesep_pos..];
 
-		// FindAndDelete: remove each signature push from script_code
-		let mut script_code = script_code.to_vec();
-		for sig in &sigs {
-			if !sig.is_empty() {
-				script_code = find_and_delete(&script_code, sig);
+		// FindAndDelete: remove each signature push from script_code (v1 only)
+		let mut script_code = script_code_raw.to_vec();
+		if sig_ctx.sighash_ctx.is_none() {
+			for sig in &sigs {
+				if !sig.is_empty() {
+					script_code = find_and_delete(&script_code, sig);
+				}
 			}
 		}
 
@@ -823,7 +909,12 @@ impl<'a> Engine<'a> {
 			}
 
 			let hash_type = sig[sig.len() - 1];
-			let sighash = signature_hash(sig_ctx.tx, sig_ctx.input_idx, &script_code, hash_type);
+			let sighash = if let Some(ctx) = sig_ctx.sighash_ctx {
+				ctx.signature_hash(sig_ctx.input_idx, &script_code, hash_type)
+					.map_err(|_| ScriptError::CheckMultiSigFailed)?
+			} else {
+				signature_hash(sig_ctx.tx, sig_ctx.input_idx, &script_code, hash_type)
+			};
 
 			let mut matched = false;
 			while key_idx < n_keys {
