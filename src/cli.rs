@@ -52,6 +52,10 @@ pub struct Args {
 	/// RPC authentication password (requires --rpcuser)
 	#[arg(long)]
 	pub rpcpassword: Option<String>,
+
+	/// Enable the embedded block miner
+	#[arg(long)]
+	pub mine: bool,
 }
 
 fn default_datadir() -> PathBuf {

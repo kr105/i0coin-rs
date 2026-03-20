@@ -9,8 +9,8 @@
 use crate::consensus::{Hasher, concat_hash_pair};
 use crate::types::hash::Hash256;
 
-/// `PoW` `derive_key` context string
-const POW_CONTEXT: &str = "i0coin-pow-v1";
+/// `PoW` `derive_key` context string for BLAKE3 proof-of-work
+pub const POW_CONTEXT: &str = "i0coin-pow-v1";
 
 /// V2 hasher using BLAKE3 for all operations
 pub struct V2Hasher;

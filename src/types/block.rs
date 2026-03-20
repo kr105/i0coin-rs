@@ -168,8 +168,7 @@ pub struct V2Header {
 /// V1 headers are 80 bytes (core only) with optional `AuxPoW` merge-mining data.
 /// V2 headers are 256 bytes (core + height + commitment hashes + signaling + reserved).
 ///
-/// `block_hash()` currently uses double SHA-256 for all variants;
-/// V2 will switch to BLAKE3 via `Hasher` trait dispatch
+/// `block_hash()` uses double SHA-256 for V1 and BLAKE3 for V2
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockHeader {
 	/// Pre-fork header (SHA-256d, optional `AuxPoW`)
@@ -408,19 +407,12 @@ impl BlockHeader {
 
 	/// Computes the identity hash of this block header
 	///
-	/// V1 uses double SHA-256. V2 is not yet wired through the `Hasher` trait
-	/// and will panic -- callers must use `ConsensusProfile::hasher` for V2.
-	///
-	/// # Panics
-	///
-	/// Panics if called on a V2 header. V2 hashing requires `Hasher` trait
-	/// dispatch which is not yet connected
-	// TODO(v2): dispatch through `Hasher` trait instead of panicking
-	#[allow(clippy::panic)] // deliberate: V2 block_hash is a programming error until dispatch is wired
+	/// V1 uses double SHA-256 over the 80-byte serialization.
+	/// V2 uses BLAKE3 over the 256-byte serialization
 	pub fn block_hash(&self) -> Hash256 {
 		match self {
 			Self::V1(_) => double_sha256(&self.to_bytes()),
-			Self::V2(_) => panic!("V2 block_hash requires Hasher trait dispatch (not yet wired)"),
+			Self::V2(_) => Hash256::from_bytes(*blake3::hash(&self.to_bytes()).as_bytes()),
 		}
 	}
 }

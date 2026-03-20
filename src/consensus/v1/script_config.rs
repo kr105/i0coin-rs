@@ -21,6 +21,7 @@ impl ScriptConfig for V1ScriptConfig {
 		script_pubkey: &[u8],
 		tx: &Transaction,
 		input_idx: usize,
+		_height: u32,
 	) -> Result<(), ScriptError> {
 		crate::script::verify::verify_script::<V1Rules>(
 			script_sig,

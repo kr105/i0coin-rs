@@ -58,6 +58,10 @@ pub struct AsertParams {
 	pub target_spacing: i64,
 	/// Fixed anchor block height (last pre-fork block)
 	pub anchor_height: u32,
+	/// Override for the anchor block's target. When `Some`, uses this target
+	/// instead of reading it from the chain. The anchor timestamp is still
+	/// read from the chain regardless. Used to force difficulty 1 at the fork
+	pub anchor_target: Option<super::super::U256>,
 }
 
 /// V2 difficulty adjustment using ASERT with fixed anchor
@@ -103,13 +107,18 @@ fn compute_asert_target(
 	let (anchor_time, anchor_bits) = lookup_header(chain, asert.anchor_height)?;
 	let (parent_time, _) = lookup_header(chain, parent_height)?;
 
-	let (anchor_target, negative, overflow) = compact_to_target(anchor_bits);
-	if negative || overflow || anchor_target.is_zero() {
-		return Err(anyhow::anyhow!(
-			"invalid anchor target at height {}: bits={anchor_bits:#x}",
-			asert.anchor_height
-		));
-	}
+	let anchor_target = if let Some(override_target) = asert.anchor_target {
+		override_target
+	} else {
+		let (target, negative, overflow) = compact_to_target(anchor_bits);
+		if negative || overflow || target.is_zero() {
+			return Err(anyhow::anyhow!(
+				"invalid anchor target at height {}: bits={anchor_bits:#x}",
+				asert.anchor_height
+			));
+		}
+		target
+	};
 
 	// time_delta: actual elapsed time from anchor to parent
 	// height_delta: height - anchor_height - 1 (blocks between anchor and parent)

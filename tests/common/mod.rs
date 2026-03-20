@@ -8,7 +8,12 @@
 	dead_code
 )]
 
+use i0coin::consensus::v1::subsidy;
+use i0coin::consensus::v2::block_rules::encode_script_height;
+use i0coin::consensus::v2::hash::V2Hasher;
+use i0coin::consensus::v2::subsidy::TAIL_EMISSION;
 use i0coin::script::signature::signature_hash;
+use i0coin::types::block::{Block, BlockHeader, compute_merkle_root};
 use i0coin::types::hash::Hash256;
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
 use k256::ecdsa::{SigningKey, signature::hazmat::PrehashSigner};
@@ -142,4 +147,115 @@ pub fn schnorr_sign_prehash(sk: &k256::schnorr::SigningKey, sighash: &Hash256) -
 	let mut result = sig.to_bytes().to_vec();
 	result.push(0x01); // SIGHASH_ALL
 	result
+}
+
+// ---------------------------------------------------------------------------
+// Fork test helpers: v1/v2 block assembly
+// ---------------------------------------------------------------------------
+
+/// Encode a block height into a v1 BIP34 coinbase scriptSig
+pub fn v1_encode_script_height(height: u32) -> Vec<u8> {
+	if height == 0 {
+		return vec![0x00];
+	}
+	if height <= 16 {
+		return vec![0x50 + height as u8];
+	}
+	let mut data = Vec::with_capacity(5);
+	let mut val = height;
+	while val > 0 {
+		data.push((val & 0xff) as u8);
+		val >>= 8;
+	}
+	if data.last().unwrap() & 0x80 != 0 {
+		data.push(0x00);
+	}
+	let mut result = Vec::with_capacity(data.len() + 1);
+	result.push(data.len() as u8);
+	result.extend_from_slice(&data);
+	result
+}
+
+/// Build a v1 coinbase transaction with BIP34 height encoding
+pub fn v1_coinbase(height: u32, value: i64) -> Transaction {
+	let mut script_sig = v1_encode_script_height(height);
+	while script_sig.len() < 2 {
+		script_sig.push(0x00);
+	}
+	Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14, 0x01, 0x02, 0x03],
+		}],
+		0,
+	)
+}
+
+/// Build a v1 block with coinbase at the correct subsidy for `height`
+pub fn make_v1_block(height: u32, timestamp: u32) -> Block {
+	let coinbase = v1_coinbase(height, subsidy::get_block_subsidy(height));
+	Block {
+		header: BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, timestamp, 0x1d00_ffff, 0),
+		transactions: vec![coinbase],
+	}
+}
+
+/// Build a v2 coinbase transaction with tail emission reward
+pub fn v2_coinbase(height: u32) -> Transaction {
+	let mut script_sig = encode_script_height(height);
+	while script_sig.len() < 2 {
+		script_sig.push(0x00);
+	}
+	Transaction::V2(V2Transaction {
+		version: 2,
+		max_fee_cpu: u32::MAX,
+		max_fee_storage: u32::MAX,
+		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
+		vin: vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vout: vec![TxOut {
+			value: TAIL_EMISSION,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14, 0x01, 0x02, 0x03],
+		}],
+		data_inputs: vec![],
+		locktime: 0,
+	})
+}
+
+/// Assemble a v2 block with BLAKE3 merkle root at the given height
+pub fn make_v2_block(height: u32, timestamp: u32) -> Block {
+	let coinbase = v2_coinbase(height);
+	let txids = vec![coinbase.txid()];
+	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
+
+	let header = BlockHeader::v2(
+		2,
+		Hash256::ZERO,
+		merkle_root,
+		timestamp,
+		0x2100_ffff,
+		0,
+		height,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		0,
+	);
+
+	Block {
+		header,
+		transactions: vec![coinbase],
+	}
 }

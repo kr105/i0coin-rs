@@ -27,12 +27,12 @@ impl V2Profile {
 	/// Builds the complete V2 consensus profile
 	pub fn into_profile(self) -> ConsensusProfile {
 		ConsensusProfile {
-			hasher: Box::new(hash::V2Hasher),
 			difficulty: Box::new(difficulty::V2Difficulty::new(difficulty::AsertParams {
 				halflife: 21_600,
 				target_spacing: 90,
-				// Placeholder: real anchor is the last pre-fork block (Phase 6)
+				// Standalone v2 profile for testing; real anchor is set via ConsensusProfile::fork()
 				anchor_height: 0,
+				anchor_target: None,
 			})),
 			subsidy: Box::new(subsidy::V2Subsidy),
 			block_rules: Box::new(block_rules::V2BlockRules),

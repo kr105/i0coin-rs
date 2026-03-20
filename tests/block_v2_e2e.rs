@@ -347,7 +347,7 @@ fn v2_profile_builds_successfully() {
 
 	// Hasher uses BLAKE3
 	let test_data = b"test";
-	let hash = profile.hasher.block_hash(test_data);
+	let hash = V2Hasher.block_hash(test_data);
 	let expected = Hash256::from_bytes(*blake3::hash(test_data).as_bytes());
 	assert_eq!(hash, expected);
 

@@ -36,6 +36,8 @@ pub struct ConsensusParams {
 	pub auxpow_start_height: u32,
 	/// Whether to enforce strict chain ID checks on parent blocks
 	pub strict_chain_id: bool,
+	/// Height at which v2 consensus rules activate
+	pub v2_fork_height: u32,
 }
 
 impl ConsensusParams {
@@ -52,6 +54,7 @@ impl ConsensusParams {
 			auxpow_chain_id: AUXPOW_CHAIN_ID,
 			auxpow_start_height: AUXPOW_START_HEIGHT,
 			strict_chain_id: true,
+			v2_fork_height: 4_695_000,
 		}
 	}
 

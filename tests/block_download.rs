@@ -33,6 +33,7 @@ fn setup() -> (
 	Arc<ChainState>,
 	Arc<tokio::sync::RwLock<i0coin::mempool::Mempool>>,
 	tokio::sync::broadcast::Sender<Hash256>,
+	tokio::sync::watch::Sender<u32>,
 	tempfile::TempDir,
 ) {
 	let profile = Arc::new(ConsensusProfile::v1());
@@ -51,15 +52,27 @@ fn setup() -> (
 		&profile,
 	))));
 	let (announce_tx, _) = tokio::sync::broadcast::channel::<Hash256>(16);
+	let (tip_watch_tx, _tip_watch_rx) = tokio::sync::watch::channel(0u32);
 	nm.set_mempool(Arc::clone(&mempool));
 	nm.set_chainstate(Arc::clone(&cs));
-	(nm, bs, rx, drx, rrx, cs, mempool, announce_tx, dir)
+	(nm, bs, rx, drx, rrx, cs, mempool, announce_tx, tip_watch_tx, dir)
 }
 
 #[tokio::test]
 async fn manager_starts_at_height_one() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 	// With no headers beyond genesis and no in-flight, it should be caught up
 	// chain_height is 0 (genesis only), next_height is 1, so 1 > 0 = true
 	assert!(mgr.is_caught_up());
@@ -67,8 +80,19 @@ async fn manager_starts_at_height_one() {
 
 #[tokio::test]
 async fn timeout_scan_removes_stale_entries() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	// Manually inject an in-flight entry with an old timestamp
 	let hash = Hash256::from_bytes([0xAA; 32]);
@@ -95,8 +119,19 @@ async fn timeout_scan_removes_stale_entries() {
 
 #[tokio::test]
 async fn timeout_scan_resets_to_min_stale_height() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let old_time = Instant::now() - Duration::from_secs(120);
@@ -132,8 +167,19 @@ async fn timeout_scan_resets_to_min_stale_height() {
 
 #[tokio::test]
 async fn timeout_scan_ignores_fresh_entries() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let hash = Hash256::from_bytes([0xCC; 32]);
@@ -157,8 +203,19 @@ async fn timeout_scan_ignores_fresh_entries() {
 
 #[tokio::test]
 async fn is_caught_up_false_with_in_flight() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let hash = Hash256::from_bytes([0xDD; 32]);
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
@@ -177,8 +234,19 @@ async fn is_caught_up_false_with_in_flight() {
 
 #[tokio::test]
 async fn peer_disconnect_expires_in_flight_blocks() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let peer_a: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let peer_b: std::net::IpAddr = "5.6.7.8".parse().unwrap();
@@ -222,8 +290,19 @@ async fn peer_disconnect_expires_in_flight_blocks() {
 
 #[tokio::test]
 async fn peer_disconnect_no_in_flight_is_noop() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let peer: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	mgr.next_height = 50;
@@ -236,8 +315,19 @@ async fn peer_disconnect_no_in_flight_is_noop() {
 
 #[tokio::test]
 async fn handle_reorg_resets_download_state() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
 	let now = Instant::now();
@@ -273,9 +363,20 @@ async fn handle_reorg_resets_download_state() {
 
 #[tokio::test]
 async fn no_announcement_when_not_caught_up() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut announce_rx = atx.subscribe();
-	let mut mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	// Add an in-flight entry so is_caught_up() returns false
 	let hash = Hash256::from_bytes([0xEE; 32]);
@@ -297,11 +398,22 @@ async fn no_announcement_when_not_caught_up() {
 
 #[tokio::test]
 async fn announcement_when_caught_up() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, _dir) = setup();
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut announce_rx = atx.subscribe();
 	let genesis_hash = nm.header_store.read().genesis();
 
-	let mgr = BlockDownloadManager::new(nm, bs, rx, drx, rrx, cs, mp, atx, Arc::new(ConsensusProfile::v1()));
+	let mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+	);
 
 	// Manager starts caught up (next_height=1 > chain_height=0)
 	assert!(mgr.is_caught_up());

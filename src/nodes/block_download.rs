@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
 use crate::chainstate::ChainState;
@@ -93,6 +93,8 @@ pub struct BlockDownloadManager {
 	blocks_since_progress_log: u32,
 	/// Channel to announce newly connected tip blocks for relay to peers
 	block_announce_tx: broadcast::Sender<Hash256>,
+	/// Sends the current chainstate tip height for miner coordination
+	tip_height_tx: watch::Sender<u32>,
 }
 
 /// Tracks a single in-flight block request
@@ -125,6 +127,7 @@ impl BlockDownloadManager {
 		chainstate: Arc<ChainState>,
 		mempool: Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
 		block_announce_tx: broadcast::Sender<Hash256>,
+		tip_height_tx: watch::Sender<u32>,
 		profile: Arc<ConsensusProfile>,
 	) -> Self {
 		let stored_hashes = match block_store.all_indexed_hashes() {
@@ -168,6 +171,7 @@ impl BlockDownloadManager {
 			blocks_since_flush: 0,
 			blocks_since_progress_log: 0,
 			block_announce_tx,
+			tip_height_tx,
 		}
 	}
 
@@ -232,11 +236,9 @@ impl BlockDownloadManager {
 
 		if connected > 0 {
 			self.flush_store();
-			info!(
-				connected,
-				tip_height = self.next_connect_height.saturating_sub(1),
-				"chainstate catch-up from disk complete"
-			);
+			let tip = self.next_connect_height.saturating_sub(1);
+			let _ = self.tip_height_tx.send(tip);
+			info!(connected, tip_height = tip, "chainstate catch-up from disk complete");
 		}
 	}
 
@@ -254,10 +256,9 @@ impl BlockDownloadManager {
 			let caught_up = self.is_caught_up();
 			if caught_up && !self.was_caught_up {
 				self.flush_store();
-				info!(
-					height = self.next_height.saturating_sub(1),
-					"Block download caught up to header tip"
-				);
+				let tip = self.next_connect_height.saturating_sub(1);
+				let _ = self.tip_height_tx.send(tip);
+				info!(height = tip, "Block download caught up to header tip");
 			}
 			self.was_caught_up = caught_up;
 
@@ -703,6 +704,7 @@ impl BlockDownloadManager {
 		self.store_block_data(&hash, raw_bytes, height);
 		// Advance to the next height after successful connection
 		self.next_connect_height = height.saturating_add(1);
+		let _ = self.tip_height_tx.send(height);
 		true
 	}
 

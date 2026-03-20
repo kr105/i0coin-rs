@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use i0coin::consensus::compact::compact_to_target;
+use i0coin::consensus::compact::{compact_to_target, target_to_compact};
 use i0coin::consensus::v2::difficulty::{AsertParams, V2Difficulty};
 use i0coin::consensus::{ChainLookup, ConsensusParams, DifficultyPolicy, U256};
 
@@ -48,6 +48,7 @@ const fn test_asert_params() -> AsertParams {
 		halflife: 21_600,
 		target_spacing: 90,
 		anchor_height: ANCHOR_HEIGHT,
+		anchor_target: None,
 	}
 }
 
@@ -305,4 +306,42 @@ fn constants_are_sane() {
 	// Hysteresis should be small but nonzero
 	assert!(REORG_CHAINWORK_HYSTERESIS_PERCENT > 0);
 	assert!(REORG_CHAINWORK_HYSTERESIS_PERCENT <= 50);
+}
+
+// -- Anchor target override tests --
+
+#[test]
+fn anchor_target_override_forces_difficulty() {
+	let params = ConsensusParams::mainnet();
+	let chain = build_chain(2, 90);
+	let asert = AsertParams {
+		halflife: 21_600,
+		target_spacing: 90,
+		anchor_height: ANCHOR_HEIGHT,
+		anchor_target: Some(params.pow_limit),
+	};
+	let difficulty = V2Difficulty::new(asert);
+	let bits = difficulty
+		.next_work_required(ANCHOR_HEIGHT + 1, &chain, &params)
+		.unwrap();
+	let (target, _, _) = compact_to_target(bits);
+	// pow_limit loses precision through compact round-trip, so compare
+	// against the round-tripped value (which is what the chain uses)
+	let (pow_limit_compact_rt, _, _) = compact_to_target(target_to_compact(params.pow_limit));
+	assert_eq!(target, pow_limit_compact_rt);
+}
+
+#[test]
+fn anchor_target_none_reads_from_chain() {
+	let params = ConsensusParams::mainnet();
+	let chain = build_chain(2, 90);
+	let asert = AsertParams {
+		halflife: 21_600,
+		target_spacing: 90,
+		anchor_height: ANCHOR_HEIGHT,
+		anchor_target: None,
+	};
+	let difficulty = V2Difficulty::new(asert);
+	let result = difficulty.next_work_required(ANCHOR_HEIGHT + 1, &chain, &params);
+	assert!(result.is_ok());
 }

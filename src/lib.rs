@@ -8,6 +8,7 @@ pub mod consensus;
 pub mod dns;
 pub mod headers;
 pub mod mempool;
+pub mod miner;
 pub mod network;
 pub mod nodes;
 pub mod reorg;

@@ -177,6 +177,39 @@ fn v2_core_shared_with_v1() {
 	assert_eq!(core.nonce, 42);
 }
 
+#[test]
+fn v2_block_hash_uses_blake3() {
+	let header = test_v2_header();
+	let hash = header.block_hash();
+	let expected = Hash256::from_bytes(*blake3::hash(&header.to_bytes()).as_bytes());
+	assert_eq!(hash, expected);
+}
+
+#[test]
+fn v2_block_hash_deterministic() {
+	let header = test_v2_header();
+	assert_eq!(header.block_hash(), header.block_hash());
+}
+
+#[test]
+fn v2_block_hash_differs_from_v1_same_core() {
+	let v1 = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0x1d00_ffff, 0);
+	let v2 = BlockHeader::v2(
+		1,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		0,
+		0x1d00_ffff,
+		0,
+		0,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		0,
+	);
+	assert_ne!(v1.block_hash(), v2.block_hash());
+}
+
 /// Pinned serialization: byte layout must match the spec exactly
 #[test]
 fn v2_byte_layout() {

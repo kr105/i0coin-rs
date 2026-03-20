@@ -22,6 +22,7 @@ impl ScriptConfig for V2ScriptConfig {
 		script_pubkey: &[u8],
 		tx: &Transaction,
 		input_idx: usize,
+		_height: u32,
 	) -> Result<(), ScriptError> {
 		// TODO: derive output_type from the UTXO being spent and build
 		// sighash_ctx from the transaction. Full plumbing comes in Phase 1.5

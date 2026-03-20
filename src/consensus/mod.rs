@@ -9,6 +9,7 @@
 //! version-specific implementations live in submodules (`v1`, future `v2`)
 
 pub mod compact;
+pub mod fork;
 pub mod params;
 pub mod v1;
 pub mod v2;
@@ -109,6 +110,7 @@ pub trait ScriptConfig: Send + Sync {
 		script_pubkey: &[u8],
 		tx: &crate::types::transaction::Transaction,
 		input_idx: usize,
+		height: u32,
 	) -> Result<(), crate::script::ScriptError>;
 }
 
@@ -127,8 +129,6 @@ pub trait PowValidator: Send + Sync {
 /// that need consensus validation. The version-specific logic is fully
 /// encapsulated behind the trait objects
 pub struct ConsensusProfile {
-	/// Hashing functions (block hash, merkle, txid)
-	pub hasher: Box<dyn Hasher>,
 	/// Difficulty adjustment algorithm
 	pub difficulty: Box<dyn DifficultyPolicy>,
 	/// Block subsidy / reward calculation
@@ -150,5 +150,50 @@ impl ConsensusProfile {
 	/// Returns the V2 consensus profile (post-fork rules)
 	pub fn v2() -> Self {
 		v2::V2Profile::new().into_profile()
+	}
+
+	/// Returns a fork-aware consensus profile that switches from v1 to v2
+	/// rules at `params.v2_fork_height`
+	///
+	/// The ASERT anchor is set to `fork_height - 1` with `anchor_target`
+	/// overridden to `pow_limit` (difficulty 1) so the first v2 block starts
+	/// at the easiest difficulty
+	pub fn fork(params: &ConsensusParams) -> Self {
+		let fork_height = params.v2_fork_height;
+
+		// anchor_height is the last pre-fork block
+		let anchor_height = fork_height.saturating_sub(1);
+
+		Self {
+			difficulty: Box::new(fork::ForkAwareDifficulty {
+				v1: v1::difficulty::V1Difficulty,
+				v2: v2::difficulty::V2Difficulty::new(v2::difficulty::AsertParams {
+					halflife: 21_600,
+					target_spacing: 90,
+					anchor_height,
+					anchor_target: Some(params.pow_limit),
+				}),
+				fork_height,
+			}),
+			subsidy: Box::new(fork::ForkAwareSubsidy {
+				v1: v1::subsidy::V1Subsidy,
+				v2: v2::subsidy::V2Subsidy,
+				fork_height,
+			}),
+			block_rules: Box::new(fork::ForkAwareBlockRules {
+				v1: v1::block_rules::V1BlockRules,
+				v2: v2::block_rules::V2BlockRules,
+				fork_height,
+			}),
+			script_config: Box::new(fork::ForkAwareScriptConfig {
+				v1: v1::script_config::V1ScriptConfig,
+				v2: v2::script_config::V2ScriptConfig,
+				fork_height,
+			}),
+			pow: Box::new(fork::ForkAwarePow {
+				v1: v1::pow::V1Pow,
+				v2: v2::pow::V2Pow,
+			}),
+		}
 	}
 }

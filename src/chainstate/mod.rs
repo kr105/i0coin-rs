@@ -301,6 +301,7 @@ impl ChainState {
 										&coin.tx_out.script_pubkey,
 										tx,
 										input_idx,
+										height,
 									)
 									.map_err(|e| {
 										anyhow::anyhow!(

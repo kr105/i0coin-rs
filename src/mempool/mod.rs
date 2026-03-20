@@ -206,7 +206,13 @@ impl Mempool {
 
 			self.profile
 				.script_config
-				.verify_script(&input.script_sig, &script_pubkey, &tx, i)
+				.verify_script(
+					&input.script_sig,
+					&script_pubkey,
+					&tx,
+					i,
+					chainstate.tip_height().saturating_add(1),
+				)
 				.map_err(|e| anyhow::anyhow!("script verification failed for input {i}: {e:?}"))?;
 		}
 

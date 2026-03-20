@@ -120,11 +120,12 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	std::fs::create_dir_all(&args.datadir)
 		.with_context(|| format!("failed to create data directory {}", args.datadir.display()))?;
 
-	// Create consensus profile once at startup, shared across all components
-	let profile = Arc::new(ConsensusProfile::v1());
+	// Create consensus params and profile once at startup, shared across all components
+	let params = ConsensusParams::mainnet();
+	let profile = Arc::new(ConsensusProfile::fork(&params));
 
 	// Create NodeManager without backend first so the TUI can start immediately
-	let mut nm = NodeManager::new(GENESIS_HEADER, ConsensusParams::mainnet(), Arc::clone(&profile));
+	let mut nm = NodeManager::new(GENESIS_HEADER, params.clone(), Arc::clone(&profile));
 	nm.listen_port = args.port;
 	let node_manager = Arc::new(nm);
 
@@ -161,9 +162,8 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	// Open chainstate database for UTXO set management
 	// Script verification is skipped for blocks at or below the last checkpoint height
 	info!("opening chainstate database...");
-	let consensus = ConsensusParams::mainnet();
 	let chainstate = Arc::new(
-		ChainState::open(&args.datadir, consensus.last_checkpoint_height(), Arc::clone(&profile))
+		ChainState::open(&args.datadir, params.last_checkpoint_height(), Arc::clone(&profile))
 			.context("failed to open chainstate")?,
 	);
 
@@ -341,6 +341,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	// loads all indexed hashes from redb (can take several seconds depending on block count)
 	let (block_announce_tx, mut block_announce_rx) =
 		tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
+	let (tip_watch_tx, tip_watch_rx) = tokio::sync::watch::channel(0u32);
 	let nm = Arc::clone(&node_manager);
 	let bs = Arc::clone(&block_store);
 	let cs = Arc::clone(&chainstate);
@@ -360,6 +361,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					cs,
 					mp,
 					block_announce_tx,
+					tip_watch_tx,
 					dl_profile,
 				)
 			}
@@ -374,6 +376,23 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		};
 		manager.run().await;
 	});
+
+	// Spawn miner if --mine flag is set
+	let _miner_handle = if args.mine {
+		info!("miner enabled, will start after reaching fork height");
+		let miner = i0coin::miner::Miner::new(
+			Arc::clone(&chainstate),
+			Arc::clone(&node_manager),
+			Arc::clone(&profile),
+			params.clone(),
+			tip_watch_rx,
+		);
+		Some(miner.spawn())
+	} else {
+		// Consume the receiver so it doesn't leak
+		drop(tip_watch_rx);
+		None
+	};
 
 	// Spawn tx relay task that announces new mempool txs to peers
 	let nm = Arc::clone(&node_manager);

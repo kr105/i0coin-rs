@@ -28,7 +28,6 @@ impl V1Profile {
 	/// Builds the complete V1 consensus profile
 	pub fn into_profile(self) -> ConsensusProfile {
 		ConsensusProfile {
-			hasher: Box::new(hash::V1Hasher),
 			difficulty: Box::new(difficulty::V1Difficulty),
 			subsidy: Box::new(subsidy::V1Subsidy),
 			block_rules: Box::new(block_rules::V1BlockRules),
