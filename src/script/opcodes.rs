@@ -17,8 +17,10 @@ pub enum Opcode {
 	Op1Negate,
 	/// Push the value N (1..=16) onto the stack (0x51..=0x60)
 	OpN(u8),
-	/// No operation (0x61 = NOP, 0xb0 = NOP1, 0xb3..=0xb9 = NOP4..NOP10)
+	/// No operation (0x61 = NOP, 0xb0 = NOP1, 0xb4..=0xb9 = NOP5..NOP10)
 	OpNop(u8),
+	/// BLAKE3 hash of the top stack element (0xb3, V2 only, NOP4 in V1)
+	OpBlake3,
 	/// If the top stack value is true, execute the following statements (0x63)
 	OpIf,
 	/// If the top stack value is false, execute the following statements (0x64)
@@ -228,7 +230,8 @@ impl From<u8> for Opcode {
 			0xb0 => Self::OpNop(1),
 			0xb1 => Self::OpCheckLockTimeVerify,
 			0xb2 => Self::OpCheckSequenceVerify,
-			0xb3..=0xb9 => Self::OpNop(byte - 0xaf),
+			0xb3 => Self::OpBlake3,
+			0xb4..=0xb9 => Self::OpNop(byte - 0xaf),
 			0xba..=0xff => Self::Invalid(byte),
 		}
 	}

@@ -128,7 +128,7 @@ impl TxIn {
 pub struct TxOut {
 	/// Amount in base units (can be negative on wire, consensus validates later)
 	pub value: i64,
-	/// Output type (V2 only): 0 = legacy script, 1 = v2 script, 2-255 reserved
+	/// Output type (V2 only): 0 = ECDSA, 1 = Schnorr, 2-255 reserved
 	///
 	/// V1 transactions always have type 0. The field is not present in the V1
 	/// wire format -- it is only serialized/deserialized in V2 transactions

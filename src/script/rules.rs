@@ -31,6 +31,15 @@ pub trait ScriptRules {
 	const NULLFAIL: bool;
 	/// Multisig dummy element must be empty (BIP-147)
 	const NULLDUMMY: bool;
+	/// Enable `OP_BLAKE3` (0xb3) instead of NOP4
+	const OP_BLAKE3: bool;
+	/// Opcode byte for P2SH hash check (`0xa9` = `OP_HASH160` for v1, `0xb3` = `OP_BLAKE3` for v2)
+	const P2SH_HASH_OPCODE: u8;
+	/// Hash length in P2SH pattern (`20` for v1, `32` for v2)
+	const P2SH_HASH_LEN: usize;
+	/// P2SH redeem script inherits the UTXO's `output_type` and `sighash_ctx`
+	/// When false, P2SH always uses ECDSA + legacy sighash (v1 behavior)
+	const P2SH_INHERITS_OUTPUT_TYPE: bool;
 }
 
 /// V1 rules: all permissive (pre-fork chain compatibility)
@@ -44,6 +53,10 @@ impl ScriptRules for V1Rules {
 	const LOW_S: bool = false;
 	const NULLFAIL: bool = false;
 	const NULLDUMMY: bool = false;
+	const OP_BLAKE3: bool = false;
+	const P2SH_HASH_OPCODE: u8 = 0xa9;
+	const P2SH_HASH_LEN: usize = 20;
+	const P2SH_INHERITS_OUTPUT_TYPE: bool = false;
 }
 
 /// V2 rules: all strict (post-fork consensus)
@@ -57,6 +70,10 @@ impl ScriptRules for V2Rules {
 	const LOW_S: bool = true;
 	const NULLFAIL: bool = true;
 	const NULLDUMMY: bool = true;
+	const OP_BLAKE3: bool = true;
+	const P2SH_HASH_OPCODE: u8 = 0xb3;
+	const P2SH_HASH_LEN: usize = 32;
+	const P2SH_INHERITS_OUTPUT_TYPE: bool = true;
 }
 
 // LOW_S requires STRICT_DER -- check_low_s() indexes into the DER

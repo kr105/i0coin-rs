@@ -50,6 +50,14 @@ impl OutputType {
 			_ => None,
 		}
 	}
+
+	/// Returns the wire format byte for this output type
+	pub const fn as_u8(self) -> u8 {
+		match self {
+			Self::Ecdsa => 0,
+			Self::Schnorr => 1,
+		}
+	}
 }
 
 /// Transaction context needed for signature verification opcodes
@@ -624,6 +632,14 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			Opcode::OpSha1 => {
 				let data = self.pop()?;
 				self.stack.push(Sha1::digest(&data).to_vec());
+				Ok(())
+			}
+			Opcode::OpBlake3 => {
+				if R::OP_BLAKE3 {
+					let data = self.pop()?;
+					self.stack.push(blake3::hash(&data).as_bytes().to_vec());
+				}
+				// When !R::OP_BLAKE3, acts as NOP (do nothing)
 				Ok(())
 			}
 			Opcode::OpCodeSeparator => {

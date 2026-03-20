@@ -18,7 +18,7 @@ vin[]:
 vout_count:         varint
 vout[]:
   value:            i64 (8 bytes LE)
-  output_type:      u8 (1 byte) -- 0 = legacy script, 1 = v2 script, 2-255 reserved
+  output_type:      u8 (1 byte) -- 0 = ECDSA, 1 = Schnorr, 2-255 reserved
   script_pubkey:    varint length + bytes
 data_in_count:      varint
 data_inputs[]:
@@ -61,7 +61,7 @@ The minimum valid V2 transaction is 78 bytes, above the 65-byte Merkle ambiguity
 | Fee caps | Not present | 3x u32 after version (CPU, storage, bandwidth) + priority_fee_rate u32 |
 | Data inputs | Not present | varint count + OutPoint[] between vout and locktime |
 | Minimum size | Not enforced (historical) | 78 bytes (naturally exceeds 65-byte Merkle threshold) |
-| Output type byte | Not present | 1 byte per output (0=legacy, 1=v2 script, 2-255 reserved) |
+| Output type byte | Not present | 1 byte per output (0=ECDSA, 1=Schnorr, 2-255 reserved) |
 | txid hash | SHA-256d of full serialized tx | BLAKE3 of full serialized tx |
 | Sighash | Legacy | BIP-143 style with fork ID `0x49304332` (Step 6) |
 | Max size | 1MB | Constrained by block size and fees |
@@ -110,11 +110,12 @@ All v2 features activate at the same fork height.
 
 ## Signature Algorithm
 
-The signature algorithm (ECDSA vs Schnorr) is NOT a field in the transaction. It is determined by the script of the UTXO being spent:
+The signature algorithm (ECDSA vs Schnorr) is NOT a field in the transaction. It is determined by the `output_type` field on the UTXO being spent:
 
-- Address version `0x00` (P2PKH-ECDSA): requires ECDSA signature
-- Address version `0x01` (P2PKH-Schnorr): requires Schnorr signature
-- Address version `0x02` (P2SH): determined by the redeem script
+- `output_type` 0: ECDSA (secp256k1)
+- `output_type` 1: Schnorr (BIP-340)
+
+This is orthogonal to the script pattern (P2PKH vs P2SH). P2SH is detected by script pattern matching, not by output_type. P2SH redeem scripts inherit the output_type of the UTXO being spent. See `docs/address_versioning.md` for the full design
 
 ## Fork ID
 

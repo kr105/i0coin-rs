@@ -48,7 +48,7 @@ pub fn verify_script<R: ScriptRules>(
 	require_truthy_top(&final_stack)?;
 
 	// Phase 3: P2SH evaluation
-	if is_p2sh(script_pubkey) {
+	if is_p2sh_for_rules::<R>(script_pubkey) {
 		// P2SH requires scriptSig to be push-only
 		if !is_push_only(script_sig) {
 			return Err(ScriptError::InvalidRedeemScript);
@@ -59,12 +59,19 @@ pub fn verify_script<R: ScriptRules>(
 		let redeem_script = redeem_stack.pop().ok_or(ScriptError::InvalidRedeemScript)?;
 
 		// Execute the redeem script with the remaining stack elements
-		// P2SH is always ECDSA with legacy sighash regardless of output type
+		// V2: redeem script inherits the UTXO's output_type and sighash_ctx
+		// V1: always ECDSA with legacy sighash
+		let (redeem_output_type, redeem_sighash_ctx) = if R::P2SH_INHERITS_OUTPUT_TYPE {
+			(output_type, sighash_ctx)
+		} else {
+			(OutputType::Ecdsa, None)
+		};
+
 		let sig_ctx = SignatureContext {
 			tx,
 			input_idx,
-			output_type: OutputType::Ecdsa,
-			sighash_ctx: None,
+			output_type: redeem_output_type,
+			sighash_ctx: redeem_sighash_ctx,
 		};
 		let mut engine = Engine::<R>::with_stack_and_sig_context(&redeem_script, redeem_stack, sig_ctx);
 		let redeem_result = engine.execute()?;
@@ -136,8 +143,21 @@ fn is_push_only(script: &[u8]) -> bool {
 	true
 }
 
-/// Detects the P2SH output pattern: `OP_HASH160` PUSH(20) <20 bytes> `OP_EQUAL`
-#[allow(clippy::indexing_slicing)] // length is checked to be exactly 23 before indexing
-fn is_p2sh(script: &[u8]) -> bool {
-	script.len() == 23 && script[0] == 0xa9 && script[1] == 0x14 && script[22] == 0x87
+/// Version-aware P2SH pattern detection
+///
+/// V1: `OP_HASH160` `PUSH(20)` <20 bytes> `OP_EQUAL` (23 bytes)
+/// V2: `OP_BLAKE3` `PUSH(32)` <32 bytes> `OP_EQUAL` (35 bytes)
+// Hash lengths are 20 (v1) and 32 (v2), well within u8
+// Addition of three small constants cannot overflow usize
+#[allow(
+	clippy::indexing_slicing,
+	clippy::cast_possible_truncation,
+	clippy::arithmetic_side_effects
+)]
+pub fn is_p2sh_for_rules<R: ScriptRules>(script: &[u8]) -> bool {
+	let expected_len = 1 + 1 + R::P2SH_HASH_LEN + 1;
+	script.len() == expected_len
+		&& script[0] == R::P2SH_HASH_OPCODE
+		&& script[1] == R::P2SH_HASH_LEN as u8
+		&& script[expected_len - 1] == 0x87
 }
