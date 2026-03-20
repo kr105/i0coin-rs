@@ -146,4 +146,9 @@ impl ConsensusProfile {
 	pub fn v1() -> Self {
 		v1::V1Profile::new().into_profile()
 	}
+
+	/// Returns the V2 consensus profile (post-fork rules)
+	pub fn v2() -> Self {
+		v2::V2Profile::new().into_profile()
+	}
 }

@@ -3,9 +3,9 @@
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use i0coin::consensus::v2::subsidy::{TAIL_EMISSION, V2Subsidy};
 use i0coin::consensus::SubsidyPolicy;
 use i0coin::consensus::v1::subsidy::COIN;
+use i0coin::consensus::v2::subsidy::{TAIL_EMISSION, V2Subsidy};
 
 #[test]
 fn tail_emission_constant_is_5_coins() {
