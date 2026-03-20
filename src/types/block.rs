@@ -8,6 +8,8 @@ use byteorder::{LittleEndian, ReadBytesExt};
 use super::hash::{HASH_LEN, Hash256, double_sha256};
 use super::transaction::Transaction;
 use crate::auxpow::AuxPow;
+use crate::consensus::Hasher;
+use crate::consensus::v1::hash::V1Hasher;
 use crate::network::decode_varint;
 
 /// Size of a serialized V1 block header core in bytes
@@ -487,7 +489,7 @@ impl Block {
 
 		let txids: Vec<Hash256> = block.transactions.iter().map(Transaction::txid).collect();
 
-		let (computed, mutated) = compute_merkle_root(&txids);
+		let (computed, mutated) = compute_merkle_root(&V1Hasher, &txids);
 
 		// CVE-2012-2459: reject blocks with duplicate subtrees at any tree level.
 		// Bitcoin's merkle tree duplicates the last hash when count is odd, so
@@ -509,11 +511,15 @@ impl Block {
 	}
 }
 
-/// Computes a Bitcoin-style merkle root from a list of transaction hashes
+/// Computes a merkle root from a list of transaction hashes
 ///
-// TODO(v2): dispatch through Hasher trait when V2 switches to BLAKE3
+/// The hash function is determined by the [`Hasher`] implementation:
+/// [`V1Hasher`](crate::consensus::v1::hash::V1Hasher) uses double-SHA-256,
+/// [`V2Hasher`](crate::consensus::v2::hash::V2Hasher) uses BLAKE3.
+/// Monomorphized at compile time -- zero runtime dispatch
+///
 /// At each level, if the number of hashes is odd the last hash is duplicated.
-/// Adjacent pairs are concatenated and double-SHA256'd until one root remains.
+/// Adjacent pairs are hashed via `hasher.merkle_pair()` until one root remains.
 ///
 /// Returns `(root, mutated)` where `mutated` is true if any adjacent pair
 /// being hashed together was identical at any tree level (CVE-2012-2459).
@@ -522,7 +528,7 @@ impl Block {
 /// # Panics
 ///
 /// Panics if `txids` is empty (caller must verify non-empty input)
-pub fn compute_merkle_root(txids: &[Hash256]) -> (Hash256, bool) {
+pub fn compute_merkle_root<H: Hasher>(hasher: &H, txids: &[Hash256]) -> (Hash256, bool) {
 	assert!(!txids.is_empty(), "compute_merkle_root called with empty txids");
 
 	let mut mutated = false;
@@ -551,12 +557,7 @@ pub fn compute_merkle_root(txids: &[Hash256]) -> (Hash256, bool) {
 		#[allow(clippy::indexing_slicing)]
 		let next_level: Vec<Hash256> = level
 			.chunks_exact(2)
-			.map(|pair| {
-				let mut combined = [0u8; 64];
-				combined[..32].copy_from_slice(pair[0].as_bytes());
-				combined[32..].copy_from_slice(pair[1].as_bytes());
-				double_sha256(&combined)
-			})
+			.map(|pair| hasher.merkle_pair(&pair[0], &pair[1]))
 			.collect();
 		level = next_level;
 	}

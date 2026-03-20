@@ -3,8 +3,7 @@
 //! V2 block subsidy: perpetual tail emission
 //!
 //! Every block after the v2 fork receives a fixed 5 I0C reward with no
-//! halving schedule. This provides permanent miner incentive and replaces
-//! the v1 halving-to-zero model
+//! halving schedule
 
 use crate::consensus::SubsidyPolicy;
 use crate::consensus::v1::subsidy::COIN;

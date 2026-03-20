@@ -3,6 +3,7 @@
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use i0coin::consensus::v1::hash::V1Hasher;
 use i0coin::types::{
 	block::{Block, BlockHeader, HEADER_SIZE, compute_merkle_root},
 	hash::{Hash256, double_sha256},
@@ -109,7 +110,7 @@ fn serialize_block(header: &BlockHeader, txs: &[Transaction]) -> Vec<u8> {
 #[test]
 fn block_from_bytes_single_tx() {
 	let cb = coinbase_tx();
-	let (merkle, _) = compute_merkle_root(&[cb.txid()]);
+	let (merkle, _) = compute_merkle_root(&V1Hasher, &[cb.txid()]);
 	let header = BlockHeader::v1(1, Hash256::ZERO, merkle, 1_000_000, 0x1d00_ffff, 42);
 	let bytes = serialize_block(&header, &[cb]);
 	let block = Block::from_bytes(&bytes).unwrap();
@@ -124,7 +125,7 @@ fn block_from_bytes_single_tx() {
 #[test]
 fn compute_merkle_root_single_tx() {
 	let txid = Hash256::from_bytes([0xAA; 32]);
-	let (root, mutated) = compute_merkle_root(&[txid]);
+	let (root, mutated) = compute_merkle_root(&V1Hasher, &[txid]);
 	assert_eq!(root, txid);
 	assert!(!mutated);
 }
@@ -139,7 +140,7 @@ fn compute_merkle_root_two_txs() {
 	combined.extend_from_slice(tx2.as_bytes());
 	let expected = double_sha256(&combined);
 
-	let (root, mutated) = compute_merkle_root(&[tx1, tx2]);
+	let (root, mutated) = compute_merkle_root(&V1Hasher, &[tx1, tx2]);
 	assert_eq!(root, expected);
 	assert!(!mutated);
 }
@@ -167,7 +168,7 @@ fn compute_merkle_root_odd_duplicates_last() {
 	pair_final.extend_from_slice(h33.as_bytes());
 	let expected = double_sha256(&pair_final);
 
-	let (root, mutated) = compute_merkle_root(&[tx1, tx2, tx3]);
+	let (root, mutated) = compute_merkle_root(&V1Hasher, &[tx1, tx2, tx3]);
 	assert_eq!(root, expected);
 	assert!(!mutated);
 }
@@ -175,7 +176,7 @@ fn compute_merkle_root_odd_duplicates_last() {
 #[test]
 fn block_validates_merkle_root() {
 	let cb = coinbase_tx();
-	let (correct_merkle, _) = compute_merkle_root(&[cb.txid()]);
+	let (correct_merkle, _) = compute_merkle_root(&V1Hasher, &[cb.txid()]);
 
 	// Build block with wrong merkle root
 	let bad_header = BlockHeader::v1(
@@ -225,7 +226,7 @@ fn block_rejects_duplicate_final_tx() {
 	// The merkle root of [tx, tx] is hash(tx||tx) which is a valid merkle tree,
 	// but CVE-2012-2459 means we must reject duplicate final txids
 	let txids: Vec<Hash256> = txs.iter().map(Transaction::txid).collect();
-	let (merkle, _) = compute_merkle_root(&txids);
+	let (merkle, _) = compute_merkle_root(&V1Hasher, &txids);
 
 	let header = BlockHeader::v1(1, Hash256::ZERO, merkle, 1_000_000, 0x1d00_ffff, 42);
 	let bytes = serialize_block(&header, &txs);
@@ -252,11 +253,11 @@ fn merkle_mutation_detected_at_inner_level() {
 	let e = Hash256::from_bytes([0x05; 32]);
 	let f = Hash256::from_bytes([0x06; 32]);
 
-	let (root_short, mutated_short) = compute_merkle_root(&[a, b, c, d, e, f]);
+	let (root_short, mutated_short) = compute_merkle_root(&V1Hasher, &[a, b, c, d, e, f]);
 	assert!(!mutated_short, "original 6-tx tree should not be mutated");
 
 	// The mutated version: duplicate the last two txs
-	let (root_long, mutated_long) = compute_merkle_root(&[a, b, c, d, e, f, e, f]);
+	let (root_long, mutated_long) = compute_merkle_root(&V1Hasher, &[a, b, c, d, e, f, e, f]);
 	assert!(
 		mutated_long,
 		"8-tx tree with duplicate trailing pair must be detected as mutated"
