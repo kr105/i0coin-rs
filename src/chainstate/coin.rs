@@ -71,6 +71,11 @@ impl Coin {
 			.read_u32::<LittleEndian>()
 			.context("failed to read coin script length")?;
 
+		// Defense in depth: cap at 10KB (same limit as transaction scripts)
+		if script_len > 10_000 {
+			anyhow::bail!("coin script length {script_len} exceeds maximum 10000");
+		}
+
 		let mut script_pubkey = vec![0u8; script_len as usize];
 		cursor
 			.read_exact(&mut script_pubkey)

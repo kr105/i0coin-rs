@@ -11,14 +11,14 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, bail};
 use tracing::warn;
 
-use crate::consensus::{BlockRules, ChainLookup};
+use crate::consensus::{BlockRules, ChainLookup, varint_size};
 use crate::types::block::Block;
 use crate::types::transaction::{OutPoint, Transaction};
 
 use super::subsidy::TAIL_EMISSION;
 
 /// Temporary maximum block size in bytes until ABLA (Phase 3)
-const MAX_BLOCK_SIZE: u64 = 1_000_000;
+pub const MAX_BLOCK_SIZE: u64 = 1_000_000;
 
 /// Maximum seconds a block timestamp may exceed the network-adjusted time.
 /// v2 uses 300s (5 min) FTL, stricter than v1's 150s to limit timestamp
@@ -186,19 +186,6 @@ fn block_serialized_size(block: &Block) -> u64 {
 			.sum::<u64>();
 
 	size
-}
-
-/// Returns the byte size of a Bitcoin-style varint encoding for `val`
-const fn varint_size(val: u64) -> u64 {
-	if val < 0xFD {
-		1
-	} else if val <= 0xFFFF {
-		3
-	} else if val <= 0xFFFF_FFFF {
-		5
-	} else {
-		9
-	}
 }
 
 /// Validates a v2 transaction against context-free consensus rules

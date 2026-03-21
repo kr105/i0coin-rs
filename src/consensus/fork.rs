@@ -10,30 +10,22 @@
 use anyhow::{Context, Result, bail};
 use tracing::warn;
 
-use crate::consensus::v1::block_rules::V1BlockRules;
+use crate::consensus::v1::block_rules::{MAX_BLOCK_WEIGHT, V1BlockRules, WITNESS_SCALE_FACTOR};
 use crate::consensus::v1::difficulty::V1Difficulty;
 use crate::consensus::v1::pow::V1Pow;
 use crate::consensus::v1::script_config::V1ScriptConfig;
 use crate::consensus::v1::subsidy::V1Subsidy;
-use crate::consensus::v2::block_rules::V2BlockRules;
+use crate::consensus::v2::block_rules::{MAX_BLOCK_SIZE, V2BlockRules};
 use crate::consensus::v2::difficulty::V2Difficulty;
 use crate::consensus::v2::pow::V2Pow;
 use crate::consensus::v2::script_config::V2ScriptConfig;
 use crate::consensus::v2::subsidy::V2Subsidy;
 use crate::consensus::{
 	BlockRules, ChainLookup, ConsensusParams, DifficultyPolicy, PowValidator, ScriptConfig, SubsidyPolicy,
+	varint_size,
 };
 use crate::types::block::{Block, BlockHeader, HEADER_SIZE, V2_HEADER_SIZE};
 use crate::types::transaction::Transaction;
-
-/// Maximum block weight for v1 blocks (4 million weight units)
-const MAX_BLOCK_WEIGHT: u64 = 4_000_000;
-
-/// Witness scale factor applied to non-witness serialized bytes
-const WITNESS_SCALE_FACTOR: u64 = 4;
-
-/// Temporary maximum block size in bytes for v2 blocks
-const MAX_BLOCK_SIZE_V2: u64 = 1_000_000;
 
 /// Fork-aware subsidy that switches from v1 halving to v2 tail emission
 pub struct ForkAwareSubsidy {
@@ -102,19 +94,6 @@ pub struct ForkAwareBlockRules {
 	pub fork_height: u32,
 }
 
-/// Returns the byte size of a Bitcoin-style varint encoding for `val`
-const fn varint_size(val: u64) -> u64 {
-	if val < 0xFD {
-		1
-	} else if val <= 0xFFFF {
-		3
-	} else if val <= 0xFFFF_FFFF {
-		5
-	} else {
-		9
-	}
-}
-
 impl BlockRules for ForkAwareBlockRules {
 	fn check_block(&self, block: &Block) -> Result<()> {
 		// Structural checks: non-empty, single coinbase first
@@ -151,9 +130,9 @@ impl BlockRules for ForkAwareBlockRules {
 			}
 			BlockHeader::V2(_) => {
 				let size = v2_block_serialized_size(block);
-				if size > MAX_BLOCK_SIZE_V2 {
-					warn!(size, max = MAX_BLOCK_SIZE_V2, "block exceeds maximum size");
-					bail!("block size {size} exceeds maximum {MAX_BLOCK_SIZE_V2}");
+				if size > MAX_BLOCK_SIZE {
+					warn!(size, max = MAX_BLOCK_SIZE, "block exceeds maximum size");
+					bail!("block size {size} exceeds maximum {MAX_BLOCK_SIZE}");
 				}
 			}
 		}

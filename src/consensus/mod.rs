@@ -38,6 +38,19 @@ pub trait ChainLookup {
 	fn header_at(&self, height: u32) -> Option<(u32, u32)>;
 }
 
+/// Returns the byte size of a Bitcoin-style varint encoding for `val`
+pub const fn varint_size(val: u64) -> u64 {
+	if val < 0xFD {
+		1
+	} else if val <= 0xFFFF {
+		3
+	} else if val <= 0xFFFF_FFFF {
+		5
+	} else {
+		9
+	}
+}
+
 /// Concatenates two [`Hash256`] values into a 64-byte buffer for Merkle pair hashing
 #[allow(clippy::indexing_slicing)] // fixed-size array, constant ranges
 pub fn concat_hash_pair(left: &Hash256, right: &Hash256) -> [u8; 64] {

@@ -10,17 +10,17 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, bail};
 use tracing::warn;
 
-use crate::consensus::{BlockRules, ChainLookup};
+use crate::consensus::{BlockRules, ChainLookup, varint_size};
 use crate::types::block::{Block, HEADER_SIZE};
 use crate::types::transaction::{OutPoint, Transaction};
 
 use super::subsidy::{MAX_MONEY, get_block_subsidy};
 
 /// Maximum block weight (4 million weight units)
-const MAX_BLOCK_WEIGHT: u64 = 4_000_000;
+pub const MAX_BLOCK_WEIGHT: u64 = 4_000_000;
 
 /// Witness scale factor applied to non-witness serialized bytes
-const WITNESS_SCALE_FACTOR: u64 = 4;
+pub const WITNESS_SCALE_FACTOR: u64 = 4;
 
 /// Block height at which BIP34 (height in coinbase) is enforced
 /// i0coin does not enforce BIP34 (effectively disabled)
@@ -150,19 +150,6 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 	}
 
 	Ok(())
-}
-
-/// Returns the byte size of a Bitcoin-style varint encoding for `val`
-const fn varint_size(val: u64) -> u64 {
-	if val < 0xFD {
-		1
-	} else if val <= 0xFFFF {
-		3
-	} else if val <= 0xFFFF_FFFF {
-		5
-	} else {
-		9
-	}
 }
 
 /// Computes the serialized size of a block in bytes
