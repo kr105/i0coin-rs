@@ -38,6 +38,7 @@ impl V2Profile {
 			block_rules: Box::new(block_rules::V2BlockRules),
 			script_config: Box::new(script_config::V2ScriptConfig),
 			pow: Box::new(pow::V2Pow),
+			fork_height: 0,
 		}
 	}
 }

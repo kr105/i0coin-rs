@@ -171,6 +171,22 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	node_manager.set_block_store(Arc::clone(&block_store));
 	node_manager.set_chainstate(Arc::clone(&chainstate));
 
+	// Fork migration: detect and roll back blocks stored under the wrong
+	// consensus version (e.g. V1 blocks past fork_height, or V2 blocks
+	// before fork_height after the fork height was changed)
+	{
+		let nm = Arc::clone(&node_manager);
+		let cs = Arc::clone(&chainstate);
+		let bs = Arc::clone(&block_store);
+		let fork_height = params.v2_fork_height;
+		tokio::task::spawn_blocking(move || {
+			let mut headers = nm.header_store.write();
+			i0coin::fork_migration::check_and_migrate(&cs, &bs, &mut headers, fork_height)
+		})
+		.await
+		.context("fork migration task panicked")??;
+	}
+
 	// Crash recovery: if the best header tip differs from the chainstate tip,
 	// attempt a reorg to reconcile state from a previous unclean shutdown.
 	// Uses blocking_write on the mempool lock directly -- safe because no
@@ -386,6 +402,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 			Arc::clone(&profile),
 			params.clone(),
 			tip_watch_rx,
+			Arc::clone(&block_store),
 		);
 		Some(miner.spawn())
 	} else {

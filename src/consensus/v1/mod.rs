@@ -33,6 +33,7 @@ impl V1Profile {
 			block_rules: Box::new(block_rules::V1BlockRules),
 			script_config: Box::new(script_config::V1ScriptConfig),
 			pow: Box::new(pow::V1Pow),
+			fork_height: u32::MAX,
 		}
 	}
 }

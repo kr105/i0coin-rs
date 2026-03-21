@@ -516,3 +516,95 @@ fn checkpoint_hash_mismatch_rejected() {
 		"expected checkpoint error, got: {msg}"
 	);
 }
+
+// ---------------------------------------------------------------------------
+// Truncation tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn truncate_removes_headers_above_height() {
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let h1 = make_header(genesis_hash(), 1);
+	let h2 = make_header(h1.block_hash(), 2);
+	let h3 = make_header(h2.block_hash(), 3);
+	store.add_header(&h1).unwrap();
+	store.add_header(&h2).unwrap();
+	store.add_header(&h3).unwrap();
+	assert_eq!(store.height(), 3);
+
+	store.truncate_to_height(1);
+	assert_eq!(store.height(), 1);
+	// Header at height 1 still accessible
+	assert!(store.get(&h1.block_hash()).is_some());
+	// Headers above height 1 removed
+	assert!(store.get(&h2.block_hash()).is_none());
+	assert!(store.get(&h3.block_hash()).is_none());
+}
+
+#[test]
+fn truncate_to_zero_keeps_genesis() {
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let h1 = make_header(genesis_hash(), 1);
+	store.add_header(&h1).unwrap();
+
+	store.truncate_to_height(0);
+	assert_eq!(store.height(), 0);
+	assert!(store.get(&genesis_hash()).is_some());
+	assert!(store.get(&h1.block_hash()).is_none());
+}
+
+#[test]
+fn truncate_at_current_height_is_noop() {
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let h1 = make_header(genesis_hash(), 1);
+	store.add_header(&h1).unwrap();
+
+	store.truncate_to_height(1);
+	assert_eq!(store.height(), 1);
+	assert!(store.get(&h1.block_hash()).is_some());
+}
+
+#[test]
+fn truncate_above_current_height_is_noop() {
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let h1 = make_header(genesis_hash(), 1);
+	store.add_header(&h1).unwrap();
+
+	store.truncate_to_height(100);
+	assert_eq!(store.height(), 1);
+	assert!(store.get(&h1.block_hash()).is_some());
+}
+
+#[test]
+fn truncate_allows_re_adding_headers() {
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let h1 = make_header(genesis_hash(), 1);
+	let h2 = make_header(h1.block_hash(), 2);
+	store.add_header(&h1).unwrap();
+	store.add_header(&h2).unwrap();
+
+	store.truncate_to_height(1);
+	// Should be able to add h2 again
+	let height = store.add_header(&h2).unwrap();
+	assert_eq!(height, 2);
+}

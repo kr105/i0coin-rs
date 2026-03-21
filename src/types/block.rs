@@ -10,7 +10,7 @@ use super::transaction::Transaction;
 use crate::auxpow::AuxPow;
 use crate::consensus::Hasher;
 use crate::consensus::v1::hash::V1Hasher;
-use crate::network::decode_varint;
+use crate::network::{decode_varint, write_varint};
 
 /// Size of a serialized V1 block header core in bytes
 pub const HEADER_SIZE: usize = 80;
@@ -433,6 +433,90 @@ pub struct Block {
 }
 
 impl Block {
+	/// Serializes a block to its wire format
+	///
+	/// V1: 80-byte header core + `AuxPoW` (if present) + varint tx count + transactions.
+	/// V2: 256-byte header + varint tx count + transactions (V2 wire format)
+	pub fn to_bytes(&self) -> Vec<u8> {
+		let mut bytes = Vec::with_capacity(512);
+
+		match &self.header {
+			BlockHeader::V1(h) => {
+				bytes.extend_from_slice(&h.core.to_bytes());
+				if let Some(auxpow) = &h.auxpow {
+					bytes.extend_from_slice(&auxpow.to_bytes());
+				}
+			}
+			BlockHeader::V2(_) => {
+				bytes.extend_from_slice(&self.header.to_bytes());
+			}
+		}
+
+		// tx_count bounded by available memory; truncation impossible on 64-bit
+		#[allow(clippy::cast_possible_truncation)]
+		write_varint(&mut bytes, self.transactions.len() as u64);
+		for tx in &self.transactions {
+			bytes.extend_from_slice(&tx.to_bytes());
+		}
+
+		bytes
+	}
+
+	/// Deserializes a V2 block from a byte slice
+	///
+	/// Parses the 256-byte V2 header, varint tx count, and each transaction
+	/// using V2 format dispatch (version 2 -> V2 path, otherwise V1)
+	pub fn from_v2_bytes(bytes: &[u8]) -> Result<Self> {
+		let mut cursor = Cursor::new(bytes);
+		let header = BlockHeader::from_v2_cursor(&mut cursor).context("failed to parse v2 block header")?;
+
+		let tx_count = decode_varint(&mut cursor).context("failed to read block tx count")?;
+		if tx_count > MAX_BLOCK_TXS {
+			return Err(anyhow!("block tx count {tx_count} exceeds maximum {MAX_BLOCK_TXS}"));
+		}
+
+		// tx_count validated <= MAX_BLOCK_TXS (100K), safe to cast
+		#[allow(clippy::cast_possible_truncation)]
+		let mut transactions = Vec::with_capacity(tx_count as usize);
+		for i in 0..tx_count {
+			let tx =
+				Transaction::from_v2_cursor(&mut cursor).with_context(|| format!("failed to parse transaction {i}"))?;
+			transactions.push(tx);
+		}
+
+		Ok(Self { header, transactions })
+	}
+
+	/// Deserializes a V2 block and validates that the BLAKE3 merkle root matches
+	///
+	/// Returns an error if the block has no transactions or if the computed
+	/// merkle root (using V2Hasher/BLAKE3) does not match the header
+	pub fn from_v2_bytes_and_validate(bytes: &[u8]) -> Result<Self> {
+		let block = Self::from_v2_bytes(bytes)?;
+
+		if block.transactions.is_empty() {
+			return Err(anyhow!("block has no transactions"));
+		}
+
+		let txids: Vec<Hash256> = block.transactions.iter().map(Transaction::txid).collect();
+
+		let (computed, mutated) = compute_merkle_root(&crate::consensus::v2::hash::V2Hasher, &txids);
+
+		if mutated {
+			return Err(anyhow!("block contains duplicate transaction (CVE-2012-2459)"));
+		}
+
+		if computed != block.header.merkle_root() {
+			return Err(anyhow!(
+				"merkle root mismatch: header has {}, computed {}",
+				block.header.merkle_root(),
+				computed
+			));
+		}
+
+		Ok(block)
+	}
+
 	/// Deserializes a V1 block from a byte slice
 	///
 	/// Parses the header core, optional `AuxPoW`, varint tx count, and each transaction
@@ -500,6 +584,19 @@ impl Block {
 		}
 
 		Ok(block)
+	}
+
+	/// Deserializes a block at a given height with fork-aware parsing
+	///
+	/// Heights below `fork_height` use V1 parsing (SHA-256d merkle).
+	/// Heights at or above `fork_height` use V2 parsing (BLAKE3 merkle).
+	/// Validates the merkle root with the correct hasher for the version
+	pub fn from_bytes_and_validate_at_height(bytes: &[u8], height: u32, fork_height: u32) -> Result<Self> {
+		if height >= fork_height {
+			Self::from_v2_bytes_and_validate(bytes)
+		} else {
+			Self::from_bytes_and_validate(bytes)
+		}
 	}
 }
 

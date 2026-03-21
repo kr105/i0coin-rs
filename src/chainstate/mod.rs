@@ -241,6 +241,9 @@ impl ChainState {
 				if tx.is_coinbase() {
 					insert_outputs(&mut utxo_table, &txid, tx.vout(), height, true)?;
 					total_outputs = total_outputs.saturating_add(tx.vout().len());
+					for output in tx.vout() {
+						total_output_value = total_output_value.saturating_add(output.value);
+					}
 				} else {
 					anyhow::ensure!(!tx.vin().is_empty(), "non-coinbase transaction {txid} has no inputs");
 

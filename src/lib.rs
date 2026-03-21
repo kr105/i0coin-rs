@@ -6,6 +6,7 @@ pub mod chainstate;
 pub mod cli;
 pub mod consensus;
 pub mod dns;
+pub mod fork_migration;
 pub mod headers;
 pub mod mempool;
 pub mod miner;

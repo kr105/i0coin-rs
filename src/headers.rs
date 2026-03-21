@@ -1192,6 +1192,42 @@ impl HeaderStore {
 		MAX_REORG_DEPTH
 	}
 
+	/// Removes all headers above the given height from the active chain
+	///
+	/// Used by fork migration to discard stale headers that were accepted
+	/// under old consensus rules. Headers at or below `height` are kept.
+	/// No-op if `height` is at or above the current tip
+	pub fn truncate_to_height(&mut self, height: u32) {
+		#[allow(clippy::cast_possible_truncation)] // active_chain length fits u32
+		let current = self.active_chain.len().saturating_sub(1) as u32;
+		if height >= current {
+			return;
+		}
+
+		// Remove headers above the target height
+		#[allow(clippy::arithmetic_side_effects)] // height < current, so height + 1 <= current
+		let removed: Vec<Hash256> = self.active_chain.drain((height as usize + 1)..).collect();
+		for hash in &removed {
+			self.active_set.remove(hash);
+			self.by_hash.remove(hash);
+			self.tips.remove(hash);
+		}
+
+		// The new tip is now a tip
+		if let Some(&new_tip) = self.active_chain.last() {
+			self.tips.insert(new_tip);
+		}
+
+		self.recompute_best_tip();
+
+		info!(
+			old_height = current,
+			new_height = height,
+			removed = removed.len(),
+			"truncated header store"
+		);
+	}
+
 	/// Purges fork headers that are too old or too numerous
 	pub fn purge_stale_forks(&mut self, active_tip_height: u32) {
 		// Age-based: remove tips more than MAX_FORK_AGE behind

@@ -249,3 +249,75 @@ fn reopen_resumes_at_correct_file() {
 	// exceeds the 1024 limit, so it rotates to file 2
 	assert_eq!(loc3.file_number, 2);
 }
+
+// ---------------------------------------------------------------------------
+// Block deletion tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn delete_blocks_removes_from_index() {
+	let dir = tempfile::tempdir().unwrap();
+	let store = BlockStore::open(dir.path()).unwrap();
+	let hash1 = Hash256::from_bytes([0x01; 32]);
+	let hash2 = Hash256::from_bytes([0x02; 32]);
+	let hash3 = Hash256::from_bytes([0x03; 32]);
+
+	store.store_block(&hash1, &[1; 64]).unwrap();
+	store.store_block(&hash2, &[2; 64]).unwrap();
+	store.store_block(&hash3, &[3; 64]).unwrap();
+	store.flush().unwrap();
+
+	store.delete_blocks(&[hash1, hash3]).unwrap();
+
+	assert!(!store.has_block(&hash1));
+	assert!(store.has_block(&hash2));
+	assert!(!store.has_block(&hash3));
+}
+
+#[test]
+fn delete_blocks_empty_is_noop() {
+	let dir = tempfile::tempdir().unwrap();
+	let store = BlockStore::open(dir.path()).unwrap();
+	store.delete_blocks(&[]).unwrap();
+}
+
+#[test]
+fn delete_blocks_nonexistent_is_ok() {
+	let dir = tempfile::tempdir().unwrap();
+	let store = BlockStore::open(dir.path()).unwrap();
+	let hash = Hash256::from_bytes([0xFF; 32]);
+	store.delete_blocks(&[hash]).unwrap();
+}
+
+#[test]
+fn load_block_fails_after_delete() {
+	let dir = tempfile::tempdir().unwrap();
+	let store = BlockStore::open(dir.path()).unwrap();
+	let hash = Hash256::from_bytes([0xAA; 32]);
+	let data = vec![42u8; 128];
+
+	store.store_block(&hash, &data).unwrap();
+	store.flush().unwrap();
+	assert!(store.load_block(&hash).is_ok());
+
+	store.delete_blocks(&[hash]).unwrap();
+	assert!(store.load_block(&hash).is_err());
+}
+
+#[test]
+fn all_indexed_hashes_excludes_deleted() {
+	let dir = tempfile::tempdir().unwrap();
+	let store = BlockStore::open(dir.path()).unwrap();
+	let hash1 = Hash256::from_bytes([0x01; 32]);
+	let hash2 = Hash256::from_bytes([0x02; 32]);
+
+	store.store_block(&hash1, &[1; 64]).unwrap();
+	store.store_block(&hash2, &[2; 64]).unwrap();
+	store.flush().unwrap();
+
+	store.delete_blocks(&[hash1]).unwrap();
+
+	let hashes = store.all_indexed_hashes().unwrap();
+	assert!(!hashes.contains(&hash1));
+	assert!(hashes.contains(&hash2));
+}

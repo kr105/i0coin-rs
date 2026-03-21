@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Tests for V2 block header (256 bytes)
+//! Tests for V2 block header (256 bytes) and V2 block serialization
 
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+	clippy::unwrap_used,
+	clippy::indexing_slicing,
+	clippy::panic,
+	clippy::arithmetic_side_effects
+)]
 
-use i0coin::types::block::{BlockHeader, V2_HEADER_SIZE};
+mod common;
+
+use i0coin::consensus::v2::hash::V2Hasher;
+use i0coin::types::block::{Block, BlockHeader, V2_HEADER_SIZE, compute_merkle_root};
 use i0coin::types::hash::Hash256;
+use i0coin::types::transaction::Transaction;
 
 /// Builds a test V2 header with known values
 const fn test_v2_header() -> BlockHeader {
@@ -208,6 +217,113 @@ fn v2_block_hash_differs_from_v1_same_core() {
 		0,
 	);
 	assert_ne!(v1.block_hash(), v2.block_hash());
+}
+
+// ---------------------------------------------------------------------------
+// V2 block serialization / deserialization round-trip tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v2_block_to_bytes_roundtrip() {
+	let block = common::make_v2_block(100, 1_700_000_000);
+	let bytes = block.to_bytes();
+	let parsed = Block::from_v2_bytes(&bytes).unwrap();
+
+	// Header fields match
+	assert_eq!(parsed.header.version(), block.header.version());
+	assert_eq!(parsed.header.prev_hash(), block.header.prev_hash());
+	assert_eq!(parsed.header.merkle_root(), block.header.merkle_root());
+	assert_eq!(parsed.header.timestamp(), block.header.timestamp());
+	assert_eq!(parsed.header.bits(), block.header.bits());
+	assert_eq!(parsed.header.nonce(), block.header.nonce());
+	assert_eq!(parsed.header.height(), Some(100));
+
+	// Transaction count matches
+	assert_eq!(parsed.transactions.len(), block.transactions.len());
+	// Coinbase txid matches
+	assert_eq!(parsed.transactions[0].txid(), block.transactions[0].txid());
+}
+
+#[test]
+fn v2_block_to_bytes_preserves_v2_tx_fields() {
+	let block = common::make_v2_block(42, 1_700_000_000);
+	let bytes = block.to_bytes();
+	let parsed = Block::from_v2_bytes(&bytes).unwrap();
+
+	// Verify the parsed transaction is V2, not V1
+	match &parsed.transactions[0] {
+		Transaction::V2(tx) => {
+			assert_eq!(tx.version, 2);
+		}
+		Transaction::V1(_) => panic!("expected V2 transaction after round-trip"),
+	}
+}
+
+#[test]
+fn v2_block_from_v2_bytes_rejects_short_input() {
+	let bytes = [0u8; 255]; // too short for even the header
+	assert!(Block::from_v2_bytes(&bytes).is_err());
+}
+
+#[test]
+fn v2_block_validate_merkle_with_correct_hasher() {
+	let block = common::make_v2_block(100, 1_700_000_000);
+	let bytes = block.to_bytes();
+	// from_v2_bytes_and_validate should use V2Hasher (BLAKE3) for merkle
+	let validated = Block::from_v2_bytes_and_validate(&bytes).unwrap();
+	assert_eq!(validated.header.merkle_root(), block.header.merkle_root());
+}
+
+#[test]
+fn v2_block_validate_rejects_wrong_merkle() {
+	let mut block = common::make_v2_block(100, 1_700_000_000);
+	// Corrupt the merkle root in the header
+	block.header = BlockHeader::v2(
+		2,
+		block.header.prev_hash(),
+		Hash256::from_bytes([0xFF; 32]), // wrong merkle root
+		block.header.timestamp(),
+		block.header.bits(),
+		block.header.nonce(),
+		100,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		0,
+	);
+	let bytes = block.to_bytes();
+	assert!(Block::from_v2_bytes_and_validate(&bytes).is_err());
+}
+
+#[test]
+fn v2_block_to_bytes_merkle_root_verifiable() {
+	let block = common::make_v2_block(50, 1_700_000_000);
+	let bytes = block.to_bytes();
+	let parsed = Block::from_v2_bytes(&bytes).unwrap();
+
+	// Manually verify merkle root with V2Hasher
+	let txids: Vec<Hash256> = parsed.transactions.iter().map(Transaction::txid).collect();
+	let (computed, _) = compute_merkle_root(&V2Hasher, &txids);
+	assert_eq!(computed, parsed.header.merkle_root());
+}
+
+#[test]
+fn from_bytes_and_validate_at_height_dispatches_v2() {
+	let block = common::make_v2_block(100, 1_700_000_000);
+	let bytes = block.to_bytes();
+	// fork_height=50, height=100 -> should use V2 parsing
+	let result = Block::from_bytes_and_validate_at_height(&bytes, 100, 50);
+	assert!(result.is_ok());
+}
+
+#[test]
+fn from_bytes_and_validate_at_height_dispatches_v1_for_pre_fork() {
+	// V2 block bytes should fail when parsed as V1 (height < fork_height)
+	let block = common::make_v2_block(100, 1_700_000_000);
+	let bytes = block.to_bytes();
+	// fork_height=200, height=100 -> should use V1 parsing, which will fail on V2 data
+	let result = Block::from_bytes_and_validate_at_height(&bytes, 100, 200);
+	assert!(result.is_err());
 }
 
 /// Pinned serialization: byte layout must match the spec exactly

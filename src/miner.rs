@@ -17,12 +17,21 @@ use crate::consensus::v2::hash::{POW_CONTEXT, V2Hasher};
 use crate::consensus::v2::subsidy::TAIL_EMISSION;
 use crate::consensus::{ConsensusParams, ConsensusProfile, U256};
 use crate::nodes::NodeManager;
+use crate::storage::block_store::BlockStore;
 use crate::types::block::{Block, BlockHeader, V2Header, compute_merkle_root};
 use crate::types::hash::Hash256;
 use crate::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
 
 /// Number of nonces between cancel flag checks
 const CANCEL_CHECK_INTERVAL: u32 = 1_000_000;
+
+/// Returns true if the miner should be active given the current tip height
+///
+/// The miner produces v2 blocks, so it should start when the next block
+/// to mine (`tip + 1`) is at or past `fork_height`
+pub const fn should_mine_at_tip(tip: u32, fork_height: u32) -> bool {
+	tip.saturating_add(1) >= fork_height
+}
 
 /// Result of a nonce grinding attempt
 #[derive(Debug, PartialEq, Eq)]
@@ -163,6 +172,7 @@ pub struct Miner {
 	params: ConsensusParams,
 	tip_rx: watch::Receiver<u32>,
 	enabled: Arc<AtomicBool>,
+	block_store: Arc<BlockStore>,
 }
 
 impl Miner {
@@ -173,6 +183,7 @@ impl Miner {
 		profile: Arc<ConsensusProfile>,
 		params: ConsensusParams,
 		tip_rx: watch::Receiver<u32>,
+		block_store: Arc<BlockStore>,
 	) -> Self {
 		Self {
 			chainstate,
@@ -181,6 +192,7 @@ impl Miner {
 			params,
 			tip_rx,
 			enabled: Arc::new(AtomicBool::new(true)),
+			block_store,
 		}
 	}
 
@@ -195,13 +207,15 @@ impl Miner {
 	#[allow(clippy::too_many_lines)] // sequential mining steps, splitting would obscure the flow
 	async fn run(mut self) {
 		info!(
-			"miner task started, waiting for fork height {}",
+			"miner task started, waiting for tip to reach fork height {}",
 			self.params.v2_fork_height
 		);
 
 		loop {
-			// Wait until tip >= fork_height AND miner is enabled
-			while *self.tip_rx.borrow() < self.params.v2_fork_height || !self.enabled.load(Ordering::Relaxed) {
+			// Wait until the next block to mine is at or past fork_height AND miner is enabled
+			while !should_mine_at_tip(*self.tip_rx.borrow(), self.params.v2_fork_height)
+				|| !self.enabled.load(Ordering::Relaxed)
+			{
 				if self.tip_rx.changed().await.is_err() {
 					info!("miner tip channel closed, shutting down");
 					return;
@@ -309,6 +323,17 @@ impl Miner {
 							"failed to connect mined block"
 						);
 						continue;
+					}
+
+					// Store raw block data so catch-up can replay it on restart
+					let raw_bytes = block.to_bytes();
+					if let Err(e) = self.block_store.store_block(&block_hash, &raw_bytes) {
+						warn!(
+							height = new_height,
+							hash = %block_hash,
+							error = %e,
+							"failed to store mined block data"
+						);
 					}
 
 					// Insert header into header store

@@ -421,6 +421,34 @@ impl BlockStore {
 		Ok(max_file)
 	}
 
+	/// Removes specific blocks from the redb index
+	///
+	/// The flat file data is left in place (becomes dead space). Used by
+	/// fork migration to force re-download of blocks stored under the
+	/// wrong consensus version. No-op for hashes not in the index
+	pub fn delete_blocks(&self, hashes: &[Hash256]) -> Result<()> {
+		if hashes.is_empty() {
+			return Ok(());
+		}
+		let txn = self
+			.db
+			.begin_write()
+			.context("failed to begin write txn for block deletion")?;
+		{
+			let mut table = txn
+				.open_table(BLOCK_INDEX)
+				.context("failed to open block_index for deletion")?;
+			for hash in hashes {
+				table
+					.remove(hash.as_bytes())
+					.context("failed to remove block index entry")?;
+			}
+		}
+		txn.commit().context("failed to commit block deletion")?;
+		info!(count = hashes.len(), "deleted blocks from index");
+		Ok(())
+	}
+
 	/// Removes all entries from the block index
 	///
 	/// Drops and recreates the table in a single transaction

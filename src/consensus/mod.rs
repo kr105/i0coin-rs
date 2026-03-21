@@ -139,6 +139,11 @@ pub struct ConsensusProfile {
 	pub script_config: Box<dyn ScriptConfig>,
 	/// Proof-of-work validation
 	pub pow: Box<dyn PowValidator>,
+	/// Height at which v2 consensus rules activate
+	///
+	/// Used by block deserialization to dispatch between v1/v2 parsers.
+	/// `u32::MAX` for v1-only profiles, `0` for v2-only, actual height for fork
+	pub fork_height: u32,
 }
 
 impl ConsensusProfile {
@@ -165,6 +170,7 @@ impl ConsensusProfile {
 		let anchor_height = fork_height.saturating_sub(1);
 
 		Self {
+			fork_height,
 			difficulty: Box::new(fork::ForkAwareDifficulty {
 				v1: v1::difficulty::V1Difficulty,
 				v2: v2::difficulty::V2Difficulty::new(v2::difficulty::AsertParams {

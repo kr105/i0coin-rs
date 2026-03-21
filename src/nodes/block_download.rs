@@ -212,13 +212,14 @@ impl BlockDownloadManager {
 					}
 				};
 
-				let block = match Block::from_bytes_and_validate(&raw_bytes) {
-					Ok(b) => b,
-					Err(e) => {
-						error!(block = %hash, height, error = %e, "failed to parse stored block for chainstate catch-up");
-						break 'outer;
-					}
-				};
+				let block =
+					match Block::from_bytes_and_validate_at_height(&raw_bytes, *height, self.profile.fork_height) {
+						Ok(b) => b,
+						Err(e) => {
+							error!(block = %hash, height, error = %e, "failed to parse stored block for chainstate catch-up");
+							break 'outer;
+						}
+					};
 
 				if let Err(e) = self.chainstate.connect_block(&block, *height, hash) {
 					error!(block = %hash, height, error = %e, "failed to connect stored block to chainstate");
@@ -548,7 +549,7 @@ impl BlockDownloadManager {
 		};
 
 		// Parse and validate merkle root
-		let block = match Block::from_bytes_and_validate(raw_bytes) {
+		let block = match Block::from_bytes_and_validate_at_height(raw_bytes, entry.height, self.profile.fork_height) {
 			Ok(block) => block,
 			Err(e) => {
 				warn!(
