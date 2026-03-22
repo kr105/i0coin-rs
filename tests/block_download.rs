@@ -29,6 +29,7 @@ fn setup() -> (
 	Arc<NodeManager>,
 	Arc<BlockStore>,
 	tokio::sync::mpsc::Receiver<(Hash256, Vec<u8>)>,
+	tokio::sync::mpsc::Receiver<i0coin::miner::MinedBlock>,
 	tokio::sync::mpsc::UnboundedReceiver<std::net::IpAddr>,
 	tokio::sync::mpsc::UnboundedReceiver<u32>,
 	Arc<ChainState>,
@@ -47,6 +48,7 @@ fn setup() -> (
 	let bs = Arc::new(BlockStore::open(dir.path()).unwrap());
 	let cs = Arc::new(ChainState::open(dir.path(), u32::MAX, Arc::clone(&profile)).unwrap());
 	let (_tx, rx) = tokio::sync::mpsc::channel(32);
+	let (_mtx, mrx) = tokio::sync::mpsc::channel(4);
 	let (_dtx, drx) = tokio::sync::mpsc::unbounded_channel();
 	let (_rtx, rrx) = tokio::sync::mpsc::unbounded_channel();
 	let mempool = Arc::new(tokio::sync::RwLock::new(i0coin::mempool::Mempool::new(Arc::clone(
@@ -56,16 +58,17 @@ fn setup() -> (
 	let (tip_watch_tx, _tip_watch_rx) = tokio::sync::watch::channel(0u32);
 	nm.set_mempool(Arc::clone(&mempool));
 	nm.set_chainstate(Arc::clone(&cs));
-	(nm, bs, rx, drx, rrx, cs, mempool, announce_tx, tip_watch_tx, dir)
+	(nm, bs, rx, mrx, drx, rrx, cs, mempool, announce_tx, tip_watch_tx, dir)
 }
 
 #[tokio::test]
 async fn manager_starts_at_height_one() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -82,11 +85,12 @@ async fn manager_starts_at_height_one() {
 
 #[tokio::test]
 async fn timeout_scan_removes_stale_entries() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -122,11 +126,12 @@ async fn timeout_scan_removes_stale_entries() {
 
 #[tokio::test]
 async fn timeout_scan_resets_to_min_stale_height() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -171,11 +176,12 @@ async fn timeout_scan_resets_to_min_stale_height() {
 
 #[tokio::test]
 async fn timeout_scan_ignores_fresh_entries() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -208,11 +214,12 @@ async fn timeout_scan_ignores_fresh_entries() {
 
 #[tokio::test]
 async fn is_caught_up_false_with_in_flight() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -240,11 +247,12 @@ async fn is_caught_up_false_with_in_flight() {
 
 #[tokio::test]
 async fn peer_disconnect_expires_in_flight_blocks() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -297,11 +305,12 @@ async fn peer_disconnect_expires_in_flight_blocks() {
 
 #[tokio::test]
 async fn peer_disconnect_no_in_flight_is_noop() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -323,11 +332,12 @@ async fn peer_disconnect_no_in_flight_is_noop() {
 
 #[tokio::test]
 async fn handle_reorg_resets_download_state() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -372,12 +382,13 @@ async fn handle_reorg_resets_download_state() {
 
 #[tokio::test]
 async fn no_announcement_when_not_caught_up() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut announce_rx = atx.subscribe();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -408,7 +419,7 @@ async fn no_announcement_when_not_caught_up() {
 
 #[tokio::test]
 async fn announcement_when_caught_up() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut announce_rx = atx.subscribe();
 	let genesis_hash = nm.header_store.read().genesis();
 
@@ -416,6 +427,7 @@ async fn announcement_when_caught_up() {
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -438,11 +450,12 @@ async fn announcement_when_caught_up() {
 
 #[tokio::test]
 async fn timeout_scan_uses_gap_timeout_for_gap_block() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -486,11 +499,12 @@ async fn timeout_scan_uses_gap_timeout_for_gap_block() {
 
 #[tokio::test]
 async fn timeout_scan_sets_last_gap_peer() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,
@@ -521,11 +535,12 @@ async fn timeout_scan_sets_last_gap_peer() {
 
 #[tokio::test]
 async fn next_height_capped_relative_to_connect_height() {
-	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let (nm, bs, rx, mrx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
 	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,

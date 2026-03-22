@@ -12,6 +12,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::chainstate::ChainState;
 use crate::consensus::ConsensusProfile;
+use crate::miner::MinedBlock;
 use crate::network::message_inv::{InvItem, InvType, MessageInv};
 use crate::network::{SharedTcpWriter, SharedTcpWriterExt};
 use crate::nodes::NodeManager;
@@ -76,6 +77,8 @@ pub struct BlockDownloadManager {
 	/// Shared mempool for removing confirmed transactions
 	mempool: Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
 	block_rx: mpsc::Receiver<(Hash256, Vec<u8>)>,
+	/// Receives locally mined blocks for connection and storage
+	mined_rx: mpsc::Receiver<MinedBlock>,
 	/// Receives peer disconnect notifications for immediate in-flight expiry
 	disconnect_rx: mpsc::UnboundedReceiver<IpAddr>,
 	/// Receives reorg notifications (new tip height) to reset download state
@@ -129,6 +132,7 @@ impl BlockDownloadManager {
 		node_manager: Arc<NodeManager>,
 		block_store: Arc<BlockStore>,
 		block_rx: mpsc::Receiver<(Hash256, Vec<u8>)>,
+		mined_rx: mpsc::Receiver<MinedBlock>,
 		disconnect_rx: mpsc::UnboundedReceiver<IpAddr>,
 		reorg_rx: mpsc::UnboundedReceiver<u32>,
 		chainstate: Arc<ChainState>,
@@ -168,6 +172,7 @@ impl BlockDownloadManager {
 			profile,
 			mempool,
 			block_rx,
+			mined_rx,
 			disconnect_rx,
 			reorg_rx,
 			in_flight: HashMap::new(),
@@ -311,6 +316,9 @@ impl BlockDownloadManager {
 					while let Ok((hash, raw_bytes)) = self.block_rx.try_recv() {
 						self.handle_received_block(hash, &raw_bytes);
 					}
+				}
+				Some(mined) = self.mined_rx.recv() => {
+					self.handle_mined_block(mined);
 				}
 				Some(peer) = self.disconnect_rx.recv() => {
 					self.handle_peer_disconnect(peer);
@@ -861,6 +869,50 @@ impl BlockDownloadManager {
 			std::cmp::Ordering::Less => {
 				// Already connected, just store the raw data
 				self.store_block_data(&hash, raw_bytes, entry.height);
+			}
+		}
+	}
+
+	/// Processes a locally mined block: inserts header, connects, and stores
+	///
+	/// Unlike peer-received blocks, mined blocks skip validation (the miner
+	/// assembled them) and don't need to be in `in_flight`. The header is
+	/// inserted into the header store first since `connect_and_store` and
+	/// `try_announce_tip` expect it to be there
+	fn handle_mined_block(&mut self, mined: MinedBlock) {
+		// Insert header so difficulty lookups and block announcements work
+		{
+			let mut headers = self.node_manager.header_store.write();
+			if let Err(e) = headers.accept_header(mined.block.header.clone()) {
+				warn!(
+					height = mined.height,
+					hash = %mined.hash,
+					error = %e,
+					"failed to insert mined header (may already exist)"
+				);
+			}
+		}
+		self.node_manager.refresh_chain_cache();
+
+		match mined.height.cmp(&self.next_connect_height) {
+			std::cmp::Ordering::Equal => {
+				if self.connect_and_store(mined.hash, &mined.block, &mined.raw_bytes, mined.height) {
+					self.drain_pending();
+					self.try_announce_tip();
+				}
+			}
+			std::cmp::Ordering::Greater => {
+				self.pending_blocks
+					.insert(mined.height, (mined.hash, mined.block, mined.raw_bytes));
+				debug!(
+					height = mined.height,
+					next_connect = self.next_connect_height,
+					"mined block buffered for ordered connection"
+				);
+			}
+			std::cmp::Ordering::Less => {
+				// Stale mined block (tip moved while we were grinding)
+				self.store_block_data(&mined.hash, &mined.raw_bytes, mined.height);
 			}
 		}
 	}

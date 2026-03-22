@@ -5,20 +5,19 @@
 //! Provides block assembly, nonce grinding with BLAKE3 `derive_key` `PoW`,
 //! and a tokio task that mines coinbase-only blocks after the v2 fork height
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
-use crate::chainstate::ChainState;
 use crate::consensus::v2::block_rules::encode_script_height;
-use crate::consensus::v2::hash::{POW_CONTEXT, V2Hasher};
+use crate::consensus::v2::hash::{V2Hasher, pow_base_hasher};
 use crate::consensus::v2::subsidy::TAIL_EMISSION;
 use crate::consensus::{ConsensusParams, ConsensusProfile, U256};
 use crate::nodes::NodeManager;
-use crate::storage::block_store::BlockStore;
 use crate::types::block::{Block, BlockHeader, V2Header, compute_merkle_root};
 use crate::types::hash::Hash256;
 use crate::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
@@ -31,7 +30,7 @@ const PROGRESS_LOG_INTERVAL: u32 = 10_000_000;
 
 /// Formats a u64 with thousand separators (e.g. 1234567890 -> "1,234,567,890")
 #[allow(clippy::arithmetic_side_effects)] // display-only string formatting
-fn format_u64(n: u64) -> String {
+pub fn format_u64(n: u64) -> String {
 	let s = n.to_string();
 	let mut result = String::with_capacity(s.len() + s.len() / 3);
 	for (i, c) in s.chars().enumerate() {
@@ -45,7 +44,7 @@ fn format_u64(n: u64) -> String {
 
 /// Formats a hashrate as a human-readable string (e.g. "4.12 MH/s")
 #[allow(clippy::float_arithmetic)] // display-only formatting
-fn format_hashrate(hps: f64) -> String {
+pub fn format_hashrate(hps: f64) -> String {
 	if hps >= 1_000_000_000.0 {
 		format!("{:.2} GH/s", hps / 1_000_000_000.0)
 	} else if hps >= 1_000_000.0 {
@@ -55,6 +54,15 @@ fn format_hashrate(hps: f64) -> String {
 	} else {
 		format!("{hps:.2} H/s")
 	}
+}
+
+/// Returns current time as unix epoch milliseconds, or 0 on clock error.
+/// Used for TUI elapsed time display -- clock adjustments are harmless
+#[allow(clippy::cast_possible_truncation)] // millis since epoch fits u64 for centuries
+pub(crate) fn now_epoch_ms() -> u64 {
+	std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Returns true if the miner should be active given the current tip height
@@ -76,33 +84,145 @@ pub enum GrindResult {
 	Cancelled,
 }
 
-/// Searches for a valid nonce using all available CPU cores
+/// Live mining statistics shared between the miner task and the TUI
 ///
-/// Spawns one thread per logical CPU. Each thread gets a strided slice
+/// Atomic fields are used for the hot path (hash counting) while
+/// mutexes protect rarely-changing data (prev hash, last mined block).
+/// All atomics use `Relaxed` ordering since these are display-only
+/// statistics where stale reads are harmless
+pub struct MinerStats {
+	/// True while `grind_nonce` is actively running
+	pub is_grinding: AtomicBool,
+	/// Height of block being mined (0 when idle)
+	pub mining_height: AtomicU32,
+	/// Compact difficulty bits for current attempt
+	pub difficulty_bits: AtomicU32,
+	/// Grind start time as unix epoch milliseconds.
+	/// Uses `SystemTime` rather than `Instant` because `Instant` cannot be stored
+	/// atomically. Clock adjustments (NTP) could cause minor display glitches
+	/// but this is display-only data
+	pub grind_start_ms: AtomicU64,
+	/// CPU threads used for grinding
+	pub thread_count: AtomicU32,
+	/// Total hashes in current grind attempt (shared with grind threads)
+	pub current_hashes: Arc<AtomicU64>,
+	/// Total blocks mined this session
+	pub blocks_mined: AtomicU32,
+	/// Previous block hash for current attempt
+	pub current_prev_hash: std::sync::Mutex<Hash256>,
+	/// Recently mined blocks (most recent first, capped at 4)
+	pub last_mined: std::sync::Mutex<VecDeque<LastMinedBlock>>,
+}
+
+impl MinerStats {
+	/// Creates a new `MinerStats` with all fields at zero/default
+	pub fn new() -> Self {
+		Self {
+			is_grinding: AtomicBool::new(false),
+			mining_height: AtomicU32::new(0),
+			difficulty_bits: AtomicU32::new(0),
+			grind_start_ms: AtomicU64::new(0),
+			thread_count: AtomicU32::new(0),
+			current_hashes: Arc::new(AtomicU64::new(0)),
+			blocks_mined: AtomicU32::new(0),
+			current_prev_hash: std::sync::Mutex::new(Hash256::ZERO),
+			last_mined: std::sync::Mutex::new(VecDeque::new()),
+		}
+	}
+}
+
+impl Default for MinerStats {
+	fn default() -> Self {
+		Self::new()
+	}
+}
+
+/// Information about a successfully mined block
+pub struct LastMinedBlock {
+	/// Block height
+	pub height: u32,
+	/// Block hash
+	pub hash: Hash256,
+	/// Nonce that solved the block
+	pub nonce: u32,
+	/// Time spent grinding in seconds
+	pub elapsed_secs: f64,
+}
+
+/// A mined block ready for the download manager to connect and store
+pub struct MinedBlock {
+	/// The fully assembled block with valid nonce
+	pub block: Block,
+	/// Serialized block bytes
+	pub raw_bytes: Vec<u8>,
+	/// Block height
+	pub height: u32,
+	/// Block hash
+	pub hash: Hash256,
+}
+
+/// Searches for a valid nonce using the specified number of CPU threads
+///
+/// Spawns `num_threads` threads. Each thread gets a strided slice
 /// of the nonce space (thread 0: 0, N, 2N...; thread 1: 1, N+1, 2N+1...).
 /// All threads share atomic counters for coordination: `found` signals
 /// success, `total_hashes` tracks real progress across all threads.
 /// Thread 0 logs progress periodically
+#[allow(clippy::too_many_lines)] // setup for pre-computed hasher + thread spawn is sequential, splitting would obscure the flow
 pub fn grind_nonce(
 	header: &mut V2Header,
 	target: &U256,
 	keep_running: &Arc<AtomicBool>,
 	cancel: &Arc<AtomicBool>,
+	total_hashes: &Arc<AtomicU64>,
+	num_threads: usize,
 ) -> GrindResult {
 	if !keep_running.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
 		return GrindResult::Cancelled;
 	}
 
-	let num_threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-	// num_threads <= logical CPUs, fits in u32 on any real system
+	let num_threads = num_threads.max(1);
+	// num_threads is caller-controlled and small, fits in u32
 	#[allow(clippy::cast_possible_truncation)]
 	let stride = num_threads as u32;
 
-	let header_bytes = Arc::new(BlockHeader::V2(header.clone()).to_bytes());
-	let target = Arc::new(*target);
-	let found_nonce = Arc::new(AtomicU32::new(0));
-	let found = Arc::new(AtomicBool::new(false));
-	let total_hashes = Arc::new(AtomicU64::new(0));
+	let header_bytes = BlockHeader::V2(header.clone()).to_bytes();
+
+	// Pre-compute the derive_key context hash once instead of per-nonce.
+	// blake3::derive_key() re-derives the context key on every call;
+	// by creating a Hasher with new_derive_key we do it once and clone
+	let base_hasher = pow_base_hasher();
+
+	// Pre-feed the header prefix (bytes before the nonce field at offset 76)
+	// so each nonce attempt only needs to clone this state, feed 4 nonce
+	// bytes + 176 suffix bytes, and finalize -- saving ~25% of compression work
+	let mut prefix_hasher = base_hasher;
+	#[allow(clippy::indexing_slicing)] // header is always 256 bytes
+	prefix_hasher.update(&header_bytes[..76]);
+
+	#[allow(clippy::indexing_slicing)] // header is always 256 bytes
+	let suffix = &header_bytes[80..];
+
+	// Pre-compute target high limb for fast rejection.
+	// In little-endian U256, bytes 24..32 are the most significant limb.
+	// Most random hashes will fail here, avoiding full U256 construction
+	#[allow(clippy::indexing_slicing)] // target serializes to 32 bytes
+	let target_high = {
+		let target_bytes = target.to_little_endian();
+		u64::from_le_bytes([
+			target_bytes[24],
+			target_bytes[25],
+			target_bytes[26],
+			target_bytes[27],
+			target_bytes[28],
+			target_bytes[29],
+			target_bytes[30],
+			target_bytes[31],
+		])
+	};
+
+	let found_nonce = AtomicU32::new(0);
+	let found = AtomicBool::new(false);
 	let start = Instant::now();
 
 	// Thread 0 logs progress every this many local flushes.
@@ -113,81 +233,102 @@ pub fn grind_nonce(
 
 	debug!(threads = num_threads, "starting nonce grind");
 
-	let mut handles = Vec::with_capacity(num_threads);
+	// Use scoped threads so all shared state can be borrowed directly
+	// from the stack, eliminating Arc overhead and heap indirection
+	std::thread::scope(|s| {
+		for thread_id in 0..num_threads {
+			let prefix_ref = &prefix_hasher;
+			let suffix_ref = suffix;
+			let found_nonce_ref = &found_nonce;
+			let found_ref = &found;
+			s.spawn(move || {
+				// Copy prefix hasher into thread-local stack memory so each
+				// iteration clones from L1 cache instead of shared memory
+				let local_prefix = prefix_ref.clone();
 
-	for thread_id in 0..num_threads {
-		let header_bytes = Arc::clone(&header_bytes);
-		let target = Arc::clone(&target);
-		let found_nonce = Arc::clone(&found_nonce);
-		let found = Arc::clone(&found);
-		let total_hashes = Arc::clone(&total_hashes);
-		let keep_running = Arc::clone(keep_running);
-		let cancel = Arc::clone(cancel);
+				let mut local_count: u64 = 0;
+				let mut flush_count: u32 = 0;
 
-		handles.push(std::thread::spawn(move || {
-			let mut local_bytes = (*header_bytes).clone();
-			let mut local_count: u64 = 0;
-			let mut flush_count: u32 = 0;
+				#[allow(clippy::cast_possible_truncation)] // thread_id < num_threads < u32
+				let mut nonce = thread_id as u32;
+				loop {
+					// Clone the pre-fed hasher (has context key + header prefix),
+					// append nonce + suffix, finalize
+					let mut hasher = local_prefix.clone();
+					hasher.update(&nonce.to_le_bytes());
+					hasher.update(suffix_ref);
+					let pow_hash = hasher.finalize();
+					let hash_bytes = pow_hash.as_bytes();
 
-			#[allow(clippy::cast_possible_truncation)] // thread_id < num_threads < u32
-			let mut nonce = thread_id as u32;
-			loop {
-				#[allow(clippy::indexing_slicing)] // header is always 256 bytes
-				local_bytes[76..80].copy_from_slice(&nonce.to_le_bytes());
-				let pow_hash = blake3::derive_key(POW_CONTEXT, &local_bytes);
+					// Fast rejection: check the most significant limb first.
+					// In LE layout, bytes 24..32 are the highest 64 bits.
+					// Most hashes fail here, skipping the full U256 construction
+					#[allow(clippy::indexing_slicing)] // hash is always 32 bytes
+					let hash_high = u64::from_le_bytes([
+						hash_bytes[24],
+						hash_bytes[25],
+						hash_bytes[26],
+						hash_bytes[27],
+						hash_bytes[28],
+						hash_bytes[29],
+						hash_bytes[30],
+						hash_bytes[31],
+					]);
 
-				let hash_value = U256::from_little_endian(&pow_hash);
-				if hash_value <= *target {
-					found_nonce.store(nonce, Ordering::Relaxed);
-					found.store(true, Ordering::Relaxed);
-					local_count = local_count.saturating_add(1);
-					total_hashes.fetch_add(local_count, Ordering::Relaxed);
-					return;
-				}
+					let is_valid = match hash_high.cmp(&target_high) {
+						std::cmp::Ordering::Greater => false,
+						std::cmp::Ordering::Less => true,
+						std::cmp::Ordering::Equal => U256::from_little_endian(hash_bytes) <= *target,
+					};
 
-				local_count = local_count.saturating_add(1);
-
-				if local_count.is_multiple_of(u64::from(CANCEL_CHECK_INTERVAL)) {
-					total_hashes.fetch_add(local_count, Ordering::Relaxed);
-					local_count = 0;
-					flush_count = flush_count.saturating_add(1);
-
-					if found.load(Ordering::Relaxed)
-						|| !keep_running.load(Ordering::Relaxed)
-						|| cancel.load(Ordering::Relaxed)
-					{
+					if is_valid {
+						found_nonce_ref.store(nonce, Ordering::Relaxed);
+						found_ref.store(true, Ordering::Relaxed);
+						local_count = local_count.saturating_add(1);
+						total_hashes.fetch_add(local_count, Ordering::Relaxed);
 						return;
 					}
 
-					// Thread 0 logs progress at deterministic intervals
-					if thread_id == 0 && flush_count >= flushes_per_log {
-						flush_count = 0;
-						let hashes = total_hashes.load(Ordering::Relaxed);
-						let elapsed = start.elapsed().as_secs_f64();
-						#[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
-						let rate = hashes as f64 / elapsed;
-						debug!(
-							hashes = format_u64(hashes),
-							hashrate = format_hashrate(rate),
-							"mining progress"
-						);
+					local_count = local_count.saturating_add(1);
+
+					if local_count.is_multiple_of(u64::from(CANCEL_CHECK_INTERVAL)) {
+						total_hashes.fetch_add(local_count, Ordering::Relaxed);
+						local_count = 0;
+						flush_count = flush_count.saturating_add(1);
+
+						if found_ref.load(Ordering::Relaxed)
+							|| !keep_running.load(Ordering::Relaxed)
+							|| cancel.load(Ordering::Relaxed)
+						{
+							return;
+						}
+
+						// Thread 0 logs progress at deterministic intervals
+						if thread_id == 0 && flush_count >= flushes_per_log {
+							flush_count = 0;
+							let done = total_hashes.load(Ordering::Relaxed);
+							let elapsed = start.elapsed().as_secs_f64();
+							#[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
+							let rate = done as f64 / elapsed;
+							debug!(
+								hashes = format_u64(done),
+								hashrate = format_hashrate(rate),
+								"mining progress"
+							);
+						}
+					}
+
+					// Advance to this thread's next nonce
+					if let Some(next) = nonce.checked_add(stride) {
+						nonce = next;
+					} else {
+						total_hashes.fetch_add(local_count, Ordering::Relaxed);
+						return; // wrapped past u32::MAX
 					}
 				}
-
-				// Advance to this thread's next nonce
-				if let Some(next) = nonce.checked_add(stride) {
-					nonce = next;
-				} else {
-					total_hashes.fetch_add(local_count, Ordering::Relaxed);
-					return; // wrapped past u32::MAX
-				}
-			}
-		}));
-	}
-
-	for handle in handles {
-		let _ = handle.join();
-	}
+			});
+		}
+	});
 
 	if found.load(Ordering::Relaxed) {
 		let nonce = found_nonce.load(Ordering::Relaxed);
@@ -270,14 +411,30 @@ pub fn assemble_v2_block(height: u32, prev_hash: Hash256, timestamp: u32, bits: 
 }
 
 /// Handle for controlling a running miner task
+///
+/// Cloning shares the same underlying state, so the TUI and miner
+/// can both hold a handle to the same miner
+#[derive(Clone)]
 pub struct MinerHandle {
 	enabled: Arc<AtomicBool>,
+	stats: Arc<MinerStats>,
+	wake: Arc<Notify>,
 }
 
 impl MinerHandle {
-	/// Enables the miner
+	/// Creates a new `MinerHandle` with the given initial enabled state
+	pub fn new(enabled: bool) -> Self {
+		Self {
+			enabled: Arc::new(AtomicBool::new(enabled)),
+			stats: Arc::new(MinerStats::new()),
+			wake: Arc::new(Notify::new()),
+		}
+	}
+
+	/// Enables the miner and wakes the mining loop
 	pub fn start(&self) {
 		self.enabled.store(true, Ordering::Relaxed);
+		self.wake.notify_one();
 	}
 
 	/// Disables the miner
@@ -285,9 +442,48 @@ impl MinerHandle {
 		self.enabled.store(false, Ordering::Relaxed);
 	}
 
+	/// Toggles the miner on/off, waking the loop if newly enabled.
+	/// Returns the new enabled state.
+	///
+	/// Uses `fetch_xor` which is only safe with a single caller --
+	/// currently only the TUI key handler invokes this
+	pub fn toggle(&self) -> bool {
+		let was_enabled = self.enabled.fetch_xor(true, Ordering::Relaxed);
+		let now_enabled = !was_enabled;
+		if now_enabled {
+			self.wake.notify_one();
+		}
+		now_enabled
+	}
+
 	/// Returns true if the miner is enabled
 	pub fn is_running(&self) -> bool {
 		self.enabled.load(Ordering::Relaxed)
+	}
+
+	/// Returns a reference to the shared mining statistics
+	pub fn stats(&self) -> &MinerStats {
+		&self.stats
+	}
+
+	/// Waits for a wake notification (for testing the notify mechanism)
+	pub async fn wake_notified(&self) {
+		self.wake.notified().await;
+	}
+
+	/// Returns a clone of the enabled flag Arc
+	pub(crate) fn enabled(&self) -> Arc<AtomicBool> {
+		Arc::clone(&self.enabled)
+	}
+
+	/// Returns a clone of the stats Arc
+	pub(crate) fn stats_arc(&self) -> Arc<MinerStats> {
+		Arc::clone(&self.stats)
+	}
+
+	/// Returns a clone of the wake Arc
+	pub(crate) fn wake_arc(&self) -> Arc<Notify> {
+		Arc::clone(&self.wake)
 	}
 }
 
@@ -295,48 +491,58 @@ impl MinerHandle {
 ///
 /// Runs as a tokio task. Waits for the chain tip to reach the fork
 /// height, then assembles coinbase-only blocks and grinds nonces
-/// using BLAKE3 `derive_key` `PoW`
+/// using BLAKE3 `derive_key` `PoW`. Mined blocks are sent to the
+/// download manager for connection and storage
 pub struct Miner {
-	chainstate: Arc<ChainState>,
 	node_manager: Arc<NodeManager>,
 	profile: Arc<ConsensusProfile>,
 	params: ConsensusParams,
 	tip_rx: watch::Receiver<u32>,
 	enabled: Arc<AtomicBool>,
-	block_store: Arc<BlockStore>,
+	stats: Arc<MinerStats>,
+	wake: Arc<Notify>,
+	mined_tx: mpsc::Sender<MinedBlock>,
 }
 
 impl Miner {
 	/// Creates a new miner
+	///
+	/// The `handle` provides shared state (enabled flag, stats, wake notify)
+	/// so the TUI can observe and control the miner through the same handle.
+	/// Mined blocks are sent through `mined_tx` to the download manager
 	pub fn new(
-		chainstate: Arc<ChainState>,
 		node_manager: Arc<NodeManager>,
 		profile: Arc<ConsensusProfile>,
 		params: ConsensusParams,
 		tip_rx: watch::Receiver<u32>,
-		block_store: Arc<BlockStore>,
+		mined_tx: mpsc::Sender<MinedBlock>,
+		handle: &MinerHandle,
 	) -> Self {
 		Self {
-			chainstate,
 			node_manager,
 			profile,
 			params,
 			tip_rx,
-			enabled: Arc::new(AtomicBool::new(true)),
-			block_store,
+			enabled: handle.enabled(),
+			stats: handle.stats_arc(),
+			wake: handle.wake_arc(),
+			mined_tx,
 		}
 	}
 
-	/// Spawns the miner as a tokio task and returns a handle for control
-	pub fn spawn(self) -> MinerHandle {
-		let enabled = Arc::clone(&self.enabled);
+	/// Spawns the miner as a tokio task
+	pub fn spawn(self) {
 		tokio::spawn(self.run());
-		MinerHandle { enabled }
 	}
 
 	/// Main mining loop
 	#[allow(clippy::too_many_lines)] // sequential mining steps, splitting would obscure the flow
 	async fn run(mut self) {
+		let thread_count = std::thread::available_parallelism()
+			.map_or(1, std::num::NonZeroUsize::get);
+		#[allow(clippy::cast_possible_truncation)] // core count fits u32
+		self.stats.thread_count.store(thread_count as u32, Ordering::Relaxed);
+
 		info!(
 			"miner task started, waiting for tip to reach fork height {}",
 			self.params.v2_fork_height
@@ -347,14 +553,28 @@ impl Miner {
 			while !should_mine_at_tip(*self.tip_rx.borrow(), self.params.v2_fork_height)
 				|| !self.enabled.load(Ordering::Relaxed)
 			{
-				if self.tip_rx.changed().await.is_err() {
-					info!("miner tip channel closed, shutting down");
-					return;
+				tokio::select! {
+					result = self.tip_rx.changed() => {
+						if result.is_err() {
+							info!("miner tip channel closed, shutting down");
+							return;
+						}
+					}
+					() = self.wake.notified() => {}
 				}
 			}
 
-			let tip_height = self.chainstate.tip_height();
-			let tip_hash = self.chainstate.tip();
+			let tip_height = *self.tip_rx.borrow();
+			let tip_hash = {
+				let headers = self.node_manager.header_store.read();
+				let Some(h) = headers.hash_at_height(tip_height) else {
+					drop(headers);
+					error!(height = tip_height, "no header at tip height");
+					continue;
+				};
+				drop(headers);
+				h
+			};
 			let new_height = tip_height.saturating_add(1);
 
 			info!(height = new_height, prev = %tip_hash, "assembling block for mining");
@@ -397,6 +617,21 @@ impl Miner {
 				t
 			};
 
+			// Update stats before grinding
+			self.stats.mining_height.store(new_height, Ordering::Relaxed);
+			self.stats.difficulty_bits.store(bits, Ordering::Relaxed);
+			{
+				let mut prev = self
+					.stats
+					.current_prev_hash
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				*prev = tip_hash;
+			}
+			self.stats.current_hashes.store(0, Ordering::Relaxed);
+			self.stats.grind_start_ms.store(now_epoch_ms(), Ordering::Relaxed);
+			self.stats.is_grinding.store(true, Ordering::Relaxed);
+
 			info!(height = new_height, bits = format!("{bits:#010x}"), "grinding nonce");
 
 			// Grind nonce on blocking pool.
@@ -406,16 +641,26 @@ impl Miner {
 			let cancel = Arc::new(AtomicBool::new(false));
 			let cancel_grind = Arc::clone(&cancel);
 			let enabled_grind = Arc::clone(&self.enabled);
+			let hashes_for_grind = Arc::clone(&self.stats.current_hashes);
 
 			let BlockHeader::V2(ref mut v2_header) = block.header else {
 				error!("assembled block has non-V2 header");
+				self.stats.is_grinding.store(false, Ordering::Relaxed);
 				continue;
 			};
 			let mut header_for_grind = v2_header.clone();
 			let target_clone = target;
+			let grind_start = Instant::now();
 
 			let grind_handle = tokio::task::spawn_blocking(move || {
-				let result = grind_nonce(&mut header_for_grind, &target_clone, &enabled_grind, &cancel_grind);
+				let result = grind_nonce(
+					&mut header_for_grind,
+					&target_clone,
+					&enabled_grind,
+					&cancel_grind,
+					&hashes_for_grind,
+					thread_count,
+				);
 				(result, header_for_grind)
 			});
 
@@ -426,12 +671,14 @@ impl Miner {
 						Ok(r) => r,
 						Err(e) => {
 							error!(error = %e, "grind task panicked");
+							self.stats.is_grinding.store(false, Ordering::Relaxed);
 							continue;
 						}
 					}
 				}
 				_ = self.tip_rx.changed() => {
 					cancel.store(true, Ordering::Relaxed);
+					self.stats.is_grinding.store(false, Ordering::Relaxed);
 					info!(height = new_height, "tip changed during mining, restarting");
 					continue;
 				}
@@ -441,57 +688,59 @@ impl Miner {
 
 			match grind_result {
 				GrindResult::Found => {
+					self.stats.is_grinding.store(false, Ordering::Relaxed);
+
 					// Update header with the mined nonce
 					block.header = BlockHeader::V2(mined_header);
 					let block_hash = block.header.block_hash();
+					let nonce = block.header.nonce();
+
+					self.stats.blocks_mined.fetch_add(1, Ordering::Relaxed);
+					{
+						let elapsed_secs = grind_start.elapsed().as_secs_f64();
+						let mut history = self
+							.stats
+							.last_mined
+							.lock()
+							.unwrap_or_else(std::sync::PoisonError::into_inner);
+						history.push_front(LastMinedBlock {
+							height: new_height,
+							hash: block_hash,
+							nonce,
+							elapsed_secs,
+						});
+						while history.len() > 4 {
+							history.pop_back();
+						}
+						drop(history);
+					}
 
 					info!(
 						height = new_height,
 						hash = %block_hash,
-						nonce = block.header.nonce(),
+						nonce,
 						"mined new v2 block"
 					);
 
-					// Connect block to chainstate
-					if let Err(e) = self.chainstate.connect_block(&block, new_height, &block_hash) {
-						error!(
-							height = new_height,
-							hash = %block_hash,
-							error = %e,
-							"failed to connect mined block"
-						);
-						continue;
-					}
-
-					// Store raw block data so catch-up can replay it on restart
+					// Send to download manager for connection, storage, and relay
 					let raw_bytes = block.to_bytes();
-					if let Err(e) = self.block_store.store_block(&block_hash, &raw_bytes) {
-						warn!(
-							height = new_height,
-							hash = %block_hash,
-							error = %e,
-							"failed to store mined block data"
-						);
-					}
-
-					// Insert header into header store
+					if self
+						.mined_tx
+						.send(MinedBlock {
+							block,
+							raw_bytes,
+							height: new_height,
+							hash: block_hash,
+						})
+						.await
+						.is_err()
 					{
-						let mut headers = self.node_manager.header_store.write();
-						if let Err(e) = headers.accept_header(block.header.clone()) {
-							warn!(
-								height = new_height,
-								hash = %block_hash,
-								error = %e,
-								"failed to insert mined header (may already exist)"
-							);
-						}
+						error!("mined block channel closed, shutting down miner");
+						return;
 					}
-
-					// The miner reads the next tip from chainstate.tip_height()
-					// directly. The watch channel is owned by BlockDownloadManager
-					// and will reflect this block only when BDM processes it
 				}
 				GrindResult::Exhausted => {
+					self.stats.is_grinding.store(false, Ordering::Relaxed);
 					warn!(
 						height = new_height,
 						"nonce space exhausted, will retry with new timestamp"
@@ -499,6 +748,7 @@ impl Miner {
 					// Loop will reassemble with a new timestamp
 				}
 				GrindResult::Cancelled => {
+					self.stats.is_grinding.store(false, Ordering::Relaxed);
 					info!(height = new_height, "mining cancelled");
 					// Loop will restart
 				}

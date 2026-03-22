@@ -12,6 +12,14 @@ use crate::types::hash::Hash256;
 /// `PoW` `derive_key` context string for BLAKE3 proof-of-work
 pub const POW_CONTEXT: &str = "i0coin-pow-v1";
 
+/// Returns a BLAKE3 `Hasher` with the `PoW` context key already derived
+///
+/// Callers can clone this and feed data without re-deriving the context
+/// on every hash, which `blake3::derive_key()` would otherwise do
+pub fn pow_base_hasher() -> blake3::Hasher {
+	blake3::Hasher::new_derive_key(POW_CONTEXT)
+}
+
 /// V2 hasher using BLAKE3 for all operations
 pub struct V2Hasher;
 

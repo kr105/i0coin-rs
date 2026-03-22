@@ -139,11 +139,16 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new(Arc::clone(&profile))));
 	node_manager.set_mempool(Arc::clone(&mempool));
 
+	// Create miner handle early so the TUI can display mining stats from the start.
+	// The actual miner task is spawned later when tip_watch_rx is available
+	let miner_handle = i0coin::miner::MinerHandle::new(args.mine);
+
 	// Spawn TUI before any heavy I/O so loading progress is visible
 	let ui_handle = tui_rx.map(|log_rx| {
 		let nm = Arc::clone(&node_manager);
 		let mp = Arc::clone(&mempool);
-		tokio::task::spawn_blocking(move || tui_start(nm, log_rx, mp))
+		let mh = miner_handle.clone();
+		tokio::task::spawn_blocking(move || tui_start(nm, log_rx, mp, mh))
 	});
 
 	// Load headers from backend (slow: reads + hashes all stored headers)
@@ -283,6 +288,9 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	let (block_tx, block_rx) = tokio::sync::mpsc::channel(512);
 	node_manager.set_block_sender(block_tx);
 
+	// Create channel for locally mined blocks to flow into the download manager
+	let (mined_tx, mined_rx) = tokio::sync::mpsc::channel(4);
+
 	// Create channel for peer disconnect notifications so the download
 	// manager can immediately reassign in-flight blocks
 	let (disconnect_tx, disconnect_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -392,6 +400,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					nm,
 					bs,
 					block_rx,
+					mined_rx,
 					disconnect_rx,
 					reorg_rx,
 					cs,
@@ -414,23 +423,19 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		manager.run().await;
 	});
 
-	// Spawn miner if --mine flag is set
-	let miner_handle = if args.mine {
+	// Spawn miner (always created, --mine controls initial enabled state)
+	if args.mine {
 		info!("miner enabled, will start after reaching fork height");
-		let miner = i0coin::miner::Miner::new(
-			Arc::clone(&chainstate),
-			Arc::clone(&node_manager),
-			Arc::clone(&profile),
-			params.clone(),
-			tip_watch_rx,
-			Arc::clone(&block_store),
-		);
-		Some(miner.spawn())
-	} else {
-		// Consume the receiver so it doesn't leak
-		drop(tip_watch_rx);
-		None
-	};
+	}
+	let miner = i0coin::miner::Miner::new(
+		Arc::clone(&node_manager),
+		Arc::clone(&profile),
+		params.clone(),
+		tip_watch_rx,
+		mined_tx,
+		&miner_handle,
+	);
+	miner.spawn();
 
 	// Spawn tx relay task that announces new mempool txs to peers
 	let nm = Arc::clone(&node_manager);
@@ -639,9 +644,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 
 	// Stop blocking sync loops via cooperative flags
 	dl_shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
-	if let Some(ref handle) = miner_handle {
-		handle.stop();
-	}
+	miner_handle.stop();
 
 	// Abort all async tasks so they stop at the next await point
 	for handle in &abort_handles {

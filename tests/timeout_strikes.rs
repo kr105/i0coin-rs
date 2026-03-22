@@ -122,6 +122,7 @@ fn setup_bdm() -> (Arc<NodeManager>, BlockDownloadManager, tempfile::TempDir) {
 	let bs = Arc::new(BlockStore::open(dir.path()).unwrap());
 	let cs = Arc::new(i0coin::chainstate::ChainState::open(dir.path(), u32::MAX, Arc::clone(&profile)).unwrap());
 	let (_tx, rx) = tokio::sync::mpsc::channel(32);
+	let (_mtx, mrx) = tokio::sync::mpsc::channel(4);
 	let (_dtx, drx) = tokio::sync::mpsc::unbounded_channel();
 	let (_rtx, rrx) = tokio::sync::mpsc::unbounded_channel();
 	let mempool = Arc::new(tokio::sync::RwLock::new(i0coin::mempool::Mempool::new(Arc::clone(
@@ -135,6 +136,7 @@ fn setup_bdm() -> (Arc<NodeManager>, BlockDownloadManager, tempfile::TempDir) {
 		Arc::clone(&nm),
 		bs,
 		rx,
+		mrx,
 		drx,
 		rrx,
 		cs,

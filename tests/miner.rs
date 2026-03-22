@@ -6,16 +6,20 @@
 	clippy::unwrap_used,
 	clippy::indexing_slicing,
 	clippy::arithmetic_side_effects,
-	clippy::panic
+	clippy::panic,
+	clippy::significant_drop_tightening // mutex guard patterns trigger false positives
 )]
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use i0coin::consensus::U256;
 use i0coin::consensus::v2::block_rules::check_block;
 use i0coin::consensus::v2::subsidy::TAIL_EMISSION;
-use i0coin::miner::{GrindResult, assemble_v2_block, grind_nonce, should_mine_at_tip};
+use i0coin::miner::{
+	GrindResult, LastMinedBlock, MinerHandle, MinerStats, assemble_v2_block, format_hashrate, format_u64, grind_nonce,
+	should_mine_at_tip,
+};
 use i0coin::types::block::{Block, BlockHeader};
 use i0coin::types::hash::Hash256;
 
@@ -29,7 +33,8 @@ fn grind_nonce_finds_valid_nonce_easy_target() {
 	};
 	let keep_running = Arc::new(AtomicBool::new(true));
 	let cancel = Arc::new(AtomicBool::new(false));
-	let result = grind_nonce(header, &target, &keep_running, &cancel);
+	let total_hashes = Arc::new(AtomicU64::new(0));
+	let result = grind_nonce(header, &target, &keep_running, &cancel, &total_hashes, 4);
 	assert_eq!(result, GrindResult::Found);
 }
 
@@ -44,7 +49,8 @@ fn grind_nonce_respects_cancel_flag() {
 	// Set cancel before starting -- should return Cancelled immediately
 	let keep_running = Arc::new(AtomicBool::new(true));
 	let cancel = Arc::new(AtomicBool::new(true));
-	let result = grind_nonce(header, &target, &keep_running, &cancel);
+	let total_hashes = Arc::new(AtomicU64::new(0));
+	let result = grind_nonce(header, &target, &keep_running, &cancel, &total_hashes, 4);
 	assert_eq!(result, GrindResult::Cancelled);
 }
 
@@ -58,7 +64,8 @@ fn grind_nonce_produces_valid_pow_hash() {
 	};
 	let keep_running = Arc::new(AtomicBool::new(true));
 	let cancel = Arc::new(AtomicBool::new(false));
-	let result = grind_nonce(header, &target, &keep_running, &cancel);
+	let total_hashes = Arc::new(AtomicU64::new(0));
+	let result = grind_nonce(header, &target, &keep_running, &cancel, &total_hashes, 4);
 	assert_eq!(result, GrindResult::Found);
 
 	// Verify the resulting hash is actually below the target
@@ -165,4 +172,175 @@ fn assembled_v2_block_survives_roundtrip() {
 	assert_eq!(parsed.header.block_hash(), block.header.block_hash());
 	assert_eq!(parsed.transactions.len(), block.transactions.len());
 	assert_eq!(parsed.transactions[0].txid(), block.transactions[0].txid());
+}
+
+// ---------------------------------------------------------------------------
+// MinerStats tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn miner_stats_new_defaults() {
+	let stats = MinerStats::new();
+	assert!(!stats.is_grinding.load(Ordering::Relaxed));
+	assert_eq!(stats.mining_height.load(Ordering::Relaxed), 0);
+	assert_eq!(stats.difficulty_bits.load(Ordering::Relaxed), 0);
+	assert_eq!(stats.grind_start_ms.load(Ordering::Relaxed), 0);
+	assert_eq!(stats.thread_count.load(Ordering::Relaxed), 0);
+	assert_eq!(stats.current_hashes.load(Ordering::Relaxed), 0);
+	assert_eq!(stats.blocks_mined.load(Ordering::Relaxed), 0);
+	assert_eq!(*stats.current_prev_hash.lock().unwrap(), Hash256::ZERO);
+	assert!(stats.last_mined.lock().unwrap().is_empty());
+}
+
+#[test]
+fn miner_stats_atomic_updates() {
+	let stats = MinerStats::new();
+	stats.is_grinding.store(true, Ordering::Relaxed);
+	stats.mining_height.store(42, Ordering::Relaxed);
+	stats.difficulty_bits.store(0x1d00_ffff, Ordering::Relaxed);
+	stats.grind_start_ms.store(1_700_000_000_000, Ordering::Relaxed);
+	stats.thread_count.store(8, Ordering::Relaxed);
+	stats.current_hashes.store(999_999, Ordering::Relaxed);
+	stats.blocks_mined.store(3, Ordering::Relaxed);
+
+	assert!(stats.is_grinding.load(Ordering::Relaxed));
+	assert_eq!(stats.mining_height.load(Ordering::Relaxed), 42);
+	assert_eq!(stats.difficulty_bits.load(Ordering::Relaxed), 0x1d00_ffff);
+	assert_eq!(stats.grind_start_ms.load(Ordering::Relaxed), 1_700_000_000_000);
+	assert_eq!(stats.thread_count.load(Ordering::Relaxed), 8);
+	assert_eq!(stats.current_hashes.load(Ordering::Relaxed), 999_999);
+	assert_eq!(stats.blocks_mined.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn miner_stats_last_mined_update() {
+	let stats = MinerStats::new();
+	let hash = Hash256::from_bytes([0xab; 32]);
+	stats.last_mined.lock().unwrap().push_front(LastMinedBlock {
+		height: 100,
+		hash,
+		nonce: 42,
+		elapsed_secs: 1.5,
+	});
+	let guard = stats.last_mined.lock().unwrap();
+	let last = guard.front().unwrap();
+	assert_eq!(last.height, 100);
+	assert_eq!(last.hash, hash);
+	assert_eq!(last.nonce, 42);
+	assert!((last.elapsed_secs - 1.5).abs() < f64::EPSILON);
+}
+
+// ---------------------------------------------------------------------------
+// Formatting function tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn format_hashrate_zero() {
+	assert_eq!(format_hashrate(0.0), "0.00 H/s");
+}
+
+#[test]
+fn format_hashrate_units() {
+	assert_eq!(format_hashrate(999.0), "999.00 H/s");
+	assert_eq!(format_hashrate(1_000.0), "1.00 KH/s");
+	assert_eq!(format_hashrate(1_500.0), "1.50 KH/s");
+	assert_eq!(format_hashrate(1_000_000.0), "1.00 MH/s");
+	assert_eq!(format_hashrate(1_000_000_000.0), "1.00 GH/s");
+}
+
+#[test]
+fn format_u64_thousands() {
+	assert_eq!(format_u64(0), "0");
+	assert_eq!(format_u64(999), "999");
+	assert_eq!(format_u64(1_000), "1,000");
+	assert_eq!(format_u64(1_234_567), "1,234,567");
+	assert_eq!(format_u64(1_234_567_890), "1,234,567,890");
+}
+
+// ---------------------------------------------------------------------------
+// MinerHandle tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn miner_handle_start_stop() {
+	let handle = MinerHandle::new(false);
+	assert!(!handle.is_running());
+	handle.start();
+	assert!(handle.is_running());
+	handle.stop();
+	assert!(!handle.is_running());
+}
+
+#[test]
+fn miner_handle_toggle() {
+	let handle = MinerHandle::new(false);
+	let state = handle.toggle();
+	assert!(state);
+	assert!(handle.is_running());
+}
+
+#[test]
+fn miner_handle_toggle_twice() {
+	let handle = MinerHandle::new(true);
+	handle.toggle();
+	assert!(!handle.is_running());
+	handle.toggle();
+	assert!(handle.is_running());
+}
+
+#[test]
+fn miner_handle_stats_access() {
+	let handle = MinerHandle::new(false);
+	handle.stats().mining_height.store(42, Ordering::Relaxed);
+	assert_eq!(handle.stats().mining_height.load(Ordering::Relaxed), 42);
+}
+
+#[test]
+fn miner_handle_clone_shares_state() {
+	let handle = MinerHandle::new(false);
+	let clone = handle.clone();
+	handle.start();
+	assert!(clone.is_running());
+}
+
+#[test]
+fn grind_nonce_updates_external_hashes() {
+	// Easy target so grind finds a nonce quickly
+	let target = U256::MAX >> 1;
+	let mut block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x2100_ffff);
+	let BlockHeader::V2(ref mut header) = block.header else {
+		panic!("expected V2");
+	};
+	let keep_running = Arc::new(AtomicBool::new(true));
+	let cancel = Arc::new(AtomicBool::new(false));
+	let total_hashes = Arc::new(AtomicU64::new(0));
+	let result = grind_nonce(header, &target, &keep_running, &cancel, &total_hashes, 4);
+	assert_eq!(result, GrindResult::Found);
+	assert!(total_hashes.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn grind_nonce_resets_work_on_cancel() {
+	// Impossible target + cancel already set
+	let target = U256::one();
+	let mut block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x0100_0001);
+	let BlockHeader::V2(ref mut header) = block.header else {
+		panic!("expected V2");
+	};
+	let keep_running = Arc::new(AtomicBool::new(true));
+	let cancel = Arc::new(AtomicBool::new(true));
+	let total_hashes = Arc::new(AtomicU64::new(0));
+	let result = grind_nonce(header, &target, &keep_running, &cancel, &total_hashes, 4);
+	assert_eq!(result, GrindResult::Cancelled);
+	assert_eq!(total_hashes.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn miner_handle_toggle_wakes_loop() {
+	let handle = MinerHandle::new(false);
+	// Toggle enables the miner and should fire the wake notify
+	handle.toggle();
+	// The notification should be available
+	let result = tokio::time::timeout(std::time::Duration::from_millis(100), handle.wake_notified()).await;
+	assert!(result.is_ok(), "wake notification should be available after toggle");
 }

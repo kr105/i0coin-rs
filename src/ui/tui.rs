@@ -14,17 +14,18 @@ use tokio::sync::mpsc;
 
 use crate::{
 	mempool::{MempoolStats, RecentTxEntry},
+	miner::MinerHandle,
 	nodes::NodeManager,
 	tui_layer::TuiLogEntry,
 };
 
-use super::{tab_logs, tab_mempool, tab_overview, tab_peers};
+use super::{tab_logs, tab_mempool, tab_mining, tab_overview, tab_peers};
 
 /// Number of tabs in the TUI
-const TAB_COUNT: usize = 4;
+const TAB_COUNT: usize = 5;
 
 /// Tab label names in display order
-const TAB_NAMES: [&str; TAB_COUNT] = ["Overview", "Mempool", "Peers", "Logs"];
+const TAB_NAMES: [&str; TAB_COUNT] = ["Overview", "Mempool", "Peers", "Logs", "Mining"];
 
 /// Interval between stats-driven redraws when no log events arrive
 const STATS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -37,7 +38,7 @@ struct TuiState {
 	prev_time: std::time::Instant,
 	/// Computed headers-per-second rate
 	headers_per_sec: f64,
-	/// Currently active tab index (0-3)
+	/// Currently active tab index (0-4)
 	active_tab: usize,
 	/// Mempool statistics (updated when wired in)
 	mempool_stats: MempoolStats,
@@ -55,9 +56,10 @@ pub fn tui_start(
 	node_manager: Arc<NodeManager>,
 	log_receiver: mpsc::Receiver<TuiLogEntry>,
 	mempool: Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
+	miner: MinerHandle,
 ) {
 	let terminal = ratatui::init();
-	if let Err(e) = run(terminal, &node_manager, log_receiver, &mempool) {
+	if let Err(e) = run(terminal, &node_manager, log_receiver, &mempool, &miner) {
 		// TUI owns the terminal and the tracing channel may be dead, stderr is the only output option
 		#[allow(clippy::print_stderr)]
 		{
@@ -76,6 +78,7 @@ fn run(
 	node_manager: &Arc<NodeManager>,
 	mut log_receiver: mpsc::Receiver<TuiLogEntry>,
 	mempool: &Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
+	miner: &MinerHandle,
 ) -> Result<()> {
 	let mut log_buffer = VecDeque::new();
 	let mut last_draw = std::time::Instant::now();
@@ -89,7 +92,7 @@ fn run(
 	};
 
 	// Initial draw so the screen isn't blank
-	terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state))?;
+	terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
 
 	loop {
 		let mut needs_redraw = false;
@@ -129,7 +132,7 @@ fn run(
 				tui_state.prev_time = std::time::Instant::now();
 			}
 
-			terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state))?;
+			terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
 			last_draw = std::time::Instant::now();
 		}
 
@@ -147,7 +150,12 @@ fn run(
 					{
 						tui_state.active_tab = (tui_state.active_tab + 1) % TAB_COUNT;
 					}
-					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state))?;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
+					last_draw = std::time::Instant::now();
+				}
+				KeyCode::Char('m') if tui_state.active_tab == 4 => {
+					miner.toggle();
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
 					last_draw = std::time::Instant::now();
 				}
 				_ => {}
@@ -158,7 +166,13 @@ fn run(
 }
 
 /// Renders the tab bar, active tab content, and help bar
-fn draw(frame: &mut Frame, node_manager: &NodeManager, log_buffer: &VecDeque<TuiLogEntry>, tui_state: &TuiState) {
+fn draw(
+	frame: &mut Frame,
+	node_manager: &NodeManager,
+	log_buffer: &VecDeque<TuiLogEntry>,
+	tui_state: &TuiState,
+	miner: &MinerHandle,
+) {
 	let main_chunks = Layout::default()
 		.direction(Direction::Vertical)
 		.constraints([
@@ -216,13 +230,14 @@ fn draw(frame: &mut Frame, node_manager: &NodeManager, log_buffer: &VecDeque<Tui
 		3 => {
 			tab_logs::render(frame, main_chunks[1], log_buffer);
 		}
+		4 => tab_mining::render(frame, main_chunks[1], miner),
 		// active_tab is always 0..TAB_COUNT due to modulo in Tab handler
 		_ => {}
 	}
 
 	// Help bar
 	#[allow(clippy::indexing_slicing)] // layout produces exactly 3 elements
-	draw_help_bar(frame, main_chunks[2]);
+	draw_help_bar(frame, main_chunks[2], tui_state.active_tab);
 }
 
 /// Renders the tab bar with the active tab highlighted
@@ -279,13 +294,22 @@ pub(crate) fn format_progress_bar(ratio: f64, width: usize) -> String {
 }
 
 /// Renders the help bar at the bottom
-fn draw_help_bar(frame: &mut Frame, area: Rect) {
-	let help = Line::from(vec![
+fn draw_help_bar(frame: &mut Frame, area: Rect, active_tab: usize) {
+	let mut spans = vec![
 		Span::styled(" Tab", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
 		Span::styled(":switch", Style::default().fg(Color::DarkGray)),
 		Span::styled("  ", Style::default()),
 		Span::styled("q", Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
 		Span::styled(":quit", Style::default().fg(Color::DarkGray)),
-	]);
+	];
+	if active_tab == 4 {
+		spans.push(Span::styled("  ", Style::default()));
+		spans.push(Span::styled(
+			"m",
+			Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+		));
+		spans.push(Span::styled(":toggle mining", Style::default().fg(Color::DarkGray)));
+	}
+	let help = Line::from(spans);
 	frame.render_widget(Paragraph::new(help), area);
 }
