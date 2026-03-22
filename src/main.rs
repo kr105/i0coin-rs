@@ -98,7 +98,12 @@ async fn main() -> Result<()> {
 			.init();
 
 		info!("i0coin-rs v{} - Starting ...", env!("CARGO_PKG_VERSION"));
-		run_core(Some(log_rx), &args).await
+		let result = run_core(Some(log_rx), &args).await;
+		if let Err(ref e) = result {
+			error!(error = %e, "startup failed");
+			tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+		}
+		result
 	}
 }
 
@@ -172,6 +177,18 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	node_manager.set_block_store(Arc::clone(&block_store));
 	node_manager.set_chainstate(Arc::clone(&chainstate));
 
+	// If the chainstate has blocks but the index can't find the tip,
+	// the index is missing entries (common after crash during IBD when
+	// pending entries hadn't been flushed). Rebuild automatically --
+	// the flat files embed block hashes so reindexing is safe
+	if chainstate.tip_height() > 0 && !block_store.has_block(&chainstate.tip()) {
+		info!("block index missing chainstate tip, reindexing flat files");
+		let bs = Arc::clone(&block_store);
+		tokio::task::spawn_blocking(move || bs.reindex_flat_files())
+			.await
+			.context("reindex task panicked")??;
+	}
+
 	// Fork migration: detect and roll back blocks stored under the wrong
 	// consensus version (e.g. V1 blocks past fork_height, or V2 blocks
 	// before fork_height after the fork height was changed)
@@ -180,10 +197,9 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		let cs = Arc::clone(&chainstate);
 		let bs = Arc::clone(&block_store);
 		let fork_height = params.v2_fork_height;
-		let force_fix = args.force_fix_chainstate;
 		tokio::task::spawn_blocking(move || {
 			let mut headers = nm.header_store.write();
-			i0coin::fork_migration::check_and_migrate(&cs, &bs, &mut headers, fork_height, force_fix)
+			i0coin::fork_migration::check_and_migrate(&cs, &bs, &mut headers, fork_height)
 		})
 		.await
 		.context("fork migration task panicked")??;

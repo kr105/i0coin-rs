@@ -214,25 +214,6 @@ impl ChainState {
 		txn.commit().context("failed to commit durable flush")
 	}
 
-	/// Wipes all chainstate tables and resets the tip to genesis
-	///
-	/// Used as a last resort by fork migration when block data is
-	/// missing and clean disconnect is impossible. The node will
-	/// re-sync the UTXO set from scratch on next startup
-	pub fn reset_to_genesis(&self) -> Result<()> {
-		let txn = self.db.begin_write().context("failed to begin write txn for chainstate reset")?;
-		txn.delete_table(UTXO_SET).context("failed to delete utxos table")?;
-		txn.open_table(UTXO_SET).context("failed to recreate utxos table")?;
-		txn.delete_table(META).context("failed to delete meta table")?;
-		txn.open_table(META).context("failed to recreate meta table")?;
-		txn.delete_table(UNDO_INDEX).context("failed to delete undo_index table")?;
-		txn.open_table(UNDO_INDEX).context("failed to recreate undo_index table")?;
-		txn.commit().context("failed to commit chainstate reset")?;
-		*self.tip.write() = (Hash256::ZERO, 0);
-		info!("chainstate wiped, will re-sync from genesis");
-		Ok(())
-	}
-
 	/// Returns a reference to the underlying database
 	///
 	/// Exposed for testing purposes

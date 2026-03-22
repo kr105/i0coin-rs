@@ -435,3 +435,119 @@ async fn announcement_when_caught_up() {
 	let announced = announce_rx.try_recv().unwrap();
 	assert_eq!(announced, genesis_hash);
 }
+
+#[tokio::test]
+async fn timeout_scan_uses_gap_timeout_for_gap_block() {
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
+	);
+
+	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
+
+	// Gap block at next_connect_height=1, requested 5s ago (> GAP_TIMEOUT=4s but < REQUEST_TIMEOUT=10s)
+	let gap_time = Instant::now() - Duration::from_secs(5);
+	mgr.in_flight.insert(
+		Hash256::from_bytes([0xAA; 32]),
+		i0coin::nodes::block_download::InFlightEntry {
+			peer: fake_ip,
+			requested_at: gap_time,
+			height: 1, // == next_connect_height
+		},
+	);
+
+	// Non-gap block at height 10, also requested 5s ago (< REQUEST_TIMEOUT=10s, should survive)
+	mgr.in_flight.insert(
+		Hash256::from_bytes([0xBB; 32]),
+		i0coin::nodes::block_download::InFlightEntry {
+			peer: fake_ip,
+			requested_at: gap_time,
+			height: 10,
+		},
+	);
+
+	mgr.handle_timeout_scan();
+
+	// Gap block should be expired (5s > 4s GAP_TIMEOUT)
+	assert!(!mgr.in_flight.contains_key(&Hash256::from_bytes([0xAA; 32])));
+	// Non-gap block should survive (5s < 10s REQUEST_TIMEOUT)
+	assert!(mgr.in_flight.contains_key(&Hash256::from_bytes([0xBB; 32])));
+}
+
+#[tokio::test]
+async fn timeout_scan_sets_last_gap_peer() {
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
+	);
+
+	let slow_peer: std::net::IpAddr = "1.2.3.4".parse().unwrap();
+	let old_time = Instant::now() - Duration::from_secs(120);
+
+	// Gap block from slow_peer
+	mgr.in_flight.insert(
+		Hash256::from_bytes([0xAA; 32]),
+		i0coin::nodes::block_download::InFlightEntry {
+			peer: slow_peer,
+			requested_at: old_time,
+			height: 1, // == next_connect_height
+		},
+	);
+
+	mgr.handle_timeout_scan();
+
+	assert_eq!(mgr.last_gap_peer, Some(slow_peer));
+}
+
+#[tokio::test]
+async fn next_height_capped_relative_to_connect_height() {
+	let (nm, bs, rx, drx, rrx, cs, mp, atx, twtx, _dir) = setup();
+	let mut mgr = BlockDownloadManager::new(
+		nm,
+		bs,
+		rx,
+		drx,
+		rrx,
+		cs,
+		mp,
+		atx,
+		twtx,
+		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
+	);
+
+	// Manually set next_height far ahead of next_connect_height
+	mgr.next_connect_height = 100;
+	mgr.next_height = 10_000;
+
+	// fill_window returns immediately (no peers) but the cap should be applied
+	mgr.fill_window().await;
+
+	// next_height must not exceed next_connect_height + WINDOW_SIZE (512)
+	assert!(
+		mgr.next_height <= mgr.next_connect_height + 512,
+		"next_height {} should be <= next_connect_height {} + 512",
+		mgr.next_height,
+		mgr.next_connect_height
+	);
+}

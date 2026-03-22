@@ -56,12 +56,6 @@ pub struct Args {
 	/// Enable the embedded block miner
 	#[arg(long)]
 	pub mine: bool,
-
-	/// Force-rebuild the chainstate if block data is missing during fork
-	/// migration. Without this flag, the node exits with an error instead of
-	/// wiping the UTXO set. Requires a full re-sync of the chainstate
-	#[arg(long)]
-	pub force_fix_chainstate: bool,
 }
 
 fn default_datadir() -> PathBuf {

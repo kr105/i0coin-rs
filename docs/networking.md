@@ -143,21 +143,23 @@ Peers that consistently time out are progressively excluded from block and heade
 
 | Parameter | Value |
 |-----------|-------|
-| Max strikes before exclusion | 5 |
+| Max strikes before deprioritization | 5 |
 | Strike decay interval | 5 minutes per strike |
 | Header request timeout | 5 seconds |
 | Header scanner interval | 3 seconds |
+| Gap block timeout | 4 seconds |
+| Standard block timeout | 10 seconds |
 | Full recovery time | 25 minutes minimum |
 
-When a peer reaches 5 strikes, its `strike_excluded` flag is set. Excluded peers:
-- Do not receive `getdata` for blocks (filtered from `fill_window`)
-- Do not receive `getheaders` from any send site (verack, headers follow-up, block inv)
-- Remain connected for addr gossip, inv relay, ping/pong, and all other protocol traffic
-- Have all remaining in-flight block requests immediately cleared
+When a peer accumulates 5 or more timeout strikes:
+- It is deprioritized (sorted last) for `getdata` block requests in `fill_window`
+- It does not receive `getheaders` from any send site (verack, headers follow-up, block inv)
+- It remains connected for addr gossip, inv relay, ping/pong, and all other protocol traffic
+- It is never fully excluded -- if all peers have high strikes, the least-struck peer still gets requests
 
-Exclusion is sticky: dropping below 5 strikes alone does not restore eligibility. A peer must decay all the way to 0 strikes before `strike_excluded` is cleared. At 5 minutes per strike, a fully excluded peer takes at least 25 minutes of clean behavior to recover.
+Strike decay decrements one strike per 5 minutes of clean behavior. A peer at max strikes takes 25 minutes to fully recover. Strike state survives disconnect/reconnect within a session but is not persisted across restarts.
 
-Strike state survives disconnect/reconnect within a session (same `Node` entry is reused) but is not persisted across restarts. If all connected peers become excluded, recovery happens naturally through strike decay and new peer connections.
+The gap block (at `next_connect_height`) uses a shorter 4-second timeout instead of the standard 10 seconds. When the gap block times out, the next request goes to a different peer (tracked via `last_gap_peer`). The gap block is always requested regardless of the refill threshold -- it is never blocked by window management. When pending blocks accumulate past half the window size, only the gap block is requested until the gap clears.
 
 ### Chainstate Connection
 

@@ -8,19 +8,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use tracing::{debug, info, warn};
 
 use crate::types::hash::{HASH_LEN, Hash256};
 
-/// i0coin mainnet magic bytes used as flat file block separator
-const BLOCK_MAGIC: [u8; 4] = [0xF1, 0xB2, 0xB3, 0xD4];
+/// Flat file entry magic (v2 format with embedded block hash).
+/// Deliberately different from `NET_MAGIC` so old-format flat files
+/// are cleanly ignored by the scanner
+const BLOCK_MAGIC: [u8; 4] = [0xF1, 0xB2, 0xB3, 0xD5];
 
 /// Default maximum flat file size before rotation (256 MB)
 const DEFAULT_MAX_FILE_SIZE: u64 = 256 * 1024 * 1024;
 
-/// Size of the block entry prefix: magic (4) + size (4)
-const ENTRY_PREFIX_SIZE: u64 = 8;
+/// Size of the block entry prefix: magic (4) + size (4) + hash (32)
+const ENTRY_PREFIX_SIZE: u64 = 40;
 
 /// Table mapping block hash (32 bytes) to location (`file_number`: u16, offset: u32, size: u32)
 const BLOCK_INDEX: TableDefinition<&[u8; 32], (u16, u32, u32)> = TableDefinition::new("block_index");
@@ -31,7 +33,7 @@ pub struct BlockLocation {
 	pub file_number: u16,
 	/// Byte offset within the file (points to the magic prefix)
 	pub offset: u32,
-	/// Size of the raw block data (excluding the 8-byte prefix)
+	/// Size of the raw block data (excluding the prefix)
 	pub size: u32,
 }
 
@@ -45,7 +47,11 @@ struct PendingEntry {
 
 /// Flat-file block storage with redb index
 ///
-/// Blocks are appended to `blkNNNNN.dat` files with a magic+size prefix.
+/// Blocks are appended to `blkNNNNN.dat` files with a
+/// magic + size + hash prefix. The embedded hash makes flat files
+/// self-describing: the index can be rebuilt by scanning entries
+/// without parsing block headers.
+///
 /// A redb table maps block hashes to their file location for O(1) lookup.
 ///
 /// During IBD, writes are batched: flat file writes happen immediately but
@@ -210,6 +216,7 @@ impl BlockStore {
 		file.write_all(&BLOCK_MAGIC).context("failed to write block magic")?;
 		file.write_all(&block_size.to_le_bytes())
 			.context("failed to write block size")?;
+		file.write_all(hash.as_bytes()).context("failed to write block hash")?;
 		file.write_all(raw_bytes).context("failed to write block data")?;
 
 		let current_fn = *file_number;
@@ -226,7 +233,10 @@ impl BlockStore {
 			// Post-IBD: fsync flat file and commit index immediately
 			file.sync_all().context("failed to fsync flat file")?;
 
-			let txn = self.db.begin_write().context("failed to begin write txn for block index")?;
+			let txn = self
+				.db
+				.begin_write()
+				.context("failed to begin write txn for block index")?;
 			{
 				let mut table = txn
 					.open_table(BLOCK_INDEX)
@@ -308,6 +318,18 @@ impl BlockStore {
 		self.pending.lock().len()
 	}
 
+	/// Returns the number of entries in the block index
+	pub fn indexed_count(&self) -> Result<u64> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for index count")?;
+		let table = txn
+			.open_table(BLOCK_INDEX)
+			.context("failed to open block_index for count")?;
+		table.len().context("failed to count block_index entries")
+	}
+
 	/// Checks if a block is already stored in the index
 	pub fn has_block(&self, hash: &Hash256) -> bool {
 		self.get_location(hash).is_some()
@@ -350,8 +372,8 @@ impl BlockStore {
 
 	/// Loads raw block bytes from the flat file by hash
 	///
-	/// Looks up the block's location in the index, seeks past the 8-byte
-	/// magic+size prefix, and reads the raw block data
+	/// Looks up the block's location in the index, seeks past the
+	/// 40-byte prefix (magic + size + hash), and reads the raw block data
 	pub fn load_block(&self, hash: &Hash256) -> Result<Vec<u8>> {
 		let loc = self
 			.get_location(hash)
@@ -361,8 +383,8 @@ impl BlockStore {
 		let mut file =
 			File::open(&file_path).with_context(|| format!("failed to open block file {}", file_path.display()))?;
 
-		// Seek past the magic+size prefix to the actual block data
-		#[allow(clippy::arithmetic_side_effects)] // u32 offset + 8 fits u64
+		// Seek past the prefix to the actual block data
+		#[allow(clippy::arithmetic_side_effects)] // u32 offset + 40 fits u64
 		let data_offset = u64::from(loc.offset) + ENTRY_PREFIX_SIZE;
 		file.seek(SeekFrom::Start(data_offset))
 			.context("failed to seek in block file")?;
@@ -411,8 +433,9 @@ impl BlockStore {
 	///
 	/// Scans the index to find the expected minimum size of each flat file
 	/// (max offset + prefix + block size per file). If any flat file is
-	/// smaller than what the index expects, the index is stale and gets
-	/// cleared. Returns the highest valid file number, or 0 if cleared
+	/// smaller than what the index expects, entries for that file are
+	/// removed (other files' entries are kept intact). Returns the highest
+	/// valid file number, or 0 if no valid files remain
 	fn verify_or_clear_index(db: &Database, blocks_dir: &Path) -> Result<u16> {
 		let txn = db.begin_read().context("failed to begin read txn for index verify")?;
 		let table = txn
@@ -442,17 +465,27 @@ impl BlockStore {
 			return Ok(0);
 		}
 
-		// Check each referenced file against its expected minimum size
+		// Check each referenced file against its expected minimum size.
+		// Only remove entries for files that are short (e.g. crash during
+		// write), not the entire index -- other files are fine
+		let mut stale_files: Vec<u16> = Vec::new();
 		for (&fnum, &expected_size) in &file_expected_sizes {
 			let path = blocks_dir.join(format!("blk{fnum:05}.dat"));
 			let actual_size = path.metadata().map(|m| m.len()).unwrap_or(0);
 			if actual_size < expected_size {
 				warn!(
 					file_number = fnum,
-					expected_size, actual_size, "flat file smaller than index expects, clearing stale index"
+					expected_size, actual_size, "flat file smaller than index expects, removing stale entries"
 				);
-				Self::clear_index(db)?;
-				return Ok(0);
+				stale_files.push(fnum);
+			}
+		}
+
+		if !stale_files.is_empty() {
+			Self::remove_entries_for_files(db, &stale_files)?;
+			// Exclude stale files from the max file calculation
+			for fnum in &stale_files {
+				file_expected_sizes.remove(fnum);
 			}
 		}
 
@@ -489,6 +522,241 @@ impl BlockStore {
 		Ok(())
 	}
 
+	/// Rebuilds the block index by scanning all flat files on disk
+	///
+	/// Reads the embedded block hash from each entry's prefix -- no
+	/// header parsing or hash computation needed. Clears the existing
+	/// index first. Returns the number of blocks re-indexed.
+	///
+	/// The embedded hashes are trusted without re-verification. This is
+	/// safe as long as flat files are treated as a local-only data store
+	/// (same trust model as the chainstate database)
+	pub fn reindex_flat_files(&self) -> Result<usize> {
+		// Quick check: if the first flat file doesn't start with our magic,
+		// the data is incompatible and scanning would waste time
+		let first_file = self.blocks_dir.join("blk00000.dat");
+		if first_file.exists() {
+			let mut f = File::open(&first_file).with_context(|| format!("failed to open {}", first_file.display()))?;
+			let mut magic = [0u8; 4];
+			if f.read_exact(&mut magic).is_ok() && magic != BLOCK_MAGIC {
+				anyhow::bail!(
+					"flat files use an incompatible format (got magic {magic:02x?}). \
+					 Delete the blocks/ directory inside the data folder and restart to re-sync"
+				);
+			}
+		}
+
+		Self::clear_index(&self.db)?;
+
+		let mut count = 0usize;
+		let mut file_number: u16 = 0;
+
+		loop {
+			let path = self.blocks_dir.join(format!("blk{file_number:05}.dat"));
+			if !path.exists() {
+				break;
+			}
+
+			let file_len = path
+				.metadata()
+				.with_context(|| format!("failed to stat {}", path.display()))?
+				.len();
+			if file_len == 0 {
+				file_number = file_number
+					.checked_add(1)
+					.ok_or_else(|| anyhow::anyhow!("block file number overflow during reindex"))?;
+				continue;
+			}
+
+			let mut file =
+				File::open(&path).with_context(|| format!("failed to open {} for reindex", path.display()))?;
+
+			let batch_count = self.reindex_single_file(&mut file, file_number, file_len)?;
+			count = count.saturating_add(batch_count);
+
+			info!(file_number, blocks = batch_count, "reindexed flat file");
+
+			file_number = file_number
+				.checked_add(1)
+				.ok_or_else(|| anyhow::anyhow!("block file number overflow during reindex"))?;
+		}
+
+		info!(total = count, "flat file reindex complete");
+		Ok(count)
+	}
+
+	/// Scans a single flat file and inserts all block entries into the index
+	///
+	/// Each entry is: magic (4) + size (4 LE) + hash (32) + raw block data.
+	/// The hash is read directly from the prefix -- no header parsing needed.
+	/// Commits in batches to avoid holding a huge write transaction
+	fn reindex_single_file(&self, file: &mut File, file_number: u16, file_len: u64) -> Result<usize> {
+		const BATCH_SIZE: usize = 1000;
+		let mut magic_buf = [0u8; 4];
+		let mut size_buf = [0u8; 4];
+		let mut hash_buf = [0u8; HASH_LEN];
+		let mut count = 0usize;
+		let mut batch: Vec<([u8; HASH_LEN], u16, u32, u32)> = Vec::with_capacity(BATCH_SIZE);
+
+		loop {
+			let magic_pos = file
+				.stream_position()
+				.context("failed to get file position during reindex")?;
+			if magic_pos >= file_len {
+				break;
+			}
+
+			// Not enough room for even a prefix
+			if file_len.saturating_sub(magic_pos) < ENTRY_PREFIX_SIZE {
+				break;
+			}
+
+			// Read magic bytes
+			if file.read_exact(&mut magic_buf).is_err() {
+				break;
+			}
+			if magic_buf != BLOCK_MAGIC {
+				// Scan forward for the next valid magic sequence.
+				// scan_to_magic positions the file right after the magic,
+				// so we record the entry offset as 4 bytes before that
+				debug!(
+					file_number,
+					magic_pos, "unexpected bytes during reindex, scanning for next magic"
+				);
+				if !scan_to_magic(file, file_len)? {
+					break;
+				}
+			}
+
+			// Entry offset is 4 bytes before current position (the magic we just read/found)
+			let entry_offset = file
+				.stream_position()
+				.context("failed to get position after magic")?
+				.saturating_sub(4);
+
+			// Read block size
+			if file.read_exact(&mut size_buf).is_err() {
+				break;
+			}
+			let block_size = u32::from_le_bytes(size_buf);
+			if block_size == 0 {
+				debug!(file_number, entry_offset, "zero-size entry during reindex, skipping");
+				continue;
+			}
+
+			// Read block hash
+			if file.read_exact(&mut hash_buf).is_err() {
+				break;
+			}
+
+			// Sanity check: block data shouldn't exceed remaining file size
+			let remaining = file_len.saturating_sub(
+				file.stream_position()
+					.context("failed to get position after prefix read")?,
+			);
+			if u64::from(block_size) > remaining {
+				debug!(
+					file_number,
+					entry_offset, block_size, remaining, "block size exceeds remaining file data, stopping scan"
+				);
+				break;
+			}
+
+			// Skip past the block data
+			file.seek(SeekFrom::Current(i64::from(block_size)))
+				.context("failed to seek past block data during reindex")?;
+
+			if entry_offset > u64::from(u32::MAX) {
+				warn!(file_number, entry_offset, "entry offset exceeds u32::MAX, skipping");
+				continue;
+			}
+			#[allow(clippy::cast_possible_truncation)] // checked by the guard above
+			let offset_u32 = entry_offset as u32;
+			batch.push((hash_buf, file_number, offset_u32, block_size));
+			count = count.saturating_add(1);
+
+			if batch.len() >= BATCH_SIZE {
+				self.commit_reindex_batch(&mut batch)?;
+			}
+		}
+
+		if !batch.is_empty() {
+			self.commit_reindex_batch(&mut batch)?;
+		}
+
+		Ok(count)
+	}
+
+	/// Commits a batch of reindex entries to the block index
+	fn commit_reindex_batch(&self, batch: &mut Vec<([u8; HASH_LEN], u16, u32, u32)>) -> Result<()> {
+		let txn = self
+			.db
+			.begin_write()
+			.context("failed to begin write txn for reindex batch")?;
+		{
+			let mut table = txn
+				.open_table(BLOCK_INDEX)
+				.context("failed to open block_index for reindex batch")?;
+			for &(ref hash, fnum, offset, size) in batch.iter() {
+				table
+					.insert(hash, (fnum, offset, size))
+					.context("failed to insert block index entry during reindex")?;
+			}
+		}
+		txn.commit().context("failed to commit reindex batch")?;
+		batch.clear();
+		Ok(())
+	}
+
+	/// Removes index entries that reference specific flat file numbers
+	///
+	/// Scans the full index and deletes entries where the file number
+	/// matches any in the provided list. Used by `verify_or_clear_index`
+	/// to surgically remove entries for truncated files after a crash
+	fn remove_entries_for_files(db: &Database, file_numbers: &[u16]) -> Result<()> {
+		let txn = db
+			.begin_read()
+			.context("failed to begin read txn for stale entry scan")?;
+		let table = txn
+			.open_table(BLOCK_INDEX)
+			.context("failed to open block_index for stale entry scan")?;
+
+		let mut to_remove: Vec<[u8; HASH_LEN]> = Vec::new();
+		for entry in table.iter().context("failed to iterate block_index for stale scan")? {
+			let (key, value) = entry.context("failed to read entry during stale scan")?;
+			let (fnum, _, _) = value.value();
+			if file_numbers.contains(&fnum) {
+				to_remove.push(*key.value());
+			}
+		}
+
+		drop(table);
+		drop(txn);
+
+		if to_remove.is_empty() {
+			return Ok(());
+		}
+
+		let txn = db
+			.begin_write()
+			.context("failed to begin write txn for stale entry removal")?;
+		{
+			let mut table = txn
+				.open_table(BLOCK_INDEX)
+				.context("failed to open block_index for stale removal")?;
+			for hash in &to_remove {
+				table.remove(hash).context("failed to remove stale index entry")?;
+			}
+		}
+		txn.commit().context("failed to commit stale entry removal")?;
+		info!(
+			removed = to_remove.len(),
+			files = ?file_numbers,
+			"removed stale entries for truncated flat files"
+		);
+		Ok(())
+	}
+
 	/// Removes all entries from the block index
 	///
 	/// Drops and recreates the table in a single transaction
@@ -501,5 +769,67 @@ impl BlockStore {
 		txn.commit().context("failed to commit index clear")?;
 		info!("cleared stale block index");
 		Ok(())
+	}
+}
+
+/// Scans forward in a file looking for the next `BLOCK_MAGIC` sequence
+///
+/// Reads in 4 KiB chunks with a 4-byte sliding window. Returns true if
+/// magic was found (file position is right after the magic bytes),
+/// false if EOF was reached
+fn scan_to_magic(file: &mut File, file_len: u64) -> Result<bool> {
+	const BUF_SIZE: usize = 4096;
+	let mut buf = [0u8; BUF_SIZE];
+	let mut window = [0u8; 4];
+	let mut window_len = 0usize;
+
+	loop {
+		let pos = file
+			.stream_position()
+			.context("failed to get position during magic scan")?;
+		if pos >= file_len {
+			return Ok(false);
+		}
+
+		let remaining = file_len.saturating_sub(pos);
+		// BUF_SIZE is 4096 which fits u32; remaining < BUF_SIZE guarantees it fits usize
+		#[allow(clippy::cast_possible_truncation)]
+		let to_read = if remaining < BUF_SIZE as u64 {
+			remaining as usize
+		} else {
+			BUF_SIZE
+		};
+
+		let chunk = buf.get_mut(..to_read).context("buffer slice out of bounds")?;
+		let n = file.read(chunk).context("failed to read during magic scan")?;
+		if n == 0 {
+			return Ok(false);
+		}
+
+		let read_bytes = buf.get(..n).context("read slice out of bounds")?;
+		for (i, &byte) in read_bytes.iter().enumerate() {
+			if let Some(slot) = window.get_mut(window_len) {
+				*slot = byte;
+				window_len = window_len.saturating_add(1);
+			} else {
+				window.rotate_left(1);
+				window[3] = byte;
+			}
+
+			if window_len == window.len() && window == BLOCK_MAGIC {
+				// Seek back to right after the magic we just found.
+				// We consumed `n` bytes from disk but only used `i + 1`
+				let used = i.saturating_add(1);
+				let rewind = n.saturating_sub(used);
+				if rewind > 0 {
+					// rewind <= BUF_SIZE (4096), negation can't overflow i64
+					#[allow(clippy::cast_possible_wrap, clippy::arithmetic_side_effects)]
+					let neg = -(rewind as i64);
+					file.seek(SeekFrom::Current(neg))
+						.context("failed to rewind after magic scan")?;
+				}
+				return Ok(true);
+			}
+		}
 	}
 }

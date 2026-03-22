@@ -104,7 +104,9 @@ pub fn open_or_recreate_db_with_cache(path: &Path, cache_bytes: Option<usize>) -
 				"Removing unusable database, data will be re-synced"
 			);
 			std::fs::remove_file(path).with_context(|| format!("failed to remove broken db at {}", path.display()))?;
-			builder.create(path).with_context(|| format!("failed to create fresh db at {}", path.display()))
+			builder
+				.create(path)
+				.with_context(|| format!("failed to create fresh db at {}", path.display()))
 		}
 		Err(e) => Err(e).with_context(|| format!("failed to open db at {}", path.display())),
 	}

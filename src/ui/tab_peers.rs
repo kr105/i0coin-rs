@@ -65,7 +65,7 @@ pub fn render(frame: &mut Frame, area: Rect, nodes: &[NodeSnapshot]) {
 				Cell::from({
 					if !matches!(node.state_label, NodeStateLabel::Connected) || node.timeout_strikes == 0 {
 						String::new()
-					} else if node.strike_excluded {
+					} else if node.timeout_strikes >= MAX_TIMEOUT_STRIKES {
 						"EXCLUDED".to_string()
 					} else {
 						format!("{}/{MAX_TIMEOUT_STRIKES}", node.timeout_strikes)
@@ -74,7 +74,7 @@ pub fn render(frame: &mut Frame, area: Rect, nodes: &[NodeSnapshot]) {
 				.style(Style::default().fg(
 					if !matches!(node.state_label, NodeStateLabel::Connected) || node.timeout_strikes == 0 {
 						Color::Reset
-					} else if node.strike_excluded {
+					} else if node.timeout_strikes >= MAX_TIMEOUT_STRIKES {
 						Color::Red
 					} else {
 						Color::Yellow

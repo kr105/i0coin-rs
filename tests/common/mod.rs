@@ -60,7 +60,9 @@ pub fn sign_tx_high_s(sk: &SigningKey, tx: &Transaction, input_idx: usize, scrip
 	for i in (0..32).rev() {
 		let diff = i32::from(order[i]) - i32::from(s_bytes[i]) - borrow;
 		#[allow(clippy::cast_sign_loss)] // diff & 0xff is always positive
-		{ high_s[i] = diff as u8; }
+		{
+			high_s[i] = diff as u8;
+		}
 		borrow = i32::from(diff < 0);
 	}
 	// Reconstruct signature with high-S and re-encode as DER

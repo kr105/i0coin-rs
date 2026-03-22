@@ -14,7 +14,7 @@ use crate::chainstate::ChainState;
 use crate::consensus::ConsensusProfile;
 use crate::network::message_inv::{InvItem, InvType, MessageInv};
 use crate::network::{SharedTcpWriter, SharedTcpWriterExt};
-use crate::nodes::{MAX_TIMEOUT_STRIKES, NodeManager};
+use crate::nodes::NodeManager;
 use crate::storage::block_store::BlockStore;
 use crate::types::block::Block;
 use crate::types::hash::Hash256;
@@ -50,9 +50,13 @@ const SCAN_BATCH_SIZE: u32 = 4096;
 /// before issuing requests, producing larger batches per peer
 const REFILL_THRESHOLD: usize = WINDOW_SIZE / 4;
 
-/// Maximum number of out-of-order blocks to buffer before discarding.
-/// Bounds memory usage when blocks arrive far ahead of `next_connect_height`
-const MAX_PENDING_BLOCKS: usize = WINDOW_SIZE * 2;
+/// Shorter timeout for the gap block (at `next_connect_height`) since
+/// it blocks all chainstate progress
+const GAP_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// When pending blocks exceed this count, stop requesting new blocks
+/// and focus entirely on the gap block
+const PENDING_PRESSURE: usize = WINDOW_SIZE / 2;
 
 /// Sliding-window block download manager
 ///
@@ -86,8 +90,8 @@ pub struct BlockDownloadManager {
 	pub pending_blocks: BTreeMap<u32, (Hash256, Block, Vec<u8>)>,
 	/// Next height that needs to be connected to the chainstate
 	pub next_connect_height: u32,
-	/// Whether we were caught up on the previous loop iteration
-	was_caught_up: bool,
+	/// Last peer that failed to deliver the gap block (for rotation)
+	pub last_gap_peer: Option<IpAddr>,
 	/// Blocks stored since last flush
 	blocks_since_flush: u32,
 	/// Blocks stored since last progress log
@@ -167,11 +171,11 @@ impl BlockDownloadManager {
 			disconnect_rx,
 			reorg_rx,
 			in_flight: HashMap::new(),
-			next_height: 1,
+			next_height: next_connect_height,
 			stored_hashes,
 			pending_blocks: BTreeMap::new(),
 			next_connect_height,
-			was_caught_up: false,
+			last_gap_peer: None,
 			blocks_since_flush: 0,
 			blocks_since_progress_log: 0,
 			block_announce_tx,
@@ -258,6 +262,8 @@ impl BlockDownloadManager {
 		self.block_store.set_ibd(true);
 		self.catch_up_chainstate();
 
+		let mut was_caught_up = false;
+
 		loop {
 			if self.shutdown.load(Ordering::Relaxed) {
 				self.flush_store();
@@ -265,20 +271,27 @@ impl BlockDownloadManager {
 				break;
 			}
 
+			// 1. Timeout scan first -- clear stale entries before requesting new ones
+			self.handle_timeout_scan();
+
+			// 2. Fill window (gap block always, rest if threshold met)
 			self.fill_window().await;
 
+			// 3. Check caught-up transition
 			let caught_up = self.is_caught_up();
-			if caught_up && !self.was_caught_up {
+			if caught_up {
 				self.chainstate.set_ibd(false);
 				self.block_store.set_ibd(false);
-				self.flush_store();
-				let tip = self.next_connect_height.saturating_sub(1);
-				let _ = self.tip_height_tx.send(tip);
-				info!(height = tip, "Block download caught up to header tip");
+				if !was_caught_up {
+					self.flush_store();
+					let tip = self.next_connect_height.saturating_sub(1);
+					let _ = self.tip_height_tx.send(tip);
+					info!(height = tip, "Block download caught up to header tip");
+				}
 			}
-			self.was_caught_up = caught_up;
+			was_caught_up = caught_up;
 
-			// Use short poll when idle (no in-flight requests), long interval otherwise
+			// 4. Wait for next event
 			let sleep_duration = if self.in_flight.is_empty() {
 				IDLE_POLL
 			} else {
@@ -294,7 +307,7 @@ impl BlockDownloadManager {
 					};
 					self.handle_received_block(hash, &raw_bytes);
 
-					// Drain all remaining buffered blocks without waiting
+					// Drain all remaining buffered blocks
 					while let Ok((hash, raw_bytes)) = self.block_rx.try_recv() {
 						self.handle_received_block(hash, &raw_bytes);
 					}
@@ -306,17 +319,20 @@ impl BlockDownloadManager {
 					self.handle_reorg(new_tip_height);
 				}
 				() = tokio::time::sleep(sleep_duration) => {
-					// Flush any pending blocks on the timer tick
 					if self.blocks_since_flush > 0 {
 						self.flush_store();
 					}
 				}
 			}
 
-			// Always scan for stale requests after any event, not just on
-			// the sleep branch. Without this, continuous block arrivals starve
-			// the timeout scanner and stalled peers block progress forever
-			self.handle_timeout_scan();
+			// 5. Drain disconnect + reorg channels to prevent starvation when
+			// continuous block arrivals win the select every iteration
+			while let Ok(peer) = self.disconnect_rx.try_recv() {
+				self.handle_peer_disconnect(peer);
+			}
+			while let Ok(new_tip_height) = self.reorg_rx.try_recv() {
+				self.handle_reorg(new_tip_height);
+			}
 		}
 	}
 
@@ -350,20 +366,38 @@ impl BlockDownloadManager {
 
 	/// Fills empty window slots by requesting blocks from connected peers
 	///
-	/// Uses batch header lookups (one `RwLock` acquire per batch) and
-	/// in-memory hash checks (no redb reads). Only runs when enough slots
-	/// are free to produce meaningful batch sizes per peer. Scans past
-	/// already-stored blocks in a tight loop since `stored_hashes` lookups
-	/// are O(1) `HashSet` operations
-	#[allow(clippy::too_many_lines)] // three sequential phases (collect, assign, send) that share local state
-	async fn fill_window(&mut self) {
-		// Every in-flight block can become a pending block when it arrives
-		// out of order. Cap new requests so that pending + in_flight + new
-		// never exceeds MAX_PENDING_BLOCKS, preventing any discards
-		let total_outstanding = self.pending_blocks.len().saturating_add(self.in_flight.len());
-		let pending_headroom = MAX_PENDING_BLOCKS.saturating_sub(total_outstanding);
-		let in_flight_headroom = WINDOW_SIZE.saturating_sub(self.in_flight.len());
-		let free_slots = in_flight_headroom.min(pending_headroom);
+	/// Structure:
+	/// - Phase 0: Gap block (always, unconditionally, bypasses all thresholds)
+	/// - Phase 1: Cap `next_height` relative to `next_connect_height`
+	/// - Phase 2: Pending pressure check (stop if too many buffered)
+	/// - Phase 3: Normal windowed download with priority-sorted peers
+	#[allow(clippy::too_many_lines)] // four sequential phases that share local state
+	pub async fn fill_window(&mut self) {
+		let writers = self.get_connected_writers();
+
+		// --- Phase 0: Gap block (unconditional, bypasses all thresholds) ---
+		self.request_gap_block(&writers).await;
+
+		// --- Phase 1: Cap next_height (always, even if returning early) ---
+		#[allow(clippy::cast_possible_truncation)] // WINDOW_SIZE fits u32
+		let cap = self.next_connect_height.saturating_add(WINDOW_SIZE as u32);
+		if self.next_height > cap {
+			self.next_height = cap;
+		}
+
+		let chain_height = self.node_manager.chain_height();
+		if writers.is_empty() || self.next_height > chain_height {
+			return;
+		}
+
+		// --- Phase 2: Pending pressure check ---
+		if self.pending_blocks.len() >= PENDING_PRESSURE {
+			return;
+		}
+
+		// --- Phase 3: Normal windowed download with priority-sorted peers ---
+		// REFILL_THRESHOLD only applies here (gap block was handled in Phase 0)
+		let free_slots = WINDOW_SIZE.saturating_sub(self.in_flight.len());
 
 		// Don't bother refilling for tiny batches -- wait until enough slots
 		// are free to produce meaningful getdata messages.
@@ -373,14 +407,7 @@ impl BlockDownloadManager {
 			return;
 		}
 
-		let chain_height = self.node_manager.chain_height();
-		let writers = self.get_connected_writers();
-
-		if writers.is_empty() || self.next_height > chain_height {
-			return;
-		}
-
-		// --- Phase 1: Collect all requestable (height, hash) pairs ---
+		// Collect all requestable (height, hash) pairs
 		let mut requestable: Vec<(u32, Hash256)> = Vec::new();
 
 		while requestable.len() < free_slots && self.next_height <= chain_height {
@@ -427,7 +454,6 @@ impl BlockDownloadManager {
 			return;
 		}
 
-		// --- Phase 2: Assign contiguous chunks to peers ---
 		// Compute how many slots each peer has available
 		let mut peer_used: HashMap<IpAddr, usize> = HashMap::new();
 		for entry in self.in_flight.values() {
@@ -437,11 +463,10 @@ impl BlockDownloadManager {
 			}
 		}
 
-		// Build ordered list of (peer_index, ip, available_slots)
+		// Build peer list sorted by (timeout_strikes ASC, available_slots DESC)
 		let mut available_peers: Vec<(usize, IpAddr, usize)> = writers
 			.iter()
 			.enumerate()
-			.filter(|(_, (ip, _))| !self.node_manager.nodes.get(ip).is_some_and(|n| n.strike_excluded))
 			.map(|(i, (ip, _))| {
 				let used = peer_used.get(ip).copied().unwrap_or(0);
 				let free = PER_PEER_LIMIT.saturating_sub(used);
@@ -449,6 +474,12 @@ impl BlockDownloadManager {
 			})
 			.filter(|(_, _, free)| *free > 0)
 			.collect();
+
+		available_peers.sort_by(|(_, ip_a, slots_a), (_, ip_b, slots_b)| {
+			let strikes_a = self.node_manager.nodes.get(ip_a).map_or(0u8, |n| n.timeout_strikes);
+			let strikes_b = self.node_manager.nodes.get(ip_b).map_or(0u8, |n| n.timeout_strikes);
+			strikes_a.cmp(&strikes_b).then(slots_b.cmp(slots_a))
+		});
 
 		if available_peers.is_empty() {
 			debug!("all peers at per-peer limit, pausing fill_window");
@@ -524,7 +555,7 @@ impl BlockDownloadManager {
 			return;
 		}
 
-		// --- Phase 3: Send getdata messages (one per peer) ---
+		// Send getdata messages (one per peer)
 		let mut failed_min_height: Option<u32> = None;
 
 		for (widx, items) in &peer_requests {
@@ -561,6 +592,149 @@ impl BlockDownloadManager {
 		if let Some(min_height) = failed_min_height {
 			self.schedule_redownload(min_height);
 		}
+	}
+
+	/// Requests the gap block (at `next_connect_height`) from the best available peer
+	///
+	/// The gap block blocks all chainstate progress, so it bypasses every
+	/// threshold and is always requested first. When `last_gap_peer` is set
+	/// (previous gap attempt timed out), a secondary fire-and-forget request
+	/// is sent to a different peer for redundancy
+	async fn request_gap_block(&mut self, writers: &[(IpAddr, SharedTcpWriter)]) {
+		if writers.is_empty() {
+			return;
+		}
+
+		let gap_hash = self
+			.node_manager
+			.header_store
+			.read()
+			.hash_at_height(self.next_connect_height);
+
+		let Some(gap_hash) = gap_hash else {
+			return;
+		};
+
+		// Skip if already in flight, stored, or pending
+		if self.in_flight.contains_key(&gap_hash)
+			|| self.stored_hashes.contains(&gap_hash)
+			|| self.pending_blocks.contains_key(&self.next_connect_height)
+		{
+			return;
+		}
+
+		let needs_v2 = self.next_connect_height >= self.profile.fork_height;
+
+		let Some((primary_idx, primary_ip)) = self.pick_gap_peer(writers, needs_v2) else {
+			return;
+		};
+
+		// Build the getdata message
+		let msg = MessageInv::new(vec![InvItem {
+			inv_type: InvType::Block,
+			hash: gap_hash,
+		}]);
+		let msg_bytes = msg.to_bytes();
+
+		// Send primary request
+		#[allow(clippy::indexing_slicing)] // primary_idx comes from pick_gap_peer iterating writers
+		let (_, ref writer) = writers[primary_idx];
+		if let Err(e) = writer.send_message("getdata", &msg_bytes).await {
+			warn!(
+				peer = %primary_ip,
+				height = self.next_connect_height,
+				error = %e,
+				"failed to send gap block request"
+			);
+			return;
+		}
+
+		// Register the primary request in in_flight
+		self.in_flight.insert(
+			gap_hash,
+			InFlightEntry {
+				peer: primary_ip,
+				requested_at: Instant::now(),
+				height: self.next_connect_height,
+			},
+		);
+
+		debug!(
+			peer = %primary_ip,
+			height = self.next_connect_height,
+			block = %gap_hash,
+			"sent gap block request"
+		);
+
+		// If last_gap_peer is set (previous attempt timed out), send a
+		// secondary fire-and-forget request to a different peer for redundancy
+		if self.last_gap_peer.is_some() {
+			// Temporarily set last_gap_peer to primary so pick_gap_peer
+			// returns a different peer
+			let saved = self.last_gap_peer;
+			self.last_gap_peer = Some(primary_ip);
+
+			if let Some((secondary_idx, secondary_ip)) = self.pick_gap_peer(writers, needs_v2)
+				&& secondary_ip != primary_ip
+			{
+				#[allow(clippy::indexing_slicing)] // secondary_idx from pick_gap_peer
+				let (_, ref sec_writer) = writers[secondary_idx];
+				// Fire-and-forget: no in_flight entry for the secondary
+				if let Err(e) = sec_writer.send_message("getdata", &msg_bytes).await {
+					debug!(
+						peer = %secondary_ip,
+						height = self.next_connect_height,
+						error = %e,
+						"failed to send secondary gap block request"
+					);
+				} else {
+					debug!(
+						peer = %secondary_ip,
+						height = self.next_connect_height,
+						"sent secondary gap block request"
+					);
+				}
+			}
+
+			self.last_gap_peer = saved;
+		}
+	}
+
+	/// Picks the best peer for the gap block request
+	///
+	/// Returns the writer index and IP of the lowest-strike peer that
+	/// is not `last_gap_peer`. Falls back to `last_gap_peer` if it's
+	/// the only option. When `needs_v2` is true, only considers peers
+	/// with confirmed V2 support
+	fn pick_gap_peer(&self, writers: &[(IpAddr, SharedTcpWriter)], needs_v2: bool) -> Option<(usize, IpAddr)> {
+		let mut best: Option<(usize, IpAddr, u8)> = None;
+		let mut fallback: Option<(usize, IpAddr)> = None;
+
+		for (i, (ip, _)) in writers.iter().enumerate() {
+			if needs_v2 {
+				let is_v2 = self
+					.node_manager
+					.nodes
+					.get(ip)
+					.is_some_and(|n| n.v2_support == Some(true));
+				if !is_v2 {
+					continue;
+				}
+			}
+
+			let strikes = self.node_manager.nodes.get(ip).map_or(0u8, |n| n.timeout_strikes);
+
+			if Some(*ip) == self.last_gap_peer {
+				fallback = Some((i, *ip));
+				continue;
+			}
+
+			if best.is_none() || strikes < best.as_ref().map_or(u8::MAX, |b| b.2) {
+				best = Some((i, *ip, strikes));
+			}
+		}
+
+		best.map(|(i, ip, _)| (i, ip)).or(fallback)
 	}
 
 	/// Processes a received block: validates structure, context, and stores to disk
@@ -665,26 +839,24 @@ impl BlockDownloadManager {
 				}
 			}
 			std::cmp::Ordering::Greater => {
-				// Out of order: buffer for later if we haven't hit the cap
-				if self.pending_blocks.len() >= MAX_PENDING_BLOCKS {
-					warn!(
-						block = %hash,
+				if self.pending_blocks.len() >= WINDOW_SIZE {
+					debug!(
 						height = entry.height,
 						pending = self.pending_blocks.len(),
-						"pending buffer full, discarding out-of-order block"
+						"pending full, discarding out-of-order block"
 					);
 					self.schedule_redownload(entry.height);
-				} else {
-					self.pending_blocks
-						.insert(entry.height, (hash, block, raw_bytes.to_vec()));
-					debug!(
-						block = %hash,
-						height = entry.height,
-						next_connect = self.next_connect_height,
-						pending = self.pending_blocks.len(),
-						"block buffered for ordered connection"
-					);
+					return;
 				}
+				self.pending_blocks
+					.insert(entry.height, (hash, block, raw_bytes.to_vec()));
+				debug!(
+					block = %hash,
+					height = entry.height,
+					next_connect = self.next_connect_height,
+					pending = self.pending_blocks.len(),
+					"block buffered for ordered connection"
+				);
 			}
 			std::cmp::Ordering::Less => {
 				// Already connected, just store the raw data
@@ -731,25 +903,62 @@ impl BlockDownloadManager {
 		self.store_block_data(&hash, raw_bytes, height);
 		// Advance to the next height after successful connection
 		self.next_connect_height = height.saturating_add(1);
+		self.last_gap_peer = None;
 		let _ = self.tip_height_tx.send(height);
 		true
 	}
 
 	/// Drains buffered pending blocks that are now consecutive
 	///
-	/// After a successful `connect_and_store`, checks whether the
-	/// pending buffer contains the next expected height and keeps
-	/// connecting until there is a gap or the buffer is empty.
-	/// Note: `connect_and_store` advances `next_connect_height` on
-	/// success, so each iteration's `remove` targets the next key
+	/// Peeks at each entry before removing it. The block is only removed
+	/// from `pending_blocks` after `connect_block` succeeds, so a connect
+	/// failure leaves the data intact for retry next iteration rather
+	/// than requiring a re-download from peers
 	fn drain_pending(&mut self) {
-		while let Some(entry) = self.pending_blocks.remove(&self.next_connect_height) {
-			let (hash, block, raw_bytes) = entry;
-			// Stop draining on failure -- subsequent blocks depend on this one
-			if !self.connect_and_store(hash, &block, &raw_bytes, self.next_connect_height) {
-				self.schedule_redownload(self.next_connect_height);
+		while self.pending_blocks.contains_key(&self.next_connect_height) {
+			let height = self.next_connect_height;
+
+			// Borrow hash and block ref without removing the entry.
+			// contains_key was checked by the while condition above
+			#[allow(clippy::indexing_slicing)]
+			let hash_copy = {
+				let (hash, _, _) = &self.pending_blocks[&height];
+				*hash
+			};
+			#[allow(clippy::indexing_slicing)]
+			let block_ref = &self.pending_blocks[&height].1;
+
+			if let Err(e) = self.chainstate.connect_block(block_ref, height, &hash_copy) {
+				warn!(
+					block = %hash_copy,
+					height,
+					error = %e,
+					"failed to connect pending block, will retry next iteration"
+				);
 				return;
 			}
+
+			// Connect succeeded -- remove and do bookkeeping.
+			// NOTE: post-connect steps must stay in sync with connect_and_store
+			let Some((hash, block, raw_bytes)) = self.pending_blocks.remove(&height) else {
+				// Logically unreachable: contains_key was checked by the while
+				// condition and nothing between the check and here removes it
+				error!(height, "pending block vanished after contains_key check");
+				return;
+			};
+
+			#[allow(clippy::cast_possible_truncation)] // transaction count won't exceed u32
+			self.node_manager
+				.record_block_connected(block.transactions.len() as u32);
+
+			if let Ok(mut pool) = self.mempool.try_write() {
+				pool.remove_block_txs(&block);
+			}
+
+			self.store_block_data(&hash, &raw_bytes, height);
+			self.next_connect_height = height.saturating_add(1);
+			self.last_gap_peer = None;
+			let _ = self.tip_height_tx.send(height);
 		}
 	}
 
@@ -844,6 +1053,9 @@ impl BlockDownloadManager {
 
 	/// Scans in-flight requests for timeouts and resets `next_height` as needed
 	///
+	/// Uses `GAP_TIMEOUT` for the gap block (at `next_connect_height`) and
+	/// `REQUEST_TIMEOUT` for all other blocks. Sets `last_gap_peer` when
+	/// the gap block times out so `fill_window` can rotate to a different peer.
 	/// Stale entries are removed and `next_height` is set back to the minimum
 	/// timed-out height so `fill_window` will re-request them
 	pub fn handle_timeout_scan(&mut self) {
@@ -853,7 +1065,16 @@ impl BlockDownloadManager {
 		let mut stale_peers: HashSet<IpAddr> = HashSet::new();
 
 		for (hash, entry) in &self.in_flight {
-			if now.duration_since(entry.requested_at) > REQUEST_TIMEOUT {
+			let timeout = if entry.height == self.next_connect_height {
+				GAP_TIMEOUT
+			} else {
+				REQUEST_TIMEOUT
+			};
+
+			if now.duration_since(entry.requested_at) > timeout {
+				if entry.height == self.next_connect_height {
+					self.last_gap_peer = Some(entry.peer);
+				}
 				stale_hashes.push(*hash);
 				stale_peers.insert(entry.peer);
 				min_stale_height = Some(min_stale_height.map_or(entry.height, |h: u32| h.min(entry.height)));
@@ -871,44 +1092,16 @@ impl BlockDownloadManager {
 			}
 		}
 
-		// One strike per peer per scan pass (not per expired item).
-		// Skip peers already excluded -- no point striking them further
-		let mut cleared_count: usize = 0;
+		// One strike per peer per scan pass
 		for peer in &stale_peers {
-			if self.node_manager.nodes.get(peer).is_some_and(|n| n.strike_excluded) {
-				continue;
-			}
-			let strikes = self.node_manager.increment_strike(peer);
-			if strikes >= MAX_TIMEOUT_STRIKES {
-				warn!(
-					peer = %peer,
-					strikes,
-					"peer reached max timeout strikes, excluding from download requests"
-				);
-
-				// Clear all remaining in-flight for this excluded peer
-				let mut excluded_min_height: Option<u32> = None;
-				self.in_flight.retain(|_hash, entry| {
-					if entry.peer == *peer {
-						excluded_min_height =
-							Some(excluded_min_height.map_or(entry.height, |h: u32| h.min(entry.height)));
-						false
-					} else {
-						true
-					}
-				});
-				if let Some(h) = excluded_min_height {
-					cleared_count = cleared_count.saturating_add(1);
-					min_stale_height = Some(min_stale_height.map_or(h, |cur| cur.min(h)));
-				}
-			}
+			self.node_manager.increment_strike(peer);
 		}
 
 		if let Some(min_height) = min_stale_height {
 			debug!(
 				old_next = self.next_height,
 				new_next = min_height,
-				stale_count = stale_hashes.len().saturating_add(cleared_count),
+				stale_count = stale_hashes.len(),
 				"resetting next_height after timeout scan"
 			);
 			self.schedule_redownload(min_height);

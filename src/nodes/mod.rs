@@ -367,8 +367,6 @@ pub struct NodeSnapshot {
 	pub last_seen: u64,
 	/// Number of timeout strikes for display
 	pub timeout_strikes: u8,
-	/// Whether peer is excluded from download requests
-	pub strike_excluded: bool,
 }
 
 /// Represents a node in the i0coin network
@@ -443,9 +441,6 @@ pub struct Node {
 	/// When the last strike was recorded (for decay timing)
 	pub last_strike: Option<Instant>,
 
-	/// Whether this peer is excluded from block/header requests
-	pub strike_excluded: bool,
-
 	/// When the current pending getheaders request was sent
 	pub pending_getheaders: Option<Instant>,
 
@@ -484,7 +479,6 @@ impl Node {
 			prefer_headers: false,
 			timeout_strikes: 0,
 			last_strike: None,
-			strike_excluded: false,
 			pending_getheaders: None,
 			v2_support: None,
 		}
@@ -891,7 +885,6 @@ impl NodeManager {
 
 	/// Increments a peer's timeout strike counter and returns the new value
 	///
-	/// Sets `strike_excluded` when the counter reaches `MAX_TIMEOUT_STRIKES`.
 	/// No-op for peers already at MAX (avoids resetting the decay clock).
 	/// Returns 0 if the peer is not found
 	pub fn increment_strike(&self, peer: &IpAddr) -> u8 {
@@ -903,16 +896,13 @@ impl NodeManager {
 		}
 		node.timeout_strikes = node.timeout_strikes.saturating_add(1);
 		node.last_strike = Some(Instant::now());
-		if node.timeout_strikes >= MAX_TIMEOUT_STRIKES {
-			node.strike_excluded = true;
-		}
 		node.timeout_strikes
 	}
 
 	/// Performs one pass of strike decay across all peers
 	///
 	/// For each peer with strikes and an expired decay interval, decrements
-	/// by 1. When strikes reach 0, clears exclusion and `last_strike`
+	/// by 1. When strikes reach 0, clears `last_strike`
 	pub fn decay_strikes(&self) {
 		for mut entry in self.nodes.iter_mut() {
 			let node = entry.value_mut();
@@ -927,7 +917,6 @@ impl NodeManager {
 			}
 			node.timeout_strikes = node.timeout_strikes.saturating_sub(1);
 			if node.timeout_strikes == 0 {
-				node.strike_excluded = false;
 				node.last_strike = None;
 			} else {
 				node.last_strike = Some(Instant::now());
@@ -955,8 +944,8 @@ impl NodeManager {
 
 		for mut entry in self.nodes.iter_mut() {
 			let node = entry.value_mut();
-			// Skip peers already excluded -- no point striking them further
-			if node.strike_excluded {
+			// Skip peers already at max strikes -- no point striking them further
+			if node.timeout_strikes >= MAX_TIMEOUT_STRIKES {
 				node.pending_getheaders = None;
 				continue;
 			}
@@ -979,11 +968,11 @@ impl NodeManager {
 			}
 		}
 
-		// Check if all connected peers are excluded
+		// Check if all connected peers are at max strikes
 		if !timed_out_peers.is_empty() {
 			let all_excluded = self.nodes.iter().all(|entry| {
 				let node = entry.value();
-				!node.state.is_connected() || node.strike_excluded
+				!node.state.is_connected() || node.timeout_strikes >= MAX_TIMEOUT_STRIKES
 			});
 			if all_excluded && self.connected_count() > 0 {
 				warn!("all connected peers are excluded from header requests");
@@ -1150,7 +1139,6 @@ impl NodeManager {
 					user_agent: node.user_agent.clone(),
 					last_seen: node.last_seen,
 					timeout_strikes: node.timeout_strikes,
-					strike_excluded: node.strike_excluded,
 				}
 			})
 			.collect();

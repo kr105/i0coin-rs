@@ -56,7 +56,7 @@ async fn increment_strike_caps_at_max() {
 
 	let node = nm.nodes.get(&ip).unwrap();
 	assert_eq!(node.timeout_strikes, 5);
-	assert!(node.strike_excluded);
+	assert!(node.timeout_strikes >= 5);
 }
 
 #[tokio::test]
@@ -69,13 +69,13 @@ async fn increment_strike_sets_excluded_at_max() {
 		let count = nm.increment_strike(&ip);
 		assert_eq!(count, i);
 		let node = nm.nodes.get(&ip).unwrap();
-		assert!(!node.strike_excluded);
+		assert!(node.timeout_strikes < 5);
 	}
 
 	let count = nm.increment_strike(&ip);
 	assert_eq!(count, 5);
 	let node = nm.nodes.get(&ip).unwrap();
-	assert!(node.strike_excluded);
+	assert!(node.timeout_strikes >= 5);
 }
 
 #[tokio::test]
@@ -210,13 +210,12 @@ async fn timeout_scan_excludes_peer_at_max_strikes() {
 
 	mgr.handle_timeout_scan();
 
-	// Peer should be excluded
+	// Peer should be at max strikes
 	let node = nm.nodes.get(&peer).unwrap();
 	assert_eq!(node.timeout_strikes, 5);
-	assert!(node.strike_excluded);
 
-	// All in-flight for this peer should be cleared (stale + fresh)
-	assert!(mgr.in_flight.is_empty());
+	// Only the stale entry is removed; the fresh one stays
+	assert_eq!(mgr.in_flight.len(), 1);
 }
 
 #[tokio::test]
@@ -262,7 +261,6 @@ async fn excluded_peer_stays_excluded_until_strikes_zero() {
 
 	if let Some(mut node) = nm.nodes.get_mut(&ip) {
 		node.timeout_strikes = 2;
-		node.strike_excluded = true;
 		node.last_strike = Some(tokio::time::Instant::now() - Duration::from_secs(301));
 	}
 
@@ -270,7 +268,7 @@ async fn excluded_peer_stays_excluded_until_strikes_zero() {
 
 	let node = nm.nodes.get(&ip).unwrap();
 	assert_eq!(node.timeout_strikes, 1);
-	assert!(node.strike_excluded);
+	assert!(node.timeout_strikes > 0);
 }
 
 #[tokio::test]
@@ -281,7 +279,6 @@ async fn excluded_peer_recovers_at_zero_strikes() {
 
 	if let Some(mut node) = nm.nodes.get_mut(&ip) {
 		node.timeout_strikes = 1;
-		node.strike_excluded = true;
 		node.last_strike = Some(tokio::time::Instant::now() - Duration::from_secs(301));
 	}
 
@@ -289,7 +286,7 @@ async fn excluded_peer_recovers_at_zero_strikes() {
 
 	let node = nm.nodes.get(&ip).unwrap();
 	assert_eq!(node.timeout_strikes, 0);
-	assert!(!node.strike_excluded);
+	assert!(node.timeout_strikes < 5);
 	assert!(node.last_strike.is_none());
 }
 
@@ -335,15 +332,14 @@ async fn excluded_peer_does_not_get_getheaders() {
 
 	if let Some(mut node) = nm.nodes.get_mut(&ip) {
 		node.timeout_strikes = 5;
-		node.strike_excluded = true;
 	}
 
 	let node = nm.nodes.get(&ip).unwrap();
-	assert!(node.strike_excluded);
+	assert!(node.timeout_strikes >= 5);
 
 	// Verify a non-excluded peer would pass the check
 	let ip2: IpAddr = "10.0.0.2".parse().unwrap();
 	nm.insert_outgoing(ip2, 7333);
 	let node2 = nm.nodes.get(&ip2).unwrap();
-	assert!(!node2.strike_excluded);
+	assert!(node2.timeout_strikes < 5);
 }

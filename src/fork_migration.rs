@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Fork migration: detects and rolls back blocks stored under the wrong
-//! consensus version after the fork height changes
+//! consensus version after the fork height changes.
 //!
-//! Two checks run at startup before crash recovery:
+//! Runs at startup after the block index is verified/rebuilt but before
+//! crash recovery. Two checks:
 //!
 //! **Check A** (fork moved backward / first activation): if `tip >= fork_height`,
 //! verifies the block at `fork_height` is V2. If not (or missing from store),
@@ -14,7 +15,7 @@
 //! time until the tip block is V1
 
 use anyhow::{Context, Result, bail};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::chainstate::ChainState;
 use crate::headers::HeaderStore;
@@ -27,15 +28,13 @@ const ROLLBACK_BATCH: u32 = 1000;
 
 /// Runs fork migration checks and rolls back mismatched blocks if needed
 ///
-/// Must be called at startup before crash recovery. When `force_fix` is
-/// true, missing block data triggers a full chainstate wipe instead of
-/// an error. Without it, the node exits so the operator can investigate
+/// Must be called at startup after the block index is known to be
+/// consistent. Returns an error if the state is unrecoverable
 pub fn check_and_migrate(
 	chainstate: &ChainState,
 	block_store: &BlockStore,
 	headers: &mut HeaderStore,
 	fork_height: u32,
-	force_fix: bool,
 ) -> Result<()> {
 	let tip = chainstate.tip_height();
 	if tip == 0 {
@@ -60,7 +59,7 @@ pub fn check_and_migrate(
 			Some(hash) => {
 				debug!(
 					fork_height, hash = %hash,
-					"block at fork height not in store, assuming V1 -- needs rollback"
+					"block at fork height not in store, needs rollback"
 				);
 				true
 			}
@@ -75,7 +74,7 @@ pub fn check_and_migrate(
 		if needs_rollback {
 			let target = fork_height.saturating_sub(1);
 			info!(fork_height, tip, target, "rolling back to re-sync from fork height");
-			rollback_to(chainstate, block_store, headers, target, force_fix)?;
+			rollback_to(chainstate, block_store, headers, target)?;
 		}
 	}
 
@@ -110,7 +109,7 @@ pub fn check_and_migrate(
 			tip,
 			target, fork_height, "V2 block found below fork height, rolling back"
 		);
-		rollback_to(chainstate, block_store, headers, target, force_fix)?;
+		rollback_to(chainstate, block_store, headers, target)?;
 	}
 
 	Ok(())
@@ -118,17 +117,12 @@ pub fn check_and_migrate(
 
 /// Disconnects blocks from chainstate tip down to `target_height`,
 /// deletes them from the block store index, and truncates the header
-/// store to match.
-///
-/// When `force_fix` is true and block data is missing, wipes the entire
-/// chainstate since clean disconnect is impossible without the original
-/// block data. When false, returns an error so the operator can decide
+/// store to match
 fn rollback_to(
 	chainstate: &ChainState,
 	block_store: &BlockStore,
 	headers: &mut HeaderStore,
 	target_height: u32,
-	force_fix: bool,
 ) -> Result<()> {
 	let mut deleted_hashes: Vec<Hash256> = Vec::new();
 
@@ -136,24 +130,12 @@ fn rollback_to(
 		let tip = chainstate.tip_height();
 		let tip_hash = chainstate.tip();
 
-		let Ok(raw) = block_store.load_block(&tip_hash) else {
-			if force_fix {
-				warn!(
-					tip, hash = %tip_hash,
-					"block missing from store during rollback, wiping chainstate (--force-fix-chainstate)"
-				);
-				chainstate
-					.reset_to_genesis()
-					.context("failed to wipe chainstate after missing block")?;
-				headers.truncate_to_height(0);
-				return Ok(());
-			}
-			bail!(
-				"block {tip_hash} at height {tip} is missing from the block store but present \
-				 in chainstate. Re-run with --force-fix-chainstate to wipe and re-sync the \
-				 UTXO set, or manually delete chainstate.redb from the data directory"
-			);
-		};
+		let raw = block_store.load_block(&tip_hash).with_context(|| {
+			format!(
+				"block {tip_hash} at height {tip} is missing from the store but present in \
+				 chainstate. Delete chainstate.redb and restart to re-sync"
+			)
+		})?;
 
 		let block = Block::from_v2_bytes(&raw)
 			.or_else(|_| Block::from_bytes(&raw))

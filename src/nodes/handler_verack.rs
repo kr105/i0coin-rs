@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use tracing::{debug, info, warn};
 
-use super::{BanReason, NodeManager, NodeState, ban_expires_at};
+use super::{BanReason, MAX_TIMEOUT_STRIKES, NodeManager, NodeState, ban_expires_at};
 use crate::network::{
 	NetworkAddress, SharedTcpWriter, SharedTcpWriterExt, message_addr::MessageAddr,
 	message_getheaders::MessageGetHeaders,
@@ -102,7 +102,10 @@ pub(super) async fn handle_verack(
 	// }
 
 	// Begin header sync (skip if peer is excluded from requests)
-	let excluded = node_manager.nodes.get(address).is_some_and(|n| n.strike_excluded);
+	let excluded = node_manager
+		.nodes
+		.get(address)
+		.is_some_and(|n| n.timeout_strikes >= MAX_TIMEOUT_STRIKES);
 
 	if !excluded {
 		let locator = node_manager.header_store.read().build_locator();

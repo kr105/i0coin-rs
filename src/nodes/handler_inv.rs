@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tracing::{debug, warn};
 
-use super::{MAX_INV_KNOWN, NodeManager};
+use super::{MAX_INV_KNOWN, MAX_TIMEOUT_STRIKES, NodeManager};
 use crate::network::{
 	SharedTcpWriter, SharedTcpWriterExt,
 	message_getheaders::MessageGetHeaders,
@@ -61,7 +61,10 @@ pub async fn handle_inv(
 			node.height = estimated;
 		}
 
-		let excluded = node_manager.nodes.get(address).is_some_and(|n| n.strike_excluded);
+		let excluded = node_manager
+			.nodes
+			.get(address)
+			.is_some_and(|n| n.timeout_strikes >= MAX_TIMEOUT_STRIKES);
 
 		if !excluded {
 			let locator = node_manager.header_store.read().build_locator();

@@ -406,7 +406,6 @@ impl Miner {
 			let cancel = Arc::new(AtomicBool::new(false));
 			let cancel_grind = Arc::clone(&cancel);
 			let enabled_grind = Arc::clone(&self.enabled);
-			let mut tip_rx_clone = self.tip_rx.clone();
 
 			let BlockHeader::V2(ref mut v2_header) = block.header else {
 				error!("assembled block has non-V2 header");
@@ -431,7 +430,7 @@ impl Miner {
 						}
 					}
 				}
-				_ = tip_rx_clone.changed() => {
+				_ = self.tip_rx.changed() => {
 					cancel.store(true, Ordering::Relaxed);
 					info!(height = new_height, "tip changed during mining, restarting");
 					continue;

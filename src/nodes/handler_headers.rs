@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use tracing::{debug, error, info, warn};
 
-use super::NodeManager;
+use super::{MAX_TIMEOUT_STRIKES, NodeManager};
 use crate::headers::AcceptResult;
 use crate::network::{
 	SharedTcpWriter, SharedTcpWriterExt,
@@ -235,7 +235,10 @@ pub(super) async fn handle_headers(
 	// Request more headers before persisting so the next batch arrives
 	// while we're writing to disk
 	if let Some(locator) = locator {
-		let excluded = node_manager.nodes.get(address).is_some_and(|n| n.strike_excluded);
+		let excluded = node_manager
+			.nodes
+			.get(address)
+			.is_some_and(|n| n.timeout_strikes >= MAX_TIMEOUT_STRIKES);
 
 		if !excluded {
 			let getheaders = MessageGetHeaders::new(locator, Hash256::ZERO);
@@ -476,7 +479,10 @@ pub(super) async fn handle_headers_v2(
 	}
 
 	if let Some(locator) = locator {
-		let excluded = node_manager.nodes.get(address).is_some_and(|n| n.strike_excluded);
+		let excluded = node_manager
+			.nodes
+			.get(address)
+			.is_some_and(|n| n.timeout_strikes >= MAX_TIMEOUT_STRIKES);
 
 		if !excluded {
 			let getheaders = MessageGetHeaders::new(locator, Hash256::ZERO);
