@@ -5,7 +5,8 @@
 	clippy::indexing_slicing,
 	clippy::arithmetic_side_effects,
 	clippy::cast_possible_truncation,
-	clippy::cast_possible_wrap
+	clippy::cast_possible_wrap,
+	clippy::type_complexity
 )]
 
 use i0coin::network::write_varint;

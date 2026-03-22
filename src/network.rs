@@ -26,6 +26,7 @@ use crate::{
 pub mod message_addr;
 pub mod message_getheaders;
 pub mod message_headers;
+pub mod message_headers_v2;
 pub mod message_inv;
 pub mod message_version;
 
@@ -373,6 +374,7 @@ pub enum NetworkCommand {
 	NotFound,
 	GetHeaders,
 	Headers,
+	Headers2,
 	SendHeaders,
 	Block,
 	Tx,
@@ -398,6 +400,7 @@ impl NetworkCommand {
 			"notfound" => Self::NotFound,
 			"getheaders" => Self::GetHeaders,
 			"headers" => Self::Headers,
+			"headers2" => Self::Headers2,
 			"sendheaders" => Self::SendHeaders,
 			"block" => Self::Block,
 			"tx" => Self::Tx,

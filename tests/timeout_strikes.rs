@@ -10,6 +10,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use i0coin::consensus::{ConsensusParams, ConsensusProfile};
@@ -141,6 +142,7 @@ fn setup_bdm() -> (Arc<NodeManager>, BlockDownloadManager, tempfile::TempDir) {
 		announce_tx,
 		tip_watch_tx,
 		profile,
+		Arc::new(AtomicBool::new(false)),
 	);
 	(nm, mgr, dir)
 }

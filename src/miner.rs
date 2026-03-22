@@ -6,10 +6,11 @@
 //! and a tokio task that mines coinbase-only blocks after the v2 fork height
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
 
 use tokio::sync::watch;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::chainstate::ChainState;
 use crate::consensus::v2::block_rules::encode_script_height;
@@ -23,7 +24,38 @@ use crate::types::hash::Hash256;
 use crate::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
 
 /// Number of nonces between cancel flag checks
-const CANCEL_CHECK_INTERVAL: u32 = 1_000_000;
+const CANCEL_CHECK_INTERVAL: u32 = 100_000;
+
+/// Number of nonces between progress logs
+const PROGRESS_LOG_INTERVAL: u32 = 10_000_000;
+
+/// Formats a u64 with thousand separators (e.g. 1234567890 -> "1,234,567,890")
+#[allow(clippy::arithmetic_side_effects)] // display-only string formatting
+fn format_u64(n: u64) -> String {
+	let s = n.to_string();
+	let mut result = String::with_capacity(s.len() + s.len() / 3);
+	for (i, c) in s.chars().enumerate() {
+		if i > 0 && (s.len() - i).is_multiple_of(3) {
+			result.push(',');
+		}
+		result.push(c);
+	}
+	result
+}
+
+/// Formats a hashrate as a human-readable string (e.g. "4.12 MH/s")
+#[allow(clippy::float_arithmetic)] // display-only formatting
+fn format_hashrate(hps: f64) -> String {
+	if hps >= 1_000_000_000.0 {
+		format!("{:.2} GH/s", hps / 1_000_000_000.0)
+	} else if hps >= 1_000_000.0 {
+		format!("{:.2} MH/s", hps / 1_000_000.0)
+	} else if hps >= 1_000.0 {
+		format!("{:.2} KH/s", hps / 1_000.0)
+	} else {
+		format!("{hps:.2} H/s")
+	}
+}
 
 /// Returns true if the miner should be active given the current tip height
 ///
@@ -44,40 +76,139 @@ pub enum GrindResult {
 	Cancelled,
 }
 
-/// Searches for a valid nonce that produces a `PoW` hash below the target
+/// Searches for a valid nonce using all available CPU cores
 ///
-/// Iterates nonces from 0 to `u32::MAX`, computing the BLAKE3 `derive_key`
-/// `PoW` hash for each. Checks the cancel flag every 1M nonces and at the
-/// start. The header's nonce field is updated in place when a valid nonce
-/// is found
-pub fn grind_nonce(header: &mut V2Header, target: &U256, cancel: &AtomicBool) -> GrindResult {
-	// Check cancel before starting
-	if cancel.load(Ordering::Relaxed) {
+/// Spawns one thread per logical CPU. Each thread gets a strided slice
+/// of the nonce space (thread 0: 0, N, 2N...; thread 1: 1, N+1, 2N+1...).
+/// All threads share atomic counters for coordination: `found` signals
+/// success, `total_hashes` tracks real progress across all threads.
+/// Thread 0 logs progress periodically
+pub fn grind_nonce(
+	header: &mut V2Header,
+	target: &U256,
+	keep_running: &Arc<AtomicBool>,
+	cancel: &Arc<AtomicBool>,
+) -> GrindResult {
+	if !keep_running.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
 		return GrindResult::Cancelled;
 	}
 
-	// Serialize once, then patch only the 4 nonce bytes (offset 76-79) per iteration
-	let wrapped = BlockHeader::V2(header.clone());
-	let mut header_bytes = wrapped.to_bytes();
+	let num_threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+	// num_threads <= logical CPUs, fits in u32 on any real system
+	#[allow(clippy::cast_possible_truncation)]
+	let stride = num_threads as u32;
 
-	for nonce in 0..=u32::MAX {
-		// Nonce bytes at fixed offset 76-79 in the 256-byte V2 header
-		#[allow(clippy::indexing_slicing)]
-		header_bytes[76..80].copy_from_slice(&nonce.to_le_bytes());
-		let pow_hash = blake3::derive_key(POW_CONTEXT, &header_bytes);
+	let header_bytes = Arc::new(BlockHeader::V2(header.clone()).to_bytes());
+	let target = Arc::new(*target);
+	let found_nonce = Arc::new(AtomicU32::new(0));
+	let found = Arc::new(AtomicBool::new(false));
+	let total_hashes = Arc::new(AtomicU64::new(0));
+	let start = Instant::now();
 
-		let hash_value = U256::from_little_endian(&pow_hash);
-		if hash_value <= *target {
-			header.core.nonce = nonce;
-			return GrindResult::Found;
-		}
+	// Thread 0 logs progress every this many local flushes.
+	// Each flush is CANCEL_CHECK_INTERVAL hashes, so this controls
+	// how many hashes thread 0 does between progress logs
+	#[allow(clippy::arithmetic_side_effects)] // both constants, no overflow
+	let flushes_per_log = PROGRESS_LOG_INTERVAL / CANCEL_CHECK_INTERVAL;
 
-		// Check cancel flag periodically
-		// nonce % constant cannot overflow
-		#[allow(clippy::arithmetic_side_effects)]
-		if nonce > 0 && nonce % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
-			return GrindResult::Cancelled;
-		}
+	debug!(threads = num_threads, "starting nonce grind");
+
+	let mut handles = Vec::with_capacity(num_threads);
+
+	for thread_id in 0..num_threads {
+		let header_bytes = Arc::clone(&header_bytes);
+		let target = Arc::clone(&target);
+		let found_nonce = Arc::clone(&found_nonce);
+		let found = Arc::clone(&found);
+		let total_hashes = Arc::clone(&total_hashes);
+		let keep_running = Arc::clone(keep_running);
+		let cancel = Arc::clone(cancel);
+
+		handles.push(std::thread::spawn(move || {
+			let mut local_bytes = (*header_bytes).clone();
+			let mut local_count: u64 = 0;
+			let mut flush_count: u32 = 0;
+
+			#[allow(clippy::cast_possible_truncation)] // thread_id < num_threads < u32
+			let mut nonce = thread_id as u32;
+			loop {
+				#[allow(clippy::indexing_slicing)] // header is always 256 bytes
+				local_bytes[76..80].copy_from_slice(&nonce.to_le_bytes());
+				let pow_hash = blake3::derive_key(POW_CONTEXT, &local_bytes);
+
+				let hash_value = U256::from_little_endian(&pow_hash);
+				if hash_value <= *target {
+					found_nonce.store(nonce, Ordering::Relaxed);
+					found.store(true, Ordering::Relaxed);
+					local_count = local_count.saturating_add(1);
+					total_hashes.fetch_add(local_count, Ordering::Relaxed);
+					return;
+				}
+
+				local_count = local_count.saturating_add(1);
+
+				if local_count.is_multiple_of(u64::from(CANCEL_CHECK_INTERVAL)) {
+					total_hashes.fetch_add(local_count, Ordering::Relaxed);
+					local_count = 0;
+					flush_count = flush_count.saturating_add(1);
+
+					if found.load(Ordering::Relaxed)
+						|| !keep_running.load(Ordering::Relaxed)
+						|| cancel.load(Ordering::Relaxed)
+					{
+						return;
+					}
+
+					// Thread 0 logs progress at deterministic intervals
+					if thread_id == 0 && flush_count >= flushes_per_log {
+						flush_count = 0;
+						let hashes = total_hashes.load(Ordering::Relaxed);
+						let elapsed = start.elapsed().as_secs_f64();
+						#[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
+						let rate = hashes as f64 / elapsed;
+						debug!(
+							hashes = format_u64(hashes),
+							hashrate = format_hashrate(rate),
+							"mining progress"
+						);
+					}
+				}
+
+				// Advance to this thread's next nonce
+				if let Some(next) = nonce.checked_add(stride) {
+					nonce = next;
+				} else {
+					total_hashes.fetch_add(local_count, Ordering::Relaxed);
+					return; // wrapped past u32::MAX
+				}
+			}
+		}));
+	}
+
+	for handle in handles {
+		let _ = handle.join();
+	}
+
+	if found.load(Ordering::Relaxed) {
+		let nonce = found_nonce.load(Ordering::Relaxed);
+		header.core.nonce = nonce;
+
+		let elapsed = start.elapsed().as_secs_f64();
+		let hashes = total_hashes.load(Ordering::Relaxed);
+		#[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
+		let rate = hashes as f64 / elapsed;
+		info!(
+			nonce = format_u64(u64::from(nonce)),
+			hashes = format_u64(hashes),
+			elapsed_secs = format!("{elapsed:.1}"),
+			hashrate = format_hashrate(rate),
+			"nonce found"
+		);
+		return GrindResult::Found;
+	}
+
+	if !keep_running.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+		return GrindResult::Cancelled;
 	}
 
 	GrindResult::Exhausted
@@ -226,6 +357,8 @@ impl Miner {
 			let tip_hash = self.chainstate.tip();
 			let new_height = tip_height.saturating_add(1);
 
+			info!(height = new_height, prev = %tip_hash, "assembling block for mining");
+
 			// Compute difficulty
 			let bits = {
 				let headers = self.node_manager.header_store.read();
@@ -264,9 +397,15 @@ impl Miner {
 				t
 			};
 
-			// Grind nonce on blocking pool
+			info!(height = new_height, bits = format!("{bits:#010x}"), "grinding nonce");
+
+			// Grind nonce on blocking pool.
+			// The grind checks `enabled` (shared with MinerHandle) so shutdown
+			// can stop it by calling handle.stop(). A separate `cancel` flag
+			// handles tip-change cancellation without disabling the miner
 			let cancel = Arc::new(AtomicBool::new(false));
 			let cancel_grind = Arc::clone(&cancel);
+			let enabled_grind = Arc::clone(&self.enabled);
 			let mut tip_rx_clone = self.tip_rx.clone();
 
 			let BlockHeader::V2(ref mut v2_header) = block.header else {
@@ -277,7 +416,7 @@ impl Miner {
 			let target_clone = target;
 
 			let grind_handle = tokio::task::spawn_blocking(move || {
-				let result = grind_nonce(&mut header_for_grind, &target_clone, &cancel_grind);
+				let result = grind_nonce(&mut header_for_grind, &target_clone, &enabled_grind, &cancel_grind);
 				(result, header_for_grind)
 			});
 

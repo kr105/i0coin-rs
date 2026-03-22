@@ -4,11 +4,12 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use parking_lot::RwLock;
 use rayon::prelude::*;
-use redb::{Database, ReadableDatabase, ReadableTable, Table, TableDefinition};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, Table, TableDefinition};
 use tracing::{debug, info};
 
 use crate::consensus::ConsensusProfile;
@@ -53,6 +54,9 @@ pub struct ChainState {
 	script_verify_height: u32,
 	/// Consensus rules for subsidy and script verification
 	profile: Arc<ConsensusProfile>,
+	/// When true, write transactions use `Durability::None` to skip fsync.
+	/// Caller must periodically call `flush_db()` for crash safety
+	ibd: AtomicBool,
 }
 
 /// Formats a base-unit value as a coin string (e.g. 50.00000000)
@@ -111,7 +115,8 @@ impl ChainState {
 	#[allow(clippy::missing_panics_doc)] // unwrap is after a length check, can't panic
 	pub fn open(datadir: &Path, script_verify_height: u32, profile: Arc<ConsensusProfile>) -> Result<Self> {
 		let db_path = datadir.join("chainstate.redb");
-		let db = crate::storage::open_or_recreate_db(&db_path)?;
+		// 256 MiB cache for the UTXO B-tree -- biggest win during IBD
+		let db = crate::storage::open_or_recreate_db_with_cache(&db_path, Some(256 * 1024 * 1024))?;
 
 		// Ensure all tables exist
 		let txn = db
@@ -172,6 +177,7 @@ impl ChainState {
 			tip: RwLock::new((tip, tip_height)),
 			script_verify_height,
 			profile,
+			ibd: AtomicBool::new(false),
 		})
 	}
 
@@ -188,6 +194,43 @@ impl ChainState {
 	/// Fsyncs the undo flat file to ensure data is durable on disk
 	pub fn fsync_undo(&self) -> Result<()> {
 		self.undo_store.fsync()
+	}
+
+	/// Enables or disables IBD (initial block download) mode
+	///
+	/// When enabled, `connect_block` uses `Durability::None` to skip
+	/// per-commit fsync. Caller must call `flush_db()` periodically
+	/// to make accumulated writes durable
+	pub fn set_ibd(&self, ibd: bool) {
+		self.ibd.store(ibd, Ordering::Relaxed);
+	}
+
+	/// Forces a durable write to the chainstate database
+	///
+	/// Opens and commits a no-op transaction with `Durability::Immediate`,
+	/// which flushes all prior `Durability::None` commits to disk
+	pub fn flush_db(&self) -> Result<()> {
+		let txn = self.db.begin_write().context("failed to begin durable flush txn")?;
+		txn.commit().context("failed to commit durable flush")
+	}
+
+	/// Wipes all chainstate tables and resets the tip to genesis
+	///
+	/// Used as a last resort by fork migration when block data is
+	/// missing and clean disconnect is impossible. The node will
+	/// re-sync the UTXO set from scratch on next startup
+	pub fn reset_to_genesis(&self) -> Result<()> {
+		let txn = self.db.begin_write().context("failed to begin write txn for chainstate reset")?;
+		txn.delete_table(UTXO_SET).context("failed to delete utxos table")?;
+		txn.open_table(UTXO_SET).context("failed to recreate utxos table")?;
+		txn.delete_table(META).context("failed to delete meta table")?;
+		txn.open_table(META).context("failed to recreate meta table")?;
+		txn.delete_table(UNDO_INDEX).context("failed to delete undo_index table")?;
+		txn.open_table(UNDO_INDEX).context("failed to recreate undo_index table")?;
+		txn.commit().context("failed to commit chainstate reset")?;
+		*self.tip.write() = (Hash256::ZERO, 0);
+		info!("chainstate wiped, will re-sync from genesis");
+		Ok(())
 	}
 
 	/// Returns a reference to the underlying database
@@ -225,10 +268,14 @@ impl ChainState {
 		let mut total_output_value: i64 = 0;
 		let mut scripts_verified: usize = 0;
 
-		let txn = self
+		let mut txn = self
 			.db
 			.begin_write()
 			.context("failed to begin write txn for connect_block")?;
+		if self.ibd.load(Ordering::Relaxed) {
+			txn.set_durability(Durability::None)
+				.context("failed to set durability to None")?;
+		}
 
 		{
 			let mut utxo_table = txn

@@ -83,7 +83,19 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 /// Errors that are *not* file problems (lock contention, permission
 /// denied, disk full) are returned as-is since deleting wouldn't help
 pub fn open_or_recreate_db(path: &Path) -> Result<Database> {
-	match Database::create(path) {
+	open_or_recreate_db_with_cache(path, None)
+}
+
+/// Opens or recreates a redb database with an optional cache size override
+///
+/// When `cache_bytes` is `Some`, configures the database page cache to
+/// the given size. Otherwise uses the redb default
+pub fn open_or_recreate_db_with_cache(path: &Path, cache_bytes: Option<usize>) -> Result<Database> {
+	let mut builder = Database::builder();
+	if let Some(bytes) = cache_bytes {
+		builder.set_cache_size(bytes);
+	}
+	match builder.create(path) {
 		Ok(db) => Ok(db),
 		Err(e) if is_recoverable_db_error(&e) => {
 			warn!(
@@ -92,7 +104,7 @@ pub fn open_or_recreate_db(path: &Path) -> Result<Database> {
 				"Removing unusable database, data will be re-synced"
 			);
 			std::fs::remove_file(path).with_context(|| format!("failed to remove broken db at {}", path.display()))?;
-			Database::create(path).with_context(|| format!("failed to create fresh db at {}", path.display()))
+			builder.create(path).with_context(|| format!("failed to create fresh db at {}", path.display()))
 		}
 		Err(e) => Err(e).with_context(|| format!("failed to open db at {}", path.display())),
 	}

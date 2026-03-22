@@ -70,17 +70,17 @@ fn v2_mutation_detected() {
 
 #[test]
 fn v2_mutation_detected_inner_level() {
-	let a = Hash256::from_bytes([0x01; 32]);
-	let b = Hash256::from_bytes([0x02; 32]);
-	let c = Hash256::from_bytes([0x03; 32]);
-	let d = Hash256::from_bytes([0x04; 32]);
-	let e = Hash256::from_bytes([0x05; 32]);
-	let f = Hash256::from_bytes([0x06; 32]);
+	let tx1 = Hash256::from_bytes([0x01; 32]);
+	let tx2 = Hash256::from_bytes([0x02; 32]);
+	let tx3 = Hash256::from_bytes([0x03; 32]);
+	let tx4 = Hash256::from_bytes([0x04; 32]);
+	let tx5 = Hash256::from_bytes([0x05; 32]);
+	let tx6 = Hash256::from_bytes([0x06; 32]);
 
-	let (root_short, mutated_short) = compute_merkle_root(&V2Hasher, &[a, b, c, d, e, f]);
+	let (root_short, mutated_short) = compute_merkle_root(&V2Hasher, &[tx1, tx2, tx3, tx4, tx5, tx6]);
 	assert!(!mutated_short);
 
-	let (root_long, mutated_long) = compute_merkle_root(&V2Hasher, &[a, b, c, d, e, f, e, f]);
+	let (root_long, mutated_long) = compute_merkle_root(&V2Hasher, &[tx1, tx2, tx3, tx4, tx5, tx6, tx5, tx6]);
 	assert!(mutated_long);
 	assert_eq!(root_short, root_long);
 }

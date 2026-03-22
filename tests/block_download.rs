@@ -9,6 +9,7 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use i0coin::chainstate::ChainState;
@@ -72,6 +73,7 @@ async fn manager_starts_at_height_one() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 	// With no headers beyond genesis and no in-flight, it should be caught up
 	// chain_height is 0 (genesis only), next_height is 1, so 1 > 0 = true
@@ -92,6 +94,7 @@ async fn timeout_scan_removes_stale_entries() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	// Manually inject an in-flight entry with an old timestamp
@@ -131,6 +134,7 @@ async fn timeout_scan_resets_to_min_stale_height() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
@@ -179,6 +183,7 @@ async fn timeout_scan_ignores_fresh_entries() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
@@ -215,6 +220,7 @@ async fn is_caught_up_false_with_in_flight() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	let hash = Hash256::from_bytes([0xDD; 32]);
@@ -246,6 +252,7 @@ async fn peer_disconnect_expires_in_flight_blocks() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	let peer_a: std::net::IpAddr = "1.2.3.4".parse().unwrap();
@@ -302,6 +309,7 @@ async fn peer_disconnect_no_in_flight_is_noop() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	let peer: std::net::IpAddr = "1.2.3.4".parse().unwrap();
@@ -327,6 +335,7 @@ async fn handle_reorg_resets_download_state() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	let fake_ip: std::net::IpAddr = "1.2.3.4".parse().unwrap();
@@ -376,6 +385,7 @@ async fn no_announcement_when_not_caught_up() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	// Add an in-flight entry so is_caught_up() returns false
@@ -413,6 +423,7 @@ async fn announcement_when_caught_up() {
 		atx,
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
+		Arc::new(AtomicBool::new(false)),
 	);
 
 	// Manager starts caught up (next_height=1 > chain_height=0)

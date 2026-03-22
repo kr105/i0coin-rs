@@ -54,8 +54,8 @@ fn v2_coinbase(height: u32) -> Transaction {
 
 /// Assembles a complete v2 block with a single coinbase transaction.
 ///
-/// Uses the easiest possible PoW target (0x2100ffff) so the block
-/// passes PoW validation without actual mining
+/// Uses the easiest possible `PoW` target (`0x2100ffff`) so the block
+/// passes validation without actual mining
 fn assemble_v2_block(height: u32, prev_hash: Hash256, timestamp: u32) -> Block {
 	let coinbase = v2_coinbase(height);
 	let txids = vec![coinbase.txid()];

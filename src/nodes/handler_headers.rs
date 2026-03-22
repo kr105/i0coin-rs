@@ -12,6 +12,7 @@ use crate::network::{
 	SharedTcpWriter, SharedTcpWriterExt,
 	message_getheaders::MessageGetHeaders,
 	message_headers::{MAX_HEADERS_PER_MSG, MessageHeaders},
+	message_headers_v2::{MAX_HEADERS_V2_PER_MSG, MessageHeadersV2},
 };
 use crate::types::hash::Hash256;
 
@@ -46,18 +47,86 @@ pub(super) async fn handle_headers(
 			return Err(e.context("failed to parse headers message"));
 		}
 	};
-	let count = msg.headers().len();
+	let msg_count = msg.headers().len();
 
 	// Clear pending request tracker -- response received
 	if let Some(mut node) = node_manager.nodes.get_mut(address) {
 		node.pending_getheaders = None;
 	}
 
-	if count == 0 {
+	if msg_count == 0 {
 		return Ok(());
 	}
 
 	let headers = msg.into_headers();
+
+	// Discard post-fork V1 headers from unupgraded peers.
+	// Look up the first header's parent to derive batch heights,
+	// then truncate at the fork boundary
+	let fork_height = node_manager.fork_height;
+	let headers = if fork_height < u32::MAX {
+		let first_parent_height = headers.first().and_then(|h| {
+			let store = node_manager.header_store.read();
+			store.get(&h.prev_hash()).map(|s| s.height)
+		});
+
+		match first_parent_height {
+			Some(parent_height) if parent_height.saturating_add(1) >= fork_height => {
+				// Entire batch is post-fork V1, discard all
+				debug!(
+					peer = %address,
+					parent_height,
+					fork_height,
+					msg_count,
+					"discarding entire V1 headers batch (all post-fork)"
+				);
+				if let Some(mut node) = node_manager.nodes.get_mut(address) {
+					node.v2_support = Some(false);
+				}
+				return Ok(());
+			}
+			Some(parent_height) => {
+				// split_index is how many pre-fork headers to keep
+				// parent_height + 1 < fork_height guaranteed by the match guard above
+				#[allow(clippy::arithmetic_side_effects)]
+				let split_index = (fork_height - parent_height - 1) as usize;
+				if split_index < headers.len() {
+					// Partial batch: truncate post-fork portion
+					#[allow(clippy::arithmetic_side_effects)] // split_index < len checked above
+					let discarded = headers.len() - split_index;
+					debug!(
+						peer = %address,
+						kept = split_index,
+						discarded,
+						fork_height,
+						"truncating V1 headers batch at fork boundary"
+					);
+					if let Some(mut node) = node_manager.nodes.get_mut(address) {
+						node.v2_support = Some(false);
+					}
+					#[allow(clippy::indexing_slicing)] // split_index < len checked above
+					headers[..split_index].to_vec()
+				} else {
+					headers
+				}
+			}
+			None => {
+				// Parent not found, orphan batch -- let existing logic handle it
+				headers
+			}
+		}
+	} else {
+		// No fork configured (v1-only profile), pass through
+		headers
+	};
+	let count = headers.len();
+
+	if count == 0 {
+		return Ok(());
+	}
+
+	// Track whether we discarded post-fork headers to suppress "request more"
+	let had_discards = count < msg_count;
 
 	// Validate and commit under write lock (fast, in-memory only)
 	// Persist to redb outside the lock to avoid blocking readers during disk I/O
@@ -126,7 +195,7 @@ pub(super) async fn handle_headers(
 		// "full" when its serialized size >= 4MB (THRESHOLD_HEADERS_SIZE), since
 		// AuxPoW headers are much larger than 80 bytes and the peer caps at 4MB.
 		// We approximate by checking if payload_len >= 4MB
-		let batch_looks_full = count == MAX_HEADERS_PER_MSG || payload.len() >= 4 * 1024 * 1024;
+		let batch_looks_full = !had_discards && (msg_count == MAX_HEADERS_PER_MSG || payload.len() >= 4 * 1024 * 1024);
 		let locator = if batch_looks_full && !batch.is_empty() {
 			Some(store.build_locator())
 		} else {
@@ -215,7 +284,7 @@ pub(super) async fn handle_getheaders(
 	let msg = MessageGetHeaders::from_bytes(payload).context("failed to parse getheaders")?;
 
 	// Scope the read lock so it drops before any await point
-	let response_headers = {
+	let (response_headers, start_height) = {
 		let store = node_manager.header_store.read();
 
 		// Find fork point: first locator hash that exists in our chain
@@ -231,7 +300,10 @@ pub(super) async fn handle_getheaders(
 			}
 		}
 
-		store.get_headers_after(start_height, MAX_HEADERS_PER_MSG, msg.hash_stop())
+		(
+			store.get_headers_after(start_height, MAX_HEADERS_PER_MSG, msg.hash_stop()),
+			start_height,
+		)
 	};
 
 	if response_headers.is_empty() {
@@ -239,11 +311,201 @@ pub(super) async fn handle_getheaders(
 		return Ok(());
 	}
 
-	debug!(count = response_headers.len(), peer = %address, "sending headers response");
+	let fork_height = node_manager.fork_height;
 
-	let response = MessageHeaders::new(response_headers);
-	tcp_writer
-		.send_message("headers", &response.to_bytes())
-		.await
-		.context("failed to send headers response")
+	// Partition headers into pre-fork (V1) and post-fork (V2) portions.
+	// Headers start at start_height + 1, so header[i] is at height start_height + 1 + i
+	let split_index = if fork_height == u32::MAX {
+		response_headers.len() // v1-only profile, all V1
+	} else if start_height.saturating_add(1) >= fork_height {
+		0 // all post-fork
+	} else {
+		#[allow(clippy::arithmetic_side_effects)] // start_height + 1 < fork_height checked above
+		let idx = (fork_height - start_height - 1) as usize;
+		idx.min(response_headers.len())
+	};
+
+	// Send pre-fork headers via "headers" message
+	if split_index > 0 {
+		#[allow(clippy::indexing_slicing)] // split_index <= len, checked by min() above
+		let v1_headers = response_headers[..split_index].to_vec();
+		debug!(count = v1_headers.len(), peer = %address, "sending v1 headers response");
+		let response = MessageHeaders::new(v1_headers);
+		tcp_writer
+			.send_message("headers", &response.to_bytes())
+			.await
+			.context("failed to send headers response")?;
+	}
+
+	// Send post-fork headers via "headers2" message
+	if split_index < response_headers.len() {
+		#[allow(clippy::indexing_slicing)] // split_index < len, checked by condition
+		let v2_headers = response_headers[split_index..].to_vec();
+		debug!(count = v2_headers.len(), peer = %address, "sending v2 headers2 response");
+		let response = MessageHeadersV2::new(v2_headers);
+		tcp_writer
+			.send_message("headers2", &response.to_bytes())
+			.await
+			.context("failed to send headers2 response")?;
+	}
+
+	Ok(())
+}
+
+/// Handles an incoming headers2 message containing V2 block headers
+///
+/// Parses the payload as V2 headers, feeds them into the header store
+/// via the same validate/commit path as V1 headers, and marks the peer
+/// as v2-capable. Clears `pending_getheaders` since this may be the sole
+/// response to a getheaders that returned only post-fork headers
+#[allow(clippy::too_many_lines)] // sequential handling phases, splitting would obscure the flow
+pub(super) async fn handle_headers_v2(
+	node_manager: &Arc<NodeManager>,
+	address: &IpAddr,
+	tcp_writer: &SharedTcpWriter,
+	payload: &[u8],
+) -> Result<()> {
+	let msg = match MessageHeadersV2::from_bytes(payload) {
+		Ok(m) => m,
+		Err(e) => {
+			warn!(peer = %address, error = %e, payload_len = payload.len(), "failed to parse headers2 message");
+			return Err(e.context("failed to parse headers2 message"));
+		}
+	};
+	let count = msg.headers().len();
+
+	// Clear pending request tracker and mark peer as v2-capable
+	if let Some(mut node) = node_manager.nodes.get_mut(address) {
+		node.pending_getheaders = None;
+		node.v2_support = Some(true);
+	}
+
+	if count == 0 {
+		return Ok(());
+	}
+
+	let headers = msg.into_headers();
+
+	let in_ibd = node_manager.is_in_ibd();
+
+	let start = tokio::time::Instant::now();
+	let (batch, locator, need_reorg) = {
+		let mut store = node_manager.header_store.write();
+		let result = store.validate_and_commit(&headers);
+		let elapsed_ms = start.elapsed().as_millis();
+
+		let (batch, need_reorg) = match result {
+			Ok(b) => (b, false),
+			Err(e) => {
+				if in_ibd {
+					warn!(peer = %address, error = %e, elapsed_ms, "headers2 batch validation failed during IBD");
+					return Ok(());
+				}
+
+				let mut need_reorg = false;
+				let mut accepted = 0u32;
+				for header in &headers {
+					match store.accept_header(header.clone()) {
+						Ok(AcceptResult::NeedReorg) => {
+							need_reorg = true;
+							accepted = accepted.saturating_add(1);
+						}
+						Ok(AcceptResult::Accepted) => {
+							accepted = accepted.saturating_add(1);
+						}
+						Ok(AcceptResult::AlreadyKnown) => {}
+						Err(accept_err) => {
+							debug!(
+								peer = %address,
+								error = %accept_err,
+								"accept_header rejected individual v2 header"
+							);
+						}
+					}
+				}
+
+				if accepted > 0 {
+					info!(
+						peer = %address,
+						accepted,
+						elapsed_ms,
+						"accepted v2 fork headers individually"
+					);
+				} else {
+					warn!(peer = %address, error = %e, "failed to add v2 headers, ignoring batch");
+				}
+
+				(Vec::new(), need_reorg)
+			}
+		};
+
+		let batch_looks_full = count == MAX_HEADERS_V2_PER_MSG;
+		let locator = if batch_looks_full && !batch.is_empty() {
+			Some(store.build_locator())
+		} else {
+			None
+		};
+
+		let tip_height = store.height();
+		drop(store);
+
+		if !batch.is_empty() {
+			info!(
+				received = count,
+				added = batch.len(),
+				tip = tip_height,
+				elapsed_ms = start.elapsed().as_millis(),
+				peer = %address,
+				"processed v2 headers"
+			);
+		}
+
+		(batch, locator, need_reorg)
+	};
+
+	if !batch.is_empty() {
+		node_manager.refresh_chain_cache();
+	}
+
+	#[allow(clippy::cast_possible_wrap)] // chain height fits in i32 for the foreseeable chain
+	let tip = node_manager.chain_height() as i32;
+	if let Some(mut node) = node_manager.nodes.get_mut(address)
+		&& tip > node.height
+	{
+		node.height = tip;
+	}
+
+	if let Some(locator) = locator {
+		let excluded = node_manager.nodes.get(address).is_some_and(|n| n.strike_excluded);
+
+		if !excluded {
+			let getheaders = MessageGetHeaders::new(locator, Hash256::ZERO);
+			tcp_writer
+				.send_message("getheaders", &getheaders.to_bytes())
+				.await
+				.context("failed to send follow-up getheaders after headers2")?;
+
+			if let Some(mut node) = node_manager.nodes.get_mut(address) {
+				node.pending_getheaders = Some(tokio::time::Instant::now());
+			}
+
+			debug!(peer = %address, "requesting more headers after headers2");
+		}
+	}
+
+	if !batch.is_empty() {
+		let persist_result = node_manager.header_store.read().persist_batch(&batch);
+		if let Err(e) = persist_result {
+			error!(peer = %address, error = %e, "failed to persist v2 headers to disk");
+		}
+	}
+
+	if need_reorg {
+		let nm = Arc::clone(node_manager);
+		if let Err(e) = tokio::task::spawn_blocking(move || nm.try_activate_best_chain()).await {
+			error!(error = %e, "reorg task panicked");
+		}
+	}
+
+	Ok(())
 }

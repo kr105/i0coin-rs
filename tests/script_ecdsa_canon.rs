@@ -137,11 +137,8 @@ fn strict_der_rejects_wrong_s_integer_tag() {
 
 #[test]
 fn strict_der_rejects_r_length_zero() {
-	// Manually build: 0x30 total_len 0x02 0x00 0x02 0x01 0x01 hashtype
-	let sig = vec![0x30, 0x05, 0x02, 0x00, 0x02, 0x01, 0x01, 0x01];
-	// This is only 8 bytes which is too short, but the R length zero check
-	// should also fire. Let's build a 9-byte version
-	let sig = vec![0x30, 0x06, 0x02, 0x00, 0x00, 0x02, 0x01, 0x01, 0x01];
+	// 9-byte sig with R length zero triggers the R-length check
+	let sig = [0x30, 0x06, 0x02, 0x00, 0x00, 0x02, 0x01, 0x01, 0x01];
 	assert_eq!(
 		check_signature_encoding(&sig),
 		Err(ScriptError::InvalidSignatureEncoding)
@@ -676,7 +673,7 @@ fn nullfail_v1_checksig_nonempty_wrong_sig_pushes_false() {
 
 // --- Multisig tests ---
 
-/// Build a 1-of-1 multisig script: <dummy> <sig> OP_1 <pubkey> OP_1 OP_CHECKMULTISIG
+/// Build a 1-of-1 multisig script: `<dummy> <sig> OP_1 <pubkey> OP_1 OP_CHECKMULTISIG`
 fn multisig_1of1_script(dummy: &[u8], sig: &[u8], pubkey: &[u8]) -> Vec<u8> {
 	let mut s = Vec::new();
 	// Push dummy

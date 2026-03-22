@@ -21,8 +21,7 @@ use crate::consensus::v2::pow::V2Pow;
 use crate::consensus::v2::script_config::V2ScriptConfig;
 use crate::consensus::v2::subsidy::V2Subsidy;
 use crate::consensus::{
-	BlockRules, ChainLookup, ConsensusParams, DifficultyPolicy, PowValidator, ScriptConfig, SubsidyPolicy,
-	varint_size,
+	BlockRules, ChainLookup, ConsensusParams, DifficultyPolicy, PowValidator, ScriptConfig, SubsidyPolicy, varint_size,
 };
 use crate::types::block::{Block, BlockHeader, HEADER_SIZE, V2_HEADER_SIZE};
 use crate::types::transaction::Transaction;

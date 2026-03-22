@@ -39,7 +39,7 @@ pub fn sign_tx(sk: &SigningKey, tx: &Transaction, input_idx: usize, script_code:
 
 /// Sign a sighash and return DER sig with HIGH-S (for testing low-S rejection)
 ///
-/// Negates the S value by computing secp256k1_order - S in the DER bytes
+/// Negates the S value by computing `secp256k1_order - S` in the DER bytes
 pub fn sign_tx_high_s(sk: &SigningKey, tx: &Transaction, input_idx: usize, script_code: &[u8]) -> Vec<u8> {
 	let sighash = signature_hash(tx, input_idx, script_code, 0x01);
 	let sig: k256::ecdsa::Signature = sk.sign_prehash(sighash.as_bytes()).unwrap();
@@ -58,9 +58,10 @@ pub fn sign_tx_high_s(sk: &SigningKey, tx: &Transaction, input_idx: usize, scrip
 	let mut high_s = [0u8; 32];
 	let mut borrow: i32 = 0;
 	for i in (0..32).rev() {
-		let diff = order[i] as i32 - s_bytes[i] as i32 - borrow;
-		high_s[i] = diff as u8;
-		borrow = if diff < 0 { 1 } else { 0 };
+		let diff = i32::from(order[i]) - i32::from(s_bytes[i]) - borrow;
+		#[allow(clippy::cast_sign_loss)] // diff & 0xff is always positive
+		{ high_s[i] = diff as u8; }
+		borrow = i32::from(diff < 0);
 	}
 	// Reconstruct signature with high-S and re-encode as DER
 	let high_sig =

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -34,7 +35,7 @@ const SCAN_INTERVAL: Duration = Duration::from_secs(5);
 const IDLE_POLL: Duration = Duration::from_secs(1);
 
 /// Flush block store to disk every N stored blocks
-const FLUSH_INTERVAL: u32 = 500;
+const FLUSH_INTERVAL: u32 = 1000;
 
 /// Log block download progress every N stored blocks
 const PROGRESS_LOG_INTERVAL: u32 = 500;
@@ -95,6 +96,8 @@ pub struct BlockDownloadManager {
 	block_announce_tx: broadcast::Sender<Hash256>,
 	/// Sends the current chainstate tip height for miner coordination
 	tip_height_tx: watch::Sender<u32>,
+	/// Shutdown flag checked in sync-heavy loops
+	shutdown: Arc<AtomicBool>,
 }
 
 /// Tracks a single in-flight block request
@@ -129,6 +132,7 @@ impl BlockDownloadManager {
 		block_announce_tx: broadcast::Sender<Hash256>,
 		tip_height_tx: watch::Sender<u32>,
 		profile: Arc<ConsensusProfile>,
+		shutdown: Arc<AtomicBool>,
 	) -> Self {
 		let stored_hashes = match block_store.all_indexed_hashes() {
 			Ok(hashes) => hashes,
@@ -172,6 +176,7 @@ impl BlockDownloadManager {
 			blocks_since_progress_log: 0,
 			block_announce_tx,
 			tip_height_tx,
+			shutdown,
 		}
 	}
 
@@ -184,7 +189,7 @@ impl BlockDownloadManager {
 		let chain_height = self.node_manager.chain_height();
 		let mut connected: u32 = 0;
 
-		'outer: while self.next_connect_height <= chain_height {
+		'outer: while self.next_connect_height <= chain_height && !self.shutdown.load(Ordering::Relaxed) {
 			let range_end = self
 				.next_connect_height
 				.saturating_add(SCAN_BATCH_SIZE)
@@ -249,13 +254,23 @@ impl BlockDownloadManager {
 	/// from the channel, and scans for timed-out requests until the
 	/// channel is closed
 	pub async fn run(&mut self) {
+		self.chainstate.set_ibd(true);
+		self.block_store.set_ibd(true);
 		self.catch_up_chainstate();
 
 		loop {
+			if self.shutdown.load(Ordering::Relaxed) {
+				self.flush_store();
+				info!("download manager shutting down");
+				break;
+			}
+
 			self.fill_window().await;
 
 			let caught_up = self.is_caught_up();
 			if caught_up && !self.was_caught_up {
+				self.chainstate.set_ibd(false);
+				self.block_store.set_ibd(false);
 				self.flush_store();
 				let tip = self.next_connect_height.saturating_sub(1);
 				let _ = self.tip_height_tx.send(tip);
@@ -446,12 +461,23 @@ impl BlockDownloadManager {
 		let mut new_entries: Vec<(Hash256, InFlightEntry, usize)> = Vec::new();
 		let mut peer_idx = 0;
 
+		let fork_height = self.profile.fork_height;
 		let mut assigned_count: usize = 0;
 		for (height, hash) in &requestable {
-			// Advance to next peer if current one is full
-			// peer_idx < len is checked by the condition; indexing is safe
-			#[allow(clippy::indexing_slicing)]
-			while peer_idx < available_peers.len() && available_peers[peer_idx].2 == 0 {
+			// Post-fork blocks require a V2-capable peer
+			let needs_v2 = *height >= fork_height;
+
+			// Advance to next peer if current one is full or can't serve this block
+			#[allow(clippy::indexing_slicing)] // peer_idx < len checked by condition
+			while peer_idx < available_peers.len() && {
+				let (_, ip, slots) = &available_peers[peer_idx];
+				let peer_is_v2 = self
+					.node_manager
+					.nodes
+					.get(ip)
+					.is_some_and(|n| n.v2_support == Some(true));
+				*slots == 0 || (needs_v2 && !peer_is_v2)
+			} {
 				peer_idx = peer_idx.saturating_add(1);
 			}
 			if peer_idx >= available_peers.len() {
@@ -774,13 +800,16 @@ impl BlockDownloadManager {
 		debug!(block = %hash, height, "block stored");
 	}
 
-	/// Flushes the block store and undo store, then resets the counter
+	/// Flushes the block store, undo store, and chainstate db, then resets the counter
 	fn flush_store(&mut self) {
 		if let Err(e) = self.block_store.flush() {
 			warn!(error = %e, "failed to flush block store");
 		}
 		if let Err(e) = self.chainstate.fsync_undo() {
 			warn!(error = %e, "failed to fsync undo store");
+		}
+		if let Err(e) = self.chainstate.flush_db() {
+			warn!(error = %e, "failed to flush chainstate db");
 		}
 		self.blocks_since_flush = 0;
 	}

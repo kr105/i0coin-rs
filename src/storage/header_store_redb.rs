@@ -7,13 +7,16 @@ use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, Tab
 use tracing::error;
 
 use crate::consensus::U256;
-use crate::types::block::{BlockHeader, HEADER_SIZE};
+use crate::types::block::{BlockHeader, HEADER_SIZE, V2_HEADER_SIZE};
 use crate::types::hash::Hash256;
 
 use super::header_store_backend::HeaderStoreBackend;
 
-/// Value size for the fixed portion: V1 header (80 bytes) + height (4 bytes LE) + chainwork (32 bytes LE)
-const ENTRY_FIXED_SIZE: usize = HEADER_SIZE + 4 + 32;
+/// Entry size for V1 headers: 80 (header) + 4 (height) + 32 (chainwork)
+const V1_ENTRY_SIZE: usize = HEADER_SIZE + 4 + 32;
+
+/// Entry size for V2 headers: 256 (header) + 4 (height) + 32 (chainwork)
+const V2_ENTRY_SIZE: usize = V2_HEADER_SIZE + 4 + 32;
 
 /// Table mapping block hash (32 bytes) to serialized header data
 ///
@@ -61,7 +64,11 @@ impl RedbHeaderStore {
 
 /// Encodes a header entry (without `AuxPoW`) into bytes
 fn encode_entry(header: &BlockHeader, height: u32, chainwork: U256) -> Vec<u8> {
-	let mut buf = Vec::with_capacity(ENTRY_FIXED_SIZE);
+	let capacity = match header {
+		BlockHeader::V1(_) => V1_ENTRY_SIZE,
+		BlockHeader::V2(_) => V2_ENTRY_SIZE,
+	};
+	let mut buf = Vec::with_capacity(capacity);
 	buf.extend_from_slice(&header.to_bytes());
 	buf.extend_from_slice(&height.to_le_bytes());
 	let cw_bytes = chainwork.to_little_endian();
@@ -70,25 +77,42 @@ fn encode_entry(header: &BlockHeader, height: u32, chainwork: U256) -> Vec<u8> {
 }
 
 /// Decodes a header entry from a byte slice
-fn decode_entry(hash_bytes: &[u8; 32], buf: &[u8]) -> Result<(Hash256, BlockHeader, u32, U256)> {
+///
+/// Distinguishes V1 (116 bytes) from V2 (292 bytes) entries by length
+pub fn decode_entry(hash_bytes: &[u8; 32], buf: &[u8]) -> Result<(Hash256, BlockHeader, u32, U256)> {
 	let hash = Hash256::from_bytes(*hash_bytes);
 
-	if buf.len() < ENTRY_FIXED_SIZE {
-		bail!("entry too short: {} bytes, minimum {}", buf.len(), ENTRY_FIXED_SIZE);
-	}
+	// V2 entries are 292 bytes, V1 entries are 116 bytes
+	// Check V2 first since V1 would also match a longer buffer
+	let (header, header_size) = if buf.len() >= V2_ENTRY_SIZE {
+		#[allow(clippy::indexing_slicing)] // buf.len() >= V2_ENTRY_SIZE checked above
+		let h = BlockHeader::from_v2_bytes(&buf[..V2_HEADER_SIZE]).context("failed to decode v2 header from entry")?;
+		(h, V2_HEADER_SIZE)
+	} else if buf.len() >= V1_ENTRY_SIZE {
+		#[allow(clippy::indexing_slicing)] // buf.len() >= V1_ENTRY_SIZE checked above
+		let h = BlockHeader::from_bytes(&buf[..HEADER_SIZE]).context("failed to decode header from entry")?;
+		(h, HEADER_SIZE)
+	} else {
+		bail!(
+			"entry too short: {} bytes, minimum {} (v1) or {} (v2)",
+			buf.len(),
+			V1_ENTRY_SIZE,
+			V2_ENTRY_SIZE
+		);
+	};
 
-	#[allow(clippy::indexing_slicing)] // buf.len() >= ENTRY_FIXED_SIZE checked above
-	let header = BlockHeader::from_bytes(&buf[..HEADER_SIZE]).context("failed to decode header from entry")?;
-
-	#[allow(clippy::indexing_slicing)] // buf.len() >= ENTRY_FIXED_SIZE checked above
+	// header_size is 80 or 256, additions cannot overflow usize.
+	// Slicing is safe: buf.len() >= V1_ENTRY_SIZE (116) or V2_ENTRY_SIZE (292)
+	// guarantees header_size + 4 + 32 <= buf.len()
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 	let height = u32::from_le_bytes(
-		buf[HEADER_SIZE..HEADER_SIZE + 4]
+		buf[header_size..header_size + 4]
 			.try_into()
 			.context("failed to decode height")?,
 	);
 
-	#[allow(clippy::indexing_slicing)] // buf.len() >= ENTRY_FIXED_SIZE checked above
-	let cw_bytes: [u8; 32] = buf[HEADER_SIZE + 4..ENTRY_FIXED_SIZE]
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+	let cw_bytes: [u8; 32] = buf[header_size + 4..header_size + 4 + 32]
 		.try_into()
 		.context("failed to decode chainwork bytes")?;
 	let chainwork = U256::from_little_endian(&cw_bytes);

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
@@ -46,15 +47,21 @@ struct PendingEntry {
 ///
 /// Blocks are appended to `blkNNNNN.dat` files with a magic+size prefix.
 /// A redb table maps block hashes to their file location for O(1) lookup.
-/// Writes are batched: flat file writes happen immediately but fsync and
-/// redb index updates are deferred until `flush()` is called
+///
+/// During IBD, writes are batched: flat file writes happen immediately but
+/// fsync and redb index updates are deferred until `flush()` is called.
+/// Post-IBD, each `store_block` commits the index entry immediately with
+/// fsync, matching the chainstate durability model
 pub struct BlockStore {
 	db: Database,
 	blocks_dir: PathBuf,
 	max_file_size: u64,
 	current_file: Mutex<(u16, File, u64)>,
-	/// Pending index entries not yet committed to redb
+	/// Pending index entries not yet committed to redb (IBD only)
 	pending: Mutex<Vec<PendingEntry>>,
+	/// When true, index writes use `Durability::None` and queue in `pending`.
+	/// When false, each write commits immediately with fsync
+	ibd: AtomicBool,
 }
 
 impl BlockStore {
@@ -118,14 +125,24 @@ impl BlockStore {
 			max_file_size: max_size,
 			current_file: Mutex::new((file_number, file, offset)),
 			pending: Mutex::new(Vec::new()),
+			ibd: AtomicBool::new(false),
 		})
 	}
 
-	/// Stores a raw block in the flat file and queues an index update
+	/// Enables or disables IBD (initial block download) mode
 	///
-	/// The block is written to the flat file immediately (buffered by the OS)
-	/// but the redb index update and fsync are deferred until `flush()` is
-	/// called. Returns Ok(()) if the block is already stored (idempotent).
+	/// When enabled, block index writes use `Durability::None` and queue
+	/// in `pending` for batch commit via `flush()`. When disabled, each
+	/// write commits immediately with fsync
+	pub fn set_ibd(&self, ibd: bool) {
+		self.ibd.store(ibd, Ordering::Relaxed);
+	}
+
+	/// Stores a raw block in the flat file with an index update
+	///
+	/// During IBD, the redb index update is deferred until `flush()`.
+	/// Post-IBD, the index is committed immediately with fsync.
+	/// Returns Ok(()) if the block is already stored (idempotent).
 	/// Includes a redb read for dedup -- use `store_block_unchecked` when
 	/// the caller already guarantees uniqueness (e.g. via in-memory tracking)
 	pub fn store_block(&self, hash: &Hash256, raw_bytes: &[u8]) -> Result<()> {
@@ -154,7 +171,10 @@ impl BlockStore {
 	///
 	/// Use when the caller already guarantees this block hasn't been stored
 	/// (e.g. the download manager tracks stored hashes in memory). Skipping
-	/// the redb read transaction per block significantly improves throughput
+	/// the redb read transaction per block significantly improves throughput.
+	///
+	/// During IBD, the index entry is queued in `pending` for batch commit.
+	/// Post-IBD, the index entry is committed immediately with fsync
 	pub fn store_block_unchecked(&self, hash: &Hash256, raw_bytes: &[u8]) -> Result<()> {
 		let mut guard = self.current_file.lock();
 
@@ -187,20 +207,36 @@ impl BlockStore {
 		#[allow(clippy::cast_possible_truncation)] // individual blocks won't exceed u32 in practice
 		let block_size = raw_bytes.len() as u32;
 
-		// Write: magic(4) + size(4 LE) + raw_block_bytes (no fsync -- deferred to flush)
 		file.write_all(&BLOCK_MAGIC).context("failed to write block magic")?;
 		file.write_all(&block_size.to_le_bytes())
 			.context("failed to write block size")?;
 		file.write_all(raw_bytes).context("failed to write block data")?;
 
-		// Queue index entry for batch commit in flush()
 		let current_fn = *file_number;
-		self.pending.lock().push(PendingEntry {
-			hash: *hash.as_bytes(),
-			file_number: current_fn,
-			offset: block_offset,
-			size: block_size,
-		});
+
+		if self.ibd.load(Ordering::Relaxed) {
+			// IBD: queue for batch commit in flush()
+			self.pending.lock().push(PendingEntry {
+				hash: *hash.as_bytes(),
+				file_number: current_fn,
+				offset: block_offset,
+				size: block_size,
+			});
+		} else {
+			// Post-IBD: fsync flat file and commit index immediately
+			file.sync_all().context("failed to fsync flat file")?;
+
+			let txn = self.db.begin_write().context("failed to begin write txn for block index")?;
+			{
+				let mut table = txn
+					.open_table(BLOCK_INDEX)
+					.context("failed to open block_index for insert")?;
+				table
+					.insert(hash.as_bytes(), (current_fn, block_offset, block_size))
+					.context("failed to insert block index entry")?;
+			}
+			txn.commit().context("failed to commit block index entry")?;
+		}
 
 		// Update offset
 		*offset = offset.saturating_add(entry_size);

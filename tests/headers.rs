@@ -464,12 +464,12 @@ const REAL_GENESIS: BlockHeader = BlockHeader::v1(
 
 #[test]
 fn pow_rejects_fake_header_without_checkpoint() {
-	// Use mainnet params (no checkpoints), so PoW is enforced
-	let mut store = HeaderStore::new(
-		REAL_GENESIS,
-		ConsensusParams::mainnet(),
-		Arc::new(ConsensusProfile::v1()),
-	);
+	// Use mainnet params with no checkpoints so PoW is enforced at all heights
+	let params = ConsensusParams {
+		checkpoints: &[],
+		..ConsensusParams::mainnet()
+	};
+	let mut store = HeaderStore::new(REAL_GENESIS, params, Arc::new(ConsensusProfile::v1()));
 	// Fake header with correct difficulty but invalid SHA-256d hash
 	let fake = BlockHeader::v1(
 		1,

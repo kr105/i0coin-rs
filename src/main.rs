@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -179,9 +180,10 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		let cs = Arc::clone(&chainstate);
 		let bs = Arc::clone(&block_store);
 		let fork_height = params.v2_fork_height;
+		let force_fix = args.force_fix_chainstate;
 		tokio::task::spawn_blocking(move || {
 			let mut headers = nm.header_store.write();
-			i0coin::fork_migration::check_and_migrate(&cs, &bs, &mut headers, fork_height)
+			i0coin::fork_migration::check_and_migrate(&cs, &bs, &mut headers, fork_height, force_fix)
 		})
 		.await
 		.context("fork migration task panicked")??;
@@ -357,12 +359,14 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	// loads all indexed hashes from redb (can take several seconds depending on block count)
 	let (block_announce_tx, mut block_announce_rx) =
 		tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
-	let (tip_watch_tx, tip_watch_rx) = tokio::sync::watch::channel(0u32);
+	let (tip_watch_tx, tip_watch_rx) = tokio::sync::watch::channel(chainstate.tip_height());
 	let nm = Arc::clone(&node_manager);
 	let bs = Arc::clone(&block_store);
 	let cs = Arc::clone(&chainstate);
 	let mp = Arc::clone(&mempool);
 	let dl_profile = Arc::clone(&profile);
+	let dl_shutdown = Arc::new(AtomicBool::new(false));
+	let dl_shutdown_flag = Arc::clone(&dl_shutdown);
 	let download_handle = tokio::spawn(async move {
 		let mut manager = match tokio::task::spawn_blocking({
 			let nm = Arc::clone(&nm);
@@ -379,6 +383,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					block_announce_tx,
 					tip_watch_tx,
 					dl_profile,
+					dl_shutdown_flag,
 				)
 			}
 		})
@@ -394,7 +399,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	});
 
 	// Spawn miner if --mine flag is set
-	let _miner_handle = if args.mine {
+	let miner_handle = if args.mine {
 		info!("miner enabled, will start after reaching fork height");
 		let miner = i0coin::miner::Miner::new(
 			Arc::clone(&chainstate),
@@ -549,6 +554,24 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		None
 	};
 
+	let mut abort_handles = vec![
+		listener_handle.abort_handle(),
+		reaper_handle.abort_handle(),
+		announce_handle.abort_handle(),
+		persistence_handle.abort_handle(),
+		download_handle.abort_handle(),
+		relay_handle.abort_handle(),
+		block_relay_handle.abort_handle(),
+		header_timeout_handle.abort_handle(),
+		strike_decay_handle.abort_handle(),
+	];
+	if let Some(ref h) = ui_handle {
+		abort_handles.push(h.abort_handle());
+	}
+	if let Some(ref h) = rpc_handle {
+		abort_handles.push(h.abort_handle());
+	}
+
 	tokio::select! {
 		_ = tokio::signal::ctrl_c() => {
 			info!("Received Ctrl+C, shutting down");
@@ -596,6 +619,17 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		} => {
 			info!("RPC server ended, shutting down");
 		}
+	}
+
+	// Stop blocking sync loops via cooperative flags
+	dl_shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+	if let Some(ref handle) = miner_handle {
+		handle.stop();
+	}
+
+	// Abort all async tasks so they stop at the next await point
+	for handle in &abort_handles {
+		handle.abort();
 	}
 
 	// Save state before shutting down

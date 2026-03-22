@@ -9,6 +9,7 @@
 	clippy::panic
 )]
 
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use i0coin::consensus::U256;
@@ -26,8 +27,9 @@ fn grind_nonce_finds_valid_nonce_easy_target() {
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
 	};
-	let cancel = AtomicBool::new(false);
-	let result = grind_nonce(header, &target, &cancel);
+	let keep_running = Arc::new(AtomicBool::new(true));
+	let cancel = Arc::new(AtomicBool::new(false));
+	let result = grind_nonce(header, &target, &keep_running, &cancel);
 	assert_eq!(result, GrindResult::Found);
 }
 
@@ -40,8 +42,9 @@ fn grind_nonce_respects_cancel_flag() {
 		panic!("expected V2");
 	};
 	// Set cancel before starting -- should return Cancelled immediately
-	let cancel = AtomicBool::new(true);
-	let result = grind_nonce(header, &target, &cancel);
+	let keep_running = Arc::new(AtomicBool::new(true));
+	let cancel = Arc::new(AtomicBool::new(true));
+	let result = grind_nonce(header, &target, &keep_running, &cancel);
 	assert_eq!(result, GrindResult::Cancelled);
 }
 
@@ -53,8 +56,9 @@ fn grind_nonce_produces_valid_pow_hash() {
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
 	};
-	let cancel = AtomicBool::new(false);
-	let result = grind_nonce(header, &target, &cancel);
+	let keep_running = Arc::new(AtomicBool::new(true));
+	let cancel = Arc::new(AtomicBool::new(false));
+	let result = grind_nonce(header, &target, &keep_running, &cancel);
 	assert_eq!(result, GrindResult::Found);
 
 	// Verify the resulting hash is actually below the target

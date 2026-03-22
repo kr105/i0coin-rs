@@ -448,6 +448,13 @@ pub struct Node {
 
 	/// When the current pending getheaders request was sent
 	pub pending_getheaders: Option<Instant>,
+
+	/// Whether this peer supports V2 headers
+	///
+	/// - `None`: unknown, will try getheaders and observe response
+	/// - `Some(true)`: confirmed v2-capable (received valid headers2)
+	/// - `Some(false)`: confirmed v1-only (sent post-fork V1 headers)
+	pub v2_support: Option<bool>,
 }
 
 impl Node {
@@ -479,6 +486,7 @@ impl Node {
 			last_strike: None,
 			strike_excluded: false,
 			pending_getheaders: None,
+			v2_support: None,
 		}
 	}
 }
@@ -536,6 +544,13 @@ pub struct NodeManager {
 	/// Cached chain tip nBits for lock-free TUI reads
 	cached_tip_bits: AtomicU32,
 
+	/// Height at which V2 consensus rules activate
+	///
+	/// Copied from `ConsensusProfile::fork_height` at construction time.
+	/// Used by header handlers for response splitting and post-fork
+	/// V1 header discard
+	pub fork_height: u32,
+
 	/// Channel sender for forwarding raw block payloads to the download manager
 	block_sender: parking_lot::Mutex<Option<BlockSender>>,
 
@@ -583,6 +598,7 @@ impl NodeManager {
 		backend: Option<Arc<dyn HeaderStoreBackend>>,
 	) -> Self {
 		let mut rng = rand::rng();
+		let fork_height = profile.fork_height;
 		let store = HeaderStore::with_backend(genesis_header, params, profile, backend);
 		let initial_height = store.height();
 		let initial_bits = store.tip_bits();
@@ -598,6 +614,7 @@ impl NodeManager {
 			header_store: Arc::new(parking_lot::RwLock::new(store)),
 			cached_height: AtomicU32::new(initial_height),
 			cached_tip_bits: AtomicU32::new(initial_bits),
+			fork_height,
 			block_sender: parking_lot::Mutex::new(None),
 			disconnect_sender: parking_lot::Mutex::new(None),
 			reorg_sender: parking_lot::Mutex::new(None),
@@ -1866,6 +1883,9 @@ async fn parse_incoming_message(
 		}
 		NetworkCommand::Headers => {
 			handler_headers::handle_headers(node_manager, address, tcp_writer, &message.payload).await
+		}
+		NetworkCommand::Headers2 => {
+			handler_headers::handle_headers_v2(node_manager, address, tcp_writer, &message.payload).await
 		}
 		NetworkCommand::GetHeaders => {
 			handler_headers::handle_getheaders(node_manager, address, tcp_writer, &message.payload).await
