@@ -56,6 +56,10 @@ pub struct Args {
 	/// Enable the embedded block miner
 	#[arg(long)]
 	pub mine: bool,
+
+	/// Address to send miner coinbase rewards to (bech32m)
+	#[arg(long)]
+	pub mine_to: Option<String>,
 }
 
 fn default_datadir() -> PathBuf {

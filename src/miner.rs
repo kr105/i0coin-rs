@@ -360,7 +360,14 @@ pub fn grind_nonce(
 /// Creates a v2 coinbase transaction with tail emission reward and
 /// the specified height encoded in scriptSig. Computes the BLAKE3
 /// merkle root and builds a 256-byte V2 header
-pub fn assemble_v2_block(height: u32, prev_hash: Hash256, timestamp: u32, bits: u32) -> Block {
+pub fn assemble_v2_block(
+	height: u32,
+	prev_hash: Hash256,
+	timestamp: u32,
+	bits: u32,
+	coinbase_script: &[u8],
+	coinbase_output_type: u8,
+) -> Block {
 	// Build coinbase scriptSig with height encoding, padded to minimum 2 bytes
 	let mut script_sig = encode_script_height(height);
 	while script_sig.len() < 2 {
@@ -380,8 +387,8 @@ pub fn assemble_v2_block(height: u32, prev_hash: Hash256, timestamp: u32, bits: 
 		}],
 		vout: vec![TxOut {
 			value: TAIL_EMISSION,
-			output_type: 0,
-			script_pubkey: vec![0x51], // OP_TRUE placeholder
+			output_type: coinbase_output_type,
+			script_pubkey: coinbase_script.to_vec(),
 		}],
 		data_inputs: vec![],
 		locktime: 0,
@@ -502,6 +509,10 @@ pub struct Miner {
 	stats: Arc<MinerStats>,
 	wake: Arc<Notify>,
 	mined_tx: mpsc::Sender<MinedBlock>,
+	/// Script to pay coinbase rewards to
+	coinbase_script: Vec<u8>,
+	/// Output type byte for the coinbase output
+	coinbase_output_type: u8,
 }
 
 impl Miner {
@@ -510,6 +521,7 @@ impl Miner {
 	/// The `handle` provides shared state (enabled flag, stats, wake notify)
 	/// so the TUI can observe and control the miner through the same handle.
 	/// Mined blocks are sent through `mined_tx` to the download manager
+	#[allow(clippy::too_many_arguments)] // wiring struct, all params are distinct and required
 	pub fn new(
 		node_manager: Arc<NodeManager>,
 		profile: Arc<ConsensusProfile>,
@@ -517,6 +529,8 @@ impl Miner {
 		tip_rx: watch::Receiver<u32>,
 		mined_tx: mpsc::Sender<MinedBlock>,
 		handle: &MinerHandle,
+		coinbase_script: Vec<u8>,
+		coinbase_output_type: u8,
 	) -> Self {
 		Self {
 			node_manager,
@@ -527,6 +541,8 @@ impl Miner {
 			stats: handle.stats_arc(),
 			wake: handle.wake_arc(),
 			mined_tx,
+			coinbase_script,
+			coinbase_output_type,
 		}
 	}
 
@@ -538,8 +554,7 @@ impl Miner {
 	/// Main mining loop
 	#[allow(clippy::too_many_lines)] // sequential mining steps, splitting would obscure the flow
 	async fn run(mut self) {
-		let thread_count = std::thread::available_parallelism()
-			.map_or(1, std::num::NonZeroUsize::get);
+		let thread_count = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
 		#[allow(clippy::cast_possible_truncation)] // core count fits u32
 		self.stats.thread_count.store(thread_count as u32, Ordering::Relaxed);
 
@@ -606,7 +621,14 @@ impl Miner {
 				}
 			};
 
-			let mut block = assemble_v2_block(new_height, tip_hash, timestamp, bits);
+			let mut block = assemble_v2_block(
+				new_height,
+				tip_hash,
+				timestamp,
+				bits,
+				&self.coinbase_script,
+				self.coinbase_output_type,
+			);
 
 			let target = {
 				let (t, negative, overflow) = crate::consensus::compact_to_target(bits);

@@ -22,6 +22,7 @@ use crate::chainstate::ChainState;
 use crate::mempool::Mempool;
 use crate::nodes::NodeManager;
 use crate::storage::block_store::BlockStore;
+use crate::wallet::Wallet;
 
 /// Shared state available to all RPC command handlers
 pub struct RpcState {
@@ -37,4 +38,6 @@ pub struct RpcState {
 	pub shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 	/// Data directory path (for cookie file location)
 	pub datadir: PathBuf,
+	/// Wallet for address generation and UTXO tracking (None if disabled)
+	pub wallet: Option<Arc<Wallet>>,
 }

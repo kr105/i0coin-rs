@@ -178,6 +178,22 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 			.context("failed to open chainstate")?,
 	);
 
+	// Initialize wallet
+	let wallet = Arc::new(i0coin::wallet::Wallet::open(&args.datadir)?);
+
+	// Create wallet notification channel
+	let (wallet_tx, mut wallet_rx) = tokio::sync::mpsc::unbounded_channel();
+
+	// Spawn wallet notification handler
+	let wallet_clone = Arc::clone(&wallet);
+	tokio::spawn(async move {
+		while let Some(notification) = wallet_rx.recv().await {
+			if let Err(e) = wallet_clone.handle_notification(notification) {
+				tracing::error!(error = %e, "wallet notification error");
+			}
+		}
+	});
+
 	// Wire block store and chainstate into the node manager
 	node_manager.set_block_store(Arc::clone(&block_store));
 	node_manager.set_chainstate(Arc::clone(&chainstate));
@@ -214,7 +230,11 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	// attempt a reorg to reconcile state from a previous unclean shutdown.
 	// Uses blocking_write on the mempool lock directly -- safe because no
 	// async tasks are running yet. Bypasses try_activate_best_chain to avoid
-	// the try_write skip-on-contention path which could silently do nothing
+	// the try_write skip-on-contention path which could silently do nothing.
+	//
+	// NOTE: wallet notifications are not wired up yet at this point, so the
+	// wallet will miss block disconnect/connect events from crash recovery
+	// reorgs. A rescan is needed to reconcile wallet state after crashes
 	{
 		let nm = Arc::clone(&node_manager);
 		let cs = Arc::clone(&chainstate);
@@ -252,7 +272,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 				return;
 			}
 			let mut mempool_guard = mp.blocking_write();
-			match reorg::activate_best_chain(&mut headers, &cs, &bs, &mut mempool_guard) {
+			match reorg::activate_best_chain(&mut headers, &cs, &bs, &mut mempool_guard, None) {
 				Ok(reorg::ActivateResult::Reorganized {
 					ref old_tip,
 					ref new_tip,
@@ -299,6 +319,9 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	// Create channel for reorg notifications to the download manager
 	let (reorg_tx, reorg_rx) = tokio::sync::mpsc::unbounded_channel();
 	node_manager.set_reorg_sender(reorg_tx);
+
+	// Share wallet notification sender with NodeManager for reorg-time notifications
+	node_manager.set_wallet_sender(wallet_tx.clone());
 
 	// Load bans first so banned IPs get rejected when loading peers
 	if let Some(ban_db) = storage::load_file::<storage::bans::BanDb>(&args.datadir.join("banlist.dat")) {
@@ -408,6 +431,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					block_announce_tx,
 					tip_watch_tx,
 					dl_profile,
+					Some(wallet_tx),
 					dl_shutdown_flag,
 				)
 			}
@@ -423,6 +447,24 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		manager.run().await;
 	});
 
+	// Resolve mining address -- required when --mine is set
+	let mining_address = wallet.resolve_mining_address(args.mine_to.as_deref())?;
+	if args.mine && mining_address.is_none() {
+		anyhow::bail!(
+			"mining enabled but no mining address available. Use --mine-to <address> or generate one via RPC getnewaddress first"
+		);
+	}
+
+	// Compute coinbase script for miner
+	let (coinbase_script, coinbase_output_type) = match &mining_address {
+		Some(addr) => {
+			let (script, ot) = addr.to_script_pubkey()?;
+			(script, ot.as_u8())
+		}
+		// Miner disabled or address will be set later via RPC
+		None => (Vec::new(), 0),
+	};
+
 	// Spawn miner (always created, --mine controls initial enabled state)
 	if args.mine {
 		info!("miner enabled, will start after reaching fork height");
@@ -434,6 +476,8 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		tip_watch_rx,
 		mined_tx,
 		&miner_handle,
+		coinbase_script,
+		coinbase_output_type,
 	);
 	miner.spawn();
 
@@ -551,6 +595,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 			block_store: Arc::clone(&block_store),
 			shutdown_tx: tokio::sync::Mutex::new(Some(rpc_shutdown_tx)),
 			datadir: args.datadir.clone(),
+			wallet: Some(Arc::clone(&wallet)),
 		});
 
 		let rpc_addr = std::net::SocketAddr::new(args.rpcbind, args.rpcport);

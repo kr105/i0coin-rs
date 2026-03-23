@@ -103,6 +103,8 @@ pub struct BlockDownloadManager {
 	block_announce_tx: broadcast::Sender<Hash256>,
 	/// Sends the current chainstate tip height for miner coordination
 	tip_height_tx: watch::Sender<u32>,
+	/// Channel to notify the wallet of block connect/disconnect events
+	wallet_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>,
 	/// Shutdown flag checked in sync-heavy loops
 	shutdown: Arc<AtomicBool>,
 }
@@ -140,6 +142,7 @@ impl BlockDownloadManager {
 		block_announce_tx: broadcast::Sender<Hash256>,
 		tip_height_tx: watch::Sender<u32>,
 		profile: Arc<ConsensusProfile>,
+		wallet_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>,
 		shutdown: Arc<AtomicBool>,
 	) -> Self {
 		let stored_hashes = match block_store.all_indexed_hashes() {
@@ -185,6 +188,7 @@ impl BlockDownloadManager {
 			blocks_since_progress_log: 0,
 			block_announce_tx,
 			tip_height_tx,
+			wallet_tx,
 			shutdown,
 		}
 	}
@@ -926,6 +930,15 @@ impl BlockDownloadManager {
 		self.next_height = self.next_height.min(height);
 	}
 
+	/// Sends a wallet notification if the wallet channel is configured
+	fn notify_wallet(&self, notification: crate::wallet::WalletNotification) {
+		if let Some(tx) = &self.wallet_tx
+			&& tx.send(notification).is_err()
+		{
+			debug!("wallet notification channel closed");
+		}
+	}
+
 	/// Connects a block to the chainstate and stores it to disk
 	///
 	/// On connect failure the block is discarded and returns `false`.
@@ -957,6 +970,10 @@ impl BlockDownloadManager {
 		self.next_connect_height = height.saturating_add(1);
 		self.last_gap_peer = None;
 		let _ = self.tip_height_tx.send(height);
+		self.notify_wallet(crate::wallet::WalletNotification::BlockConnected {
+			block: Box::new(block.clone()),
+			height,
+		});
 		true
 	}
 
@@ -1011,6 +1028,10 @@ impl BlockDownloadManager {
 			self.next_connect_height = height.saturating_add(1);
 			self.last_gap_peer = None;
 			let _ = self.tip_height_tx.send(height);
+			self.notify_wallet(crate::wallet::WalletNotification::BlockConnected {
+				block: Box::new(block),
+				height,
+			});
 		}
 	}
 

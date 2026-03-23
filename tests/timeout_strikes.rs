@@ -144,6 +144,7 @@ fn setup_bdm() -> (Arc<NodeManager>, BlockDownloadManager, tempfile::TempDir) {
 		announce_tx,
 		tip_watch_tx,
 		profile,
+		None,
 		Arc::new(AtomicBool::new(false)),
 	);
 	(nm, mgr, dir)

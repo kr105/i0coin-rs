@@ -10,6 +10,7 @@ pub mod blockchain;
 pub mod control;
 pub mod mempool;
 pub mod network;
+pub mod wallet;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -45,5 +46,6 @@ pub fn all_commands() -> Vec<RpcCommand> {
 	cmds.extend(blockchain::commands());
 	cmds.extend(mempool::commands());
 	cmds.extend(network::commands());
+	cmds.extend(wallet::commands());
 	cmds
 }

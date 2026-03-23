@@ -22,15 +22,16 @@ i0coin-rs is an independent full node implementation that doesn't share code wit
 - Transaction mempool with fee-based eviction, script verification, and parent chain resolution
 - Persistent storage for headers, blocks, peers, bans, and chainstate across restarts
 - JSON-RPC server with authentication (cookie and username/password)
-- TUI mode with live stats, peer table, mempool view, and log panel
+- Read-only wallet with key generation, UTXO tracking, and Bitcoin Core-compatible RPC
+- Embedded v2 block miner with BLAKE3 PoW and configurable mining address
+- TUI mode with live stats, peer table, mempool view, mining tab, and log panel
 - Daemon mode for headless servers
 
 **Not yet implemented:**
 - Raw transaction RPCs (getrawtransaction, sendrawtransaction, decoderawtransaction)
 - Transaction relay (accepts transactions from peers but doesn't relay them)
-- Block relay (receives but doesn't announce new blocks to peers)
-- Wallet (key management, address generation, transaction creation)
-- Mining (getblocktemplate, getauxblock, submitblock)
+- Transaction creation and signing (wallet is read-only)
+- Private key encryption
 
 ## Architecture
 
@@ -80,6 +81,8 @@ cp target/release/i0coin-rs .
 ./i0coin-rs --rpcport 7332                    # RPC port (default: 7332)
 ./i0coin-rs --rpcbind 127.0.0.1              # RPC bind address (default: 127.0.0.1)
 ./i0coin-rs --rpcuser user --rpcpassword pass # RPC authentication
+./i0coin-rs --mine                           # Enable embedded miner
+./i0coin-rs --mine-to i0c1...               # Mine to specific address
 ./i0coin-rs --help                            # Show all options
 ```
 
@@ -116,6 +119,23 @@ DNS seeds are resolved on startup unless `--no-dns-seed` is passed.
 ### JSON-RPC server
 
 Disabled by default. Enable with `--rpc`. Supports cookie-based authentication (auto-generated in the data directory) or explicit credentials via `--rpcuser` and `--rpcpassword`. See [docs/rpc.md](docs/rpc.md) for the full command reference.
+
+Wallet commands (Bitcoin Core-compatible): `getnewaddress`, `getbalance`, `listunspent`, `listtransactions`, `importaddress`, `getwalletinfo`, `validateaddress`.
+
+### Wallet
+
+The wallet generates and stores keypairs (Schnorr by default, ECDSA optional), tracks UTXOs and transaction history for owned addresses, and exposes state via RPC. Keys are stored unencrypted in `wallet.redb` in the data directory. The wallet is read-only -- it cannot create or sign transactions.
+
+To mine to a wallet-generated address:
+```bash
+# Generate an address via RPC
+curl -s --user user:pass -d '{"method":"getnewaddress"}' http://127.0.0.1:7332 | jq -r .result
+
+# Start mining to it
+./i0coin-rs --mine --mine-to i0c1... --rpc
+```
+
+Without `--mine-to`, the miner uses the first key in the wallet. If no keys exist and no `--mine-to` is provided, the miner will not start.
 
 ## Web UI
 

@@ -571,6 +571,9 @@ pub struct NodeManager {
 
 	/// Transaction count in the last connected block (for TUI display)
 	last_block_tx_count: AtomicU32,
+
+	/// Channel sender for forwarding wallet notifications during reorgs
+	wallet_sender: parking_lot::Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>>,
 }
 
 impl NodeManager {
@@ -618,6 +621,7 @@ impl NodeManager {
 			block_store: parking_lot::Mutex::new(None),
 			last_block_time: parking_lot::Mutex::new(None),
 			last_block_tx_count: AtomicU32::new(0),
+			wallet_sender: parking_lot::Mutex::new(None),
 		}
 	}
 
@@ -634,6 +638,11 @@ impl NodeManager {
 	/// Attaches the reorg notification channel for the download manager
 	pub fn set_reorg_sender(&self, sender: ReorgSender) {
 		*self.reorg_sender.lock() = Some(sender);
+	}
+
+	/// Attaches the wallet notification channel for reorg-time block notifications
+	pub fn set_wallet_sender(&self, sender: tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>) {
+		*self.wallet_sender.lock() = Some(sender);
 	}
 
 	/// Attaches the shared mempool for transaction relay and serving
@@ -1048,7 +1057,14 @@ impl NodeManager {
 			return None;
 		};
 
-		match crate::reorg::activate_best_chain(&mut headers, &chainstate, &block_store, &mut mempool) {
+		let wallet_tx = self.wallet_sender.lock().clone();
+		match crate::reorg::activate_best_chain(
+			&mut headers,
+			&chainstate,
+			&block_store,
+			&mut mempool,
+			wallet_tx.as_ref(),
+		) {
 			Ok(result) => {
 				if let crate::reorg::ActivateResult::Reorganized {
 					ref old_tip,

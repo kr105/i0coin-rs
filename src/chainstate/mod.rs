@@ -568,6 +568,27 @@ impl ChainState {
 		Ok(())
 	}
 
+	/// Iterates all UTXOs in the set, calling the closure for each one
+	pub fn scan_utxos<F>(&self, mut f: F) -> Result<()>
+	where
+		F: FnMut(&[u8; 36], &Coin) -> Result<()>,
+	{
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read transaction for UTXO scan")?;
+		let table = txn.open_table(UTXO_SET).context("failed to open UTXO set table")?;
+
+		for entry in table.iter()? {
+			let (key_guard, val_guard) = entry?;
+			let outpoint: &[u8; 36] = key_guard.value();
+			let coin = Coin::from_bytes(val_guard.value())?;
+			f(outpoint, &coin)?;
+		}
+
+		Ok(())
+	}
+
 	/// Looks up a single UTXO by outpoint
 	///
 	/// Returns `None` if the outpoint is not in the UTXO set. Used by

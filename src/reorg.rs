@@ -15,6 +15,7 @@ use crate::mempool::Mempool;
 use crate::storage::block_store::BlockStore;
 use crate::types::hash::Hash256;
 use crate::types::transaction::Transaction;
+use crate::wallet::WalletNotification;
 
 /// Maximum number of blocks that can be disconnected in a single reorg
 const MAX_REORG_DEPTH: u32 = 1_000;
@@ -48,11 +49,13 @@ pub enum ActivateResult {
 ///
 /// On failure during the connect phase, rolls back to the original chain
 /// and marks the failing fork tip as invalid
+#[allow(clippy::too_many_lines)] // orchestration function with inherent sequential phases
 pub fn activate_best_chain(
 	headers: &mut HeaderStore,
 	chainstate: &ChainState,
 	block_store: &BlockStore,
 	mempool: &mut Mempool,
+	wallet_tx: Option<&tokio::sync::mpsc::UnboundedSender<WalletNotification>>,
 ) -> Result<ActivateResult> {
 	let (best_hash, _, _) = headers.best_tip();
 	let active_hash = chainstate.tip();
@@ -108,6 +111,12 @@ pub fn activate_best_chain(
 		info!(height, hash = %hash, "disconnecting block");
 		let block = block_store.load_and_deserialize(&hash)?;
 		chainstate.disconnect_block(&block, height, &hash)?;
+		// Notify wallet of disconnected block
+		if let Some(wtx) = wallet_tx
+			&& wtx.send(WalletNotification::BlockDisconnected { height }).is_err()
+		{
+			tracing::debug!("wallet notification channel closed");
+		}
 		// Collect non-coinbase txs for mempool re-addition
 		for tx in &block.transactions {
 			if !tx.is_coinbase() {
@@ -126,6 +135,17 @@ pub fn activate_best_chain(
 		let block = block_store.load_and_deserialize(&hash)?;
 		match chainstate.connect_block(&block, height, &hash) {
 			Ok(()) => {
+				// Notify wallet of connected block
+				if let Some(wtx) = wallet_tx
+					&& wtx
+						.send(WalletNotification::BlockConnected {
+							block: Box::new(block.clone()),
+							height,
+						})
+						.is_err()
+				{
+					tracing::debug!("wallet notification channel closed");
+				}
 				// Snapshot non-coinbase txs that will be removed so we can
 				// restore them if a later connect_block fails
 				for tx in &block.transactions {

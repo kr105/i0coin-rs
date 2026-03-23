@@ -62,6 +62,7 @@ pub async fn spawn_server(datadir: &Path) -> SocketAddr {
 		block_store,
 		shutdown_tx: Mutex::new(Some(shutdown_tx)),
 		datadir: datadir.to_path_buf(),
+		wallet: None,
 	});
 
 	let addr = free_port();

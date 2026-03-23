@@ -250,8 +250,14 @@ fn activate_best_chain_already_best() {
 	let (_h3, _) = ctx.connect_block(h2, 3, 300);
 
 	// No fork exists, chainstate tip == header best tip
-	let result =
-		reorg::activate_best_chain(&mut ctx.headers, &ctx.chainstate, &ctx.block_store, &mut ctx.mempool).unwrap();
+	let result = reorg::activate_best_chain(
+		&mut ctx.headers,
+		&ctx.chainstate,
+		&ctx.block_store,
+		&mut ctx.mempool,
+		None,
+	)
+	.unwrap();
 	assert!(matches!(result, ActivateResult::AlreadyBest));
 }
 
@@ -275,8 +281,14 @@ fn activate_best_chain_reorganizes_to_longer_fork() {
 	assert_eq!(best_hash, f3);
 
 	// Run reorg
-	let result =
-		reorg::activate_best_chain(&mut ctx.headers, &ctx.chainstate, &ctx.block_store, &mut ctx.mempool).unwrap();
+	let result = reorg::activate_best_chain(
+		&mut ctx.headers,
+		&ctx.chainstate,
+		&ctx.block_store,
+		&mut ctx.mempool,
+		None,
+	)
+	.unwrap();
 
 	match result {
 		ActivateResult::Reorganized {
@@ -312,8 +324,14 @@ fn activate_best_chain_need_blocks_when_fork_blocks_missing() {
 	let f3 = ctx.add_fork_header(f2, 2003);
 
 	// Reorg should report NeedBlocks
-	let result =
-		reorg::activate_best_chain(&mut ctx.headers, &ctx.chainstate, &ctx.block_store, &mut ctx.mempool).unwrap();
+	let result = reorg::activate_best_chain(
+		&mut ctx.headers,
+		&ctx.chainstate,
+		&ctx.block_store,
+		&mut ctx.mempool,
+		None,
+	)
+	.unwrap();
 
 	match result {
 		ActivateResult::NeedBlocks(missing) => {
@@ -346,8 +364,14 @@ fn activate_best_chain_need_blocks_partial_availability() {
 	let f4 = ctx.add_fork_header(f3, 3004);
 
 	// Reorg should report only the two missing blocks
-	let result =
-		reorg::activate_best_chain(&mut ctx.headers, &ctx.chainstate, &ctx.block_store, &mut ctx.mempool).unwrap();
+	let result = reorg::activate_best_chain(
+		&mut ctx.headers,
+		&ctx.chainstate,
+		&ctx.block_store,
+		&mut ctx.mempool,
+		None,
+	)
+	.unwrap();
 
 	match result {
 		ActivateResult::NeedBlocks(missing) => {
@@ -380,7 +404,13 @@ fn activate_best_chain_rejects_deep_reorg() {
 	}
 
 	// The fork has 1002 blocks to connect, exceeding MAX_REORG_DEPTH (1000)
-	let result = reorg::activate_best_chain(&mut ctx.headers, &ctx.chainstate, &ctx.block_store, &mut ctx.mempool);
+	let result = reorg::activate_best_chain(
+		&mut ctx.headers,
+		&ctx.chainstate,
+		&ctx.block_store,
+		&mut ctx.mempool,
+		None,
+	);
 
 	assert!(result.is_err());
 	let err_msg = result.unwrap_err().to_string();
@@ -423,7 +453,13 @@ fn activate_best_chain_rolls_back_on_invalid_fork_block() {
 	assert_eq!(best_hash, f3);
 
 	// Reorg should fail: f1 and f2 connect, f3 fails, rollback kicks in
-	let result = reorg::activate_best_chain(&mut ctx.headers, &ctx.chainstate, &ctx.block_store, &mut ctx.mempool);
+	let result = reorg::activate_best_chain(
+		&mut ctx.headers,
+		&ctx.chainstate,
+		&ctx.block_store,
+		&mut ctx.mempool,
+		None,
+	);
 
 	assert!(result.is_err());
 	let err_msg = result.unwrap_err().to_string();
