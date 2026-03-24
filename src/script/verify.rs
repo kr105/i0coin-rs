@@ -2,6 +2,7 @@
 
 use super::ScriptError;
 use super::engine::{Engine, OutputType, SignatureContext, is_truthy};
+use super::opcodes::Opcode;
 use super::rules::ScriptRules;
 use super::sighash_v2::SighashContext;
 use crate::types::transaction::Transaction;
@@ -159,5 +160,5 @@ pub fn is_p2sh_for_rules<R: ScriptRules>(script: &[u8]) -> bool {
 	script.len() == expected_len
 		&& script[0] == R::P2SH_HASH_OPCODE
 		&& script[1] == R::P2SH_HASH_LEN as u8
-		&& script[expected_len - 1] == 0x87
+		&& script[expected_len - 1] == Opcode::OP_EQUAL
 }

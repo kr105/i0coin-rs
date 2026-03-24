@@ -238,6 +238,19 @@ impl From<u8> for Opcode {
 }
 
 impl Opcode {
+	/// `OP_DUP` byte value
+	pub const OP_DUP: u8 = 0x76;
+	/// `OP_BLAKE3` byte value
+	pub const OP_BLAKE3: u8 = 0xB3;
+	/// `OP_EQUAL` byte value
+	pub const OP_EQUAL: u8 = 0x87;
+	/// `OP_EQUALVERIFY` byte value
+	pub const OP_EQUALVERIFY: u8 = 0x88;
+	/// `OP_CHECKSIG` byte value
+	pub const OP_CHECKSIG: u8 = 0xAC;
+	/// `PUSH32` byte value (push next 32 bytes)
+	pub const PUSH32: u8 = 0x20;
+
 	/// Returns true if this opcode is disabled and should cause immediate script failure
 	pub const fn is_disabled(&self) -> bool {
 		matches!(self, Self::Disabled(_))

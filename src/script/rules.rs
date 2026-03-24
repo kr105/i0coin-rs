@@ -15,6 +15,8 @@
 //! Then use `if R::NEW_RULE { ... }` in the engine -- the compiler
 //! will eliminate the branch for the version that doesn't need it
 
+use super::opcodes::Opcode;
+
 /// Compile-time script validation rule set
 ///
 /// # Invariants
@@ -71,7 +73,7 @@ impl ScriptRules for V2Rules {
 	const NULLFAIL: bool = true;
 	const NULLDUMMY: bool = true;
 	const OP_BLAKE3: bool = true;
-	const P2SH_HASH_OPCODE: u8 = 0xb3;
+	const P2SH_HASH_OPCODE: u8 = Opcode::OP_BLAKE3;
 	const P2SH_HASH_LEN: usize = 32;
 	const P2SH_INHERITS_OUTPUT_TYPE: bool = true;
 }

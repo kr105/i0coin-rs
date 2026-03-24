@@ -143,12 +143,16 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	// The actual miner task is spawned later when tip_watch_rx is available
 	let miner_handle = i0coin::miner::MinerHandle::new(args.mine);
 
+	// Initialize wallet early so the TUI can display it from the start
+	let wallet = Arc::new(i0coin::wallet::Wallet::open(&args.datadir)?);
+
 	// Spawn TUI before any heavy I/O so loading progress is visible
 	let ui_handle = tui_rx.map(|log_rx| {
 		let nm = Arc::clone(&node_manager);
 		let mp = Arc::clone(&mempool);
 		let mh = miner_handle.clone();
-		tokio::task::spawn_blocking(move || tui_start(nm, log_rx, mp, mh))
+		let wl = Arc::clone(&wallet);
+		tokio::task::spawn_blocking(move || tui_start(nm, log_rx, mp, mh, wl))
 	});
 
 	// Load headers from backend (slow: reads + hashes all stored headers)
@@ -177,9 +181,6 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		ChainState::open(&args.datadir, params.last_checkpoint_height(), Arc::clone(&profile))
 			.context("failed to open chainstate")?,
 	);
-
-	// Initialize wallet
-	let wallet = Arc::new(i0coin::wallet::Wallet::open(&args.datadir)?);
 
 	// Create wallet notification channel
 	let (wallet_tx, mut wallet_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -302,6 +303,35 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 		})
 		.await
 		.context("crash recovery reorg task panicked")?;
+	}
+
+	// Reconcile wallet UTXO state with the current chainstate.
+	// Scans the in-memory UTXO set for outputs matching wallet keys.
+	// This is fast (linear scan, no disk reads for blocks) and ensures
+	// the wallet balance is correct even if block notifications were
+	// missed (e.g. crash recovery, catch-up before wallet was wired)
+	{
+		let wl = Arc::clone(&wallet);
+		let cs = Arc::clone(&chainstate);
+		let key_count = wl.key_store.count().unwrap_or(0);
+		if key_count > 0 {
+			let utxo_count = tokio::task::spawn_blocking(move || {
+				i0coin::wallet::rescan::rescan_utxo_set(&cs, &wl.key_store, &wl.tracker_store)
+			})
+			.await
+			.context("wallet UTXO rescan task panicked")??;
+
+			if utxo_count > 0 {
+				info!(utxo_count, "wallet UTXO rescan found outputs");
+			}
+
+			// Check if transaction history is missing despite having UTXOs.
+			// This happens when blocks were connected without wallet notifications
+			let tx_count = wallet.tracker_store.tx_count().unwrap_or(0);
+			if utxo_count > 0 && tx_count == 0 {
+				warn!("wallet has UTXOs but no transaction history -- run rescanblockchain via RPC to rebuild");
+			}
+		}
 	}
 
 	// Create channel for forwarding received blocks to the download manager

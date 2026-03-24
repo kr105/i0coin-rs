@@ -24,7 +24,7 @@ i0coin-rs is an independent full node implementation that doesn't share code wit
 - JSON-RPC server with authentication (cookie and username/password)
 - Read-only wallet with key generation, UTXO tracking, and Bitcoin Core-compatible RPC
 - Embedded v2 block miner with BLAKE3 PoW and configurable mining address
-- TUI mode with live stats, peer table, mempool view, mining tab, and log panel
+- TUI mode with live stats, peer table, mempool view, mining tab, wallet tab, and log panel
 - Daemon mode for headless servers
 
 **Not yet implemented:**
@@ -88,7 +88,7 @@ cp target/release/i0coin-rs .
 
 ### TUI mode
 
-The default mode launches a terminal UI with tabs for node overview, mempool stats, connected peers, and live logs. Press `q` to quit.
+The default mode launches a terminal UI with tabs for node overview, mempool stats, connected peers, logs, mining, and wallet. The wallet tab shows balance, unspent UTXOs, and transaction history with subtab switching via `1`/`2` keys. Press `q` to quit.
 
 ### Daemon mode
 

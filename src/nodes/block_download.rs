@@ -244,6 +244,11 @@ impl BlockDownloadManager {
 					break 'outer;
 				}
 
+				self.notify_wallet(crate::wallet::WalletNotification::BlockConnected {
+					block: Box::new(block),
+					height: *height,
+				});
+
 				self.next_connect_height = height.saturating_add(1);
 				connected = connected.saturating_add(1);
 

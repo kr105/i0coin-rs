@@ -27,6 +27,7 @@ fn roundtrip_coinbase() {
 	assert_eq!(decoded.height, 100);
 	assert!(decoded.is_coinbase);
 	assert_eq!(decoded.tx_out.value, 50_0000_0000);
+	assert_eq!(decoded.tx_out.output_type, 0);
 	assert_eq!(decoded.tx_out.script_pubkey, vec![0x76, 0xa9, 0x14, 0x01, 0x02]);
 }
 
@@ -39,6 +40,7 @@ fn roundtrip_non_coinbase() {
 	assert_eq!(decoded.height, 42_000);
 	assert!(!decoded.is_coinbase);
 	assert_eq!(decoded.tx_out.value, 1_0000_0000);
+	assert_eq!(decoded.tx_out.output_type, 0);
 	assert_eq!(decoded.tx_out.script_pubkey, vec![0x76, 0xa9]);
 }
 
@@ -51,7 +53,28 @@ fn roundtrip_empty_script() {
 	assert_eq!(decoded.height, 0);
 	assert!(!decoded.is_coinbase);
 	assert_eq!(decoded.tx_out.value, 0);
+	assert_eq!(decoded.tx_out.output_type, 0);
 	assert!(decoded.tx_out.script_pubkey.is_empty());
+}
+
+#[test]
+fn roundtrip_preserves_output_type() {
+	let coin = Coin {
+		tx_out: TxOut {
+			value: 48_0000_0000,
+			output_type: 1, // Schnorr
+			script_pubkey: vec![0xAA; 37],
+		},
+		height: 500,
+		is_coinbase: true,
+	};
+	let bytes = coin.to_bytes();
+	let decoded = Coin::from_bytes(&bytes).unwrap();
+
+	assert_eq!(decoded.tx_out.output_type, 1);
+	assert_eq!(decoded.height, 500);
+	assert!(decoded.is_coinbase);
+	assert_eq!(decoded.tx_out.value, 48_0000_0000);
 }
 
 #[test]
@@ -67,6 +90,7 @@ fn truncated_script_returns_error() {
 	let mut data = Vec::new();
 	data.extend_from_slice(&42u32.to_le_bytes()); // height
 	data.push(0); // is_coinbase
+	data.push(0); // output_type
 	data.extend_from_slice(&1000i64.to_le_bytes()); // value
 	data.extend_from_slice(&100u32.to_le_bytes()); // script_len = 100
 	// No script bytes follow
@@ -80,6 +104,6 @@ fn serialized_size_matches_expected() {
 	let coin = make_coin(999, script, 500, true);
 	let bytes = coin.to_bytes();
 
-	// 4 (height) + 1 (is_coinbase) + 8 (value) + 4 (script_len) + 25 (script) = 42
-	assert_eq!(bytes.len(), 42);
+	// 4 (height) + 1 (is_coinbase) + 1 (output_type) + 8 (value) + 4 (script_len) + 25 (script) = 43
+	assert_eq!(bytes.len(), 43);
 }

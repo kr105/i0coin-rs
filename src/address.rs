@@ -14,6 +14,7 @@ use anyhow::{Context, Result, ensure};
 use bech32::{Bech32m, Hrp};
 
 use crate::script::engine::OutputType;
+use crate::script::opcodes::Opcode;
 
 /// Parsed human-readable part for i0coin v2 bech32m addresses
 const HRP: Hrp = Hrp::parse_unchecked("i0c");
@@ -181,20 +182,20 @@ impl Address {
 		let script = if self.is_p2sh() {
 			// OP_BLAKE3 PUSH32 <hash> OP_EQUAL
 			let mut s = Vec::with_capacity(35);
-			s.push(0xb3); // OP_BLAKE3
-			s.push(0x20); // PUSH 32 bytes
+			s.push(Opcode::OP_BLAKE3);
+			s.push(Opcode::PUSH32);
 			s.extend_from_slice(&self.hash);
-			s.push(0x87); // OP_EQUAL
+			s.push(Opcode::OP_EQUAL);
 			s
 		} else {
 			// OP_DUP OP_BLAKE3 PUSH32 <hash> OP_EQUALVERIFY OP_CHECKSIG
 			let mut s = Vec::with_capacity(37);
-			s.push(0x76); // OP_DUP
-			s.push(0xb3); // OP_BLAKE3
-			s.push(0x20); // PUSH 32 bytes
+			s.push(Opcode::OP_DUP);
+			s.push(Opcode::OP_BLAKE3);
+			s.push(Opcode::PUSH32);
 			s.extend_from_slice(&self.hash);
-			s.push(0x88); // OP_EQUALVERIFY
-			s.push(0xac); // OP_CHECKSIG
+			s.push(Opcode::OP_EQUALVERIFY);
+			s.push(Opcode::OP_CHECKSIG);
 			s
 		};
 

@@ -19,13 +19,14 @@ use crate::{
 	tui_layer::TuiLogEntry,
 };
 
-use super::{tab_logs, tab_mempool, tab_mining, tab_overview, tab_peers};
+use super::{tab_logs, tab_mempool, tab_mining, tab_overview, tab_peers, tab_wallet};
+use crate::wallet::{Wallet, WalletInfo};
 
 /// Number of tabs in the TUI
-const TAB_COUNT: usize = 5;
+const TAB_COUNT: usize = 6;
 
 /// Tab label names in display order
-const TAB_NAMES: [&str; TAB_COUNT] = ["Overview", "Mempool", "Peers", "Logs", "Mining"];
+const TAB_NAMES: [&str; TAB_COUNT] = ["Overview", "Mempool", "Peers", "Logs", "Mining", "Wallet"];
 
 /// Interval between stats-driven redraws when no log events arrive
 const STATS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -44,6 +45,8 @@ struct TuiState {
 	mempool_stats: MempoolStats,
 	/// Recent mempool transactions (updated when wired in)
 	mempool_recent: Vec<RecentTxEntry>,
+	/// Active subtab in the wallet tab
+	wallet_sub_tab: tab_wallet::WalletSubTab,
 }
 
 /// Initializes and runs the TUI application
@@ -57,9 +60,10 @@ pub fn tui_start(
 	log_receiver: mpsc::Receiver<TuiLogEntry>,
 	mempool: Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
 	miner: MinerHandle,
+	wallet: Arc<Wallet>,
 ) {
 	let terminal = ratatui::init();
-	if let Err(e) = run(terminal, &node_manager, log_receiver, &mempool, &miner) {
+	if let Err(e) = run(terminal, &node_manager, log_receiver, &mempool, &miner, &wallet) {
 		// TUI owns the terminal and the tracing channel may be dead, stderr is the only output option
 		#[allow(clippy::print_stderr)]
 		{
@@ -79,6 +83,7 @@ fn run(
 	mut log_receiver: mpsc::Receiver<TuiLogEntry>,
 	mempool: &Arc<tokio::sync::RwLock<crate::mempool::Mempool>>,
 	miner: &MinerHandle,
+	wallet: &Wallet,
 ) -> Result<()> {
 	let mut log_buffer = VecDeque::new();
 	let mut last_draw = std::time::Instant::now();
@@ -89,10 +94,11 @@ fn run(
 		active_tab: 0,
 		mempool_stats: MempoolStats::default(),
 		mempool_recent: Vec::new(),
+		wallet_sub_tab: tab_wallet::WalletSubTab::Utxos,
 	};
 
 	// Initial draw so the screen isn't blank
-	terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
+	terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
 
 	loop {
 		let mut needs_redraw = false;
@@ -132,7 +138,7 @@ fn run(
 				tui_state.prev_time = std::time::Instant::now();
 			}
 
-			terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
+			terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
 			last_draw = std::time::Instant::now();
 		}
 
@@ -150,12 +156,22 @@ fn run(
 					{
 						tui_state.active_tab = (tui_state.active_tab + 1) % TAB_COUNT;
 					}
-					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
 					last_draw = std::time::Instant::now();
 				}
 				KeyCode::Char('m') if tui_state.active_tab == 4 => {
 					miner.toggle();
-					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner))?;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+					last_draw = std::time::Instant::now();
+				}
+				KeyCode::Char('1') if tui_state.active_tab == 5 => {
+					tui_state.wallet_sub_tab = tab_wallet::WalletSubTab::Utxos;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+					last_draw = std::time::Instant::now();
+				}
+				KeyCode::Char('2') if tui_state.active_tab == 5 => {
+					tui_state.wallet_sub_tab = tab_wallet::WalletSubTab::Transactions;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
 					last_draw = std::time::Instant::now();
 				}
 				_ => {}
@@ -172,6 +188,7 @@ fn draw(
 	log_buffer: &VecDeque<TuiLogEntry>,
 	tui_state: &TuiState,
 	miner: &MinerHandle,
+	wallet: &Wallet,
 ) {
 	let main_chunks = Layout::default()
 		.direction(Direction::Vertical)
@@ -231,6 +248,27 @@ fn draw(
 			tab_logs::render(frame, main_chunks[1], log_buffer);
 		}
 		4 => tab_mining::render(frame, main_chunks[1], miner),
+		5 => {
+			let current_height = node_manager.block_height();
+			let info = wallet.get_info(current_height).unwrap_or(WalletInfo {
+				balance: 0,
+				total_keys: 0,
+				watch_only_keys: 0,
+				tx_count: 0,
+				scanning: false,
+			});
+			let utxos = wallet.tracker_store.list_unspent().unwrap_or_default();
+			let txs = wallet.tracker_store.list_txs_reverse(0, 50).unwrap_or_default();
+			tab_wallet::render(
+				frame,
+				main_chunks[1],
+				&info,
+				tui_state.wallet_sub_tab,
+				&utxos,
+				&txs,
+				current_height,
+			);
+		}
 		// active_tab is always 0..TAB_COUNT due to modulo in Tab handler
 		_ => {}
 	}
@@ -309,6 +347,20 @@ fn draw_help_bar(frame: &mut Frame, area: Rect, active_tab: usize) {
 			Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
 		));
 		spans.push(Span::styled(":toggle mining", Style::default().fg(Color::DarkGray)));
+	}
+	if active_tab == 5 {
+		spans.push(Span::styled("  ", Style::default()));
+		spans.push(Span::styled(
+			"1",
+			Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+		));
+		spans.push(Span::styled(":utxos", Style::default().fg(Color::DarkGray)));
+		spans.push(Span::styled("  ", Style::default()));
+		spans.push(Span::styled(
+			"2",
+			Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+		));
+		spans.push(Span::styled(":transactions", Style::default().fg(Color::DarkGray)));
 	}
 	let help = Line::from(spans);
 	frame.render_widget(Paragraph::new(help), area);

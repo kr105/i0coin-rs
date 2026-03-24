@@ -7,18 +7,19 @@
 )]
 
 use i0coin::script::engine::OutputType;
+use i0coin::script::opcodes::Opcode;
 use i0coin::types::block::{Block, BlockHeader};
 use i0coin::types::hash::Hash256;
 use i0coin::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
 
 /// Builds a P2PKH script for the i0coin script engine
 ///
-/// Pattern: OP_DUP(0x76) OP_BLAKE3(0xBA) PUSH32(0x20) <32-byte hash> OP_EQUALVERIFY(0x88) OP_CHECKSIG(0xAC)
+/// Pattern: OP_DUP OP_BLAKE3 PUSH32 <32-byte hash> OP_EQUALVERIFY OP_CHECKSIG
 pub fn make_p2pkh_script(pubkey_hash: &[u8; 32]) -> Vec<u8> {
-	let mut script = vec![0x76, 0xBA, 0x20];
+	let mut script = vec![Opcode::OP_DUP, Opcode::OP_BLAKE3, Opcode::PUSH32];
 	script.extend_from_slice(pubkey_hash);
-	script.push(0x88);
-	script.push(0xAC);
+	script.push(Opcode::OP_EQUALVERIFY);
+	script.push(Opcode::OP_CHECKSIG);
 	script
 }
 

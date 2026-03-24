@@ -27,14 +27,15 @@ pub struct Coin {
 impl Coin {
 	/// Serializes the coin to bytes
 	///
-	/// Format: `height(4 LE) | is_coinbase(1) | value(8 LE) | script_len(4 LE) | script`
+	/// Format: `height(4 LE) | is_coinbase(1) | output_type(1) | value(8 LE) | script_len(4 LE) | script`
 	pub fn to_bytes(&self) -> Vec<u8> {
-		// 4 + 1 + 8 + 4 + script
+		// 4 + 1 + 1 + 8 + 4 + script
 		#[allow(clippy::arithmetic_side_effects)] // all constants, no overflow
-		let capacity = 17 + self.tx_out.script_pubkey.len();
+		let capacity = 18 + self.tx_out.script_pubkey.len();
 		let mut bytes = Vec::with_capacity(capacity);
 		bytes.extend_from_slice(&self.height.to_le_bytes());
 		bytes.push(u8::from(self.is_coinbase));
+		bytes.push(self.tx_out.output_type);
 		bytes.extend_from_slice(&self.tx_out.value.to_le_bytes());
 
 		// script_pubkey.len() fits in u32 on any supported platform
@@ -65,6 +66,8 @@ impl Coin {
 			.context("failed to read coin is_coinbase flag")?;
 		let is_coinbase = flag[0] != 0;
 
+		let output_type = cursor.read_u8().context("failed to read coin output_type")?;
+
 		let value = cursor.read_i64::<LittleEndian>().context("failed to read coin value")?;
 
 		let script_len = cursor
@@ -84,7 +87,7 @@ impl Coin {
 		Ok(Self {
 			tx_out: TxOut {
 				value,
-				output_type: 0,
+				output_type,
 				script_pubkey,
 			},
 			height,

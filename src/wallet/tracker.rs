@@ -9,6 +9,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, Tab
 use tracing::debug;
 
 use crate::script::engine::OutputType;
+use crate::script::opcodes::Opcode;
 use crate::types::block::Block;
 use crate::types::hash::Hash256;
 use crate::types::transaction::{Transaction, TxOut};
@@ -476,7 +477,7 @@ const P2PKH_SCRIPT_LEN: usize = 37;
 
 /// Extracts the 32-byte pubkey hash from a P2PKH script
 ///
-/// Matches the pattern: `OP_DUP`(0x76) `OP_BLAKE3`(0xBA) `PUSH32`(0x20) <32 bytes> `OP_EQUALVERIFY`(0x88) `OP_CHECKSIG`(0xAC)
+/// Matches the pattern: `OP_DUP OP_BLAKE3 PUSH32 <32 bytes> OP_EQUALVERIFY OP_CHECKSIG`
 ///
 /// Returns `None` if the script does not match the expected pattern
 pub fn extract_p2pkh_hash(script: &[u8]) -> Option<[u8; 32]> {
@@ -485,7 +486,12 @@ pub fn extract_p2pkh_hash(script: &[u8]) -> Option<[u8; 32]> {
 	}
 	// Length check above guarantees all indices are in bounds
 	#[allow(clippy::indexing_slicing)]
-	if script[0] != 0x76 || script[1] != 0xBA || script[2] != 0x20 || script[35] != 0x88 || script[36] != 0xAC {
+	if script[0] != Opcode::OP_DUP
+		|| script[1] != Opcode::OP_BLAKE3
+		|| script[2] != Opcode::PUSH32
+		|| script[35] != Opcode::OP_EQUALVERIFY
+		|| script[36] != Opcode::OP_CHECKSIG
+	{
 		return None;
 	}
 	let mut hash = [0u8; 32];
