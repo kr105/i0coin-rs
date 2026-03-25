@@ -2,9 +2,9 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::script::engine::Engine;
-use i0coin::script::rules::{V1Rules, V2Rules};
-use i0coin::script::verify::is_p2sh_for_rules;
+use i0coin_core::script::engine::Engine;
+use i0coin_core::script::rules::{V1Rules, V2Rules};
+use i0coin_core::script::verify::is_p2sh_for_rules;
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 2 {

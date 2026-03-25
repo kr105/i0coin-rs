@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::network::NetworkQueue;
+use i0coin_core::network::NetworkQueue;
 
 fuzz_target!(|data: &[u8]| {
     let mut queue = NetworkQueue::new();

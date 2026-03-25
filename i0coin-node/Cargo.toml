@@ -1,0 +1,21 @@
+[package]
+name = "i0coin-node"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "i0coin-node"
+path = "src/main.rs"
+
+[dependencies]
+i0coin-core = { path = "../i0coin-core" }
+anyhow = "1.0.102"
+clap = { version = "4.5.60", features = ["derive"] }
+dirs = "6"
+ratatui = "0.30.0"
+tokio = { version = "1.49.0", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
+
+[lints]
+workspace = true

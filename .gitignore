@@ -4,3 +4,10 @@ docs/superpowers/
 webui/.venv/
 webui/__pycache__/
 webui/**/*.pyc
+
+# Tauri / Svelte
+i0coin-wallet/node_modules/
+i0coin-wallet/build/
+i0coin-wallet/.svelte-kit/
+i0coin-wallet/src-tauri/target/
+i0coin-wallet/src-tauri/gen/

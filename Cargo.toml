@@ -1,40 +1,8 @@
-[package]
-name = "i0coin"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+members = ["i0coin-core", "i0coin-node", "i0coin-wallet/src-tauri"]
+resolver = "3"
 
-[dependencies]
-anyhow = "1.0.102"
-blake3 = "1"
-bitflags = "2.11.0"
-byteorder = "1.5.0"
-clap = { version = "4.5.60", features = ["derive"] }
-dashmap = "6.1.0"
-rand = "0.10"
-ratatui = "0.30.0"
-rkyv = { version = "0.8", features = ["std", "alloc", "bytecheck"] }
-dirs = "6"
-sha2 = "0.10.9"
-k256 = { version = "0.13", features = ["ecdsa", "schnorr"] }
-ripemd = "0.1"
-sha1 = "0.10"
-parking_lot = "0.12"
-rayon = "1.10"
-redb = "3"
-uint = "0.10.0"
-siphasher = "1.0" # Stable keyed hashing for deterministic addr relay peer selection
-axum = "0.8"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-base64 = "0.22"
-subtle = "2"
-tokio = { version = "1.49.0", features = ["full"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
-bech32 = "0.11"
-zeroize = { version = "1", features = ["derive"] }
-
-[lints.clippy]
+[workspace.lints.clippy]
 # Base groups
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
@@ -59,10 +27,8 @@ print_stderr = "warn"
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
-manual_div_ceil = "allow" # triggered inside uint crate macro expansion
+manual_div_ceil = "allow"
 
-# Optimize crypto-heavy deps even in debug builds so PoW validation
-# during header sync doesn't crawl
 [profile.dev.package.blake3]
 opt-level = 3
 
@@ -71,8 +37,3 @@ opt-level = 3
 
 [profile.dev.package.k256]
 opt-level = 3
-
-[dev-dependencies]
-reqwest = { version = "0.12", features = ["json"] }
-tempfile = "3"
-tokio = { version = "1.49.0", features = ["test-util"] }

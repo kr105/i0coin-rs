@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::types::block::Block;
+use i0coin_core::types::block::Block;
 
 fuzz_target!(|data: &[u8]| {
     // Parse a v1 block from arbitrary bytes -- must never panic

@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::consensus::compact::{compact_to_target, target_to_compact, work_from_bits};
+use i0coin_core::consensus::compact::{compact_to_target, target_to_compact, work_from_bits};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < 4 {

@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::network::message_getheaders::MessageGetHeaders;
+use i0coin_core::network::message_getheaders::MessageGetHeaders;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(msg) = MessageGetHeaders::from_bytes(data) {

@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::types::transaction::Transaction;
+use i0coin_core::types::transaction::Transaction;
 
 fuzz_target!(|data: &[u8]| {
     // Parse a v1 transaction from arbitrary bytes -- must never panic

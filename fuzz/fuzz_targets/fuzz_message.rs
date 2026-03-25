@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::network::Message;
+use i0coin_core::network::Message;
 
 fuzz_target!(|data: &[u8]| {
     // Parse a network message from arbitrary bytes -- must never panic

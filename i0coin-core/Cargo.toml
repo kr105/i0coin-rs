@@ -1,0 +1,41 @@
+[package]
+name = "i0coin-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.102"
+blake3 = "1"
+bitflags = "2.11.0"
+byteorder = "1.5.0"
+dashmap = "6.1.0"
+rand = "0.10"
+rkyv = { version = "0.8", features = ["std", "alloc", "bytecheck"] }
+dirs = "6"
+sha2 = "0.10.9"
+k256 = { version = "0.13", features = ["ecdsa", "schnorr"] }
+ripemd = "0.1"
+sha1 = "0.10"
+parking_lot = "0.12"
+rayon = "1.10"
+redb = "3"
+uint = "0.10.0"
+siphasher = "1.0"
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+subtle = "2"
+tokio = { version = "1.49.0", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
+bech32 = "0.11"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", features = ["json"] }
+tempfile = "3"
+tokio = { version = "1.49.0", features = ["test-util"] }
+
+[lints]
+workspace = true

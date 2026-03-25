@@ -3,7 +3,7 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 
-use i0coin::address::Address;
+use i0coin_core::address::Address;
 
 /// Structured input to avoid wasting cycles on non-UTF-8 bytes
 #[derive(Arbitrary, Debug)]

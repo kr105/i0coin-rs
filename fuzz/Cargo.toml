@@ -11,8 +11,8 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 
-[dependencies.i0coin]
-path = ".."
+[dependencies.i0coin-core]
+path = "../i0coin-core"
 
 # -- Fuzz targets --
 
