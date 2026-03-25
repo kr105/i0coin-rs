@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod auxpow;
+pub mod base58;
 pub mod chainstate;
 pub mod consensus;
 pub mod dns;

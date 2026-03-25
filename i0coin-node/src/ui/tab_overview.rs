@@ -12,7 +12,7 @@ use ratatui::{
 
 use i0coin_core::consensus::v1::difficulty;
 use i0coin_core::mempool::MempoolStats;
-use i0coin_core::nodes::{NodeSnapshot, NodeStats};
+use i0coin_core::nodes::NodeStats;
 
 use super::tui::{format_number, format_progress_bar};
 
@@ -20,8 +20,6 @@ use super::tui::{format_number, format_progress_bar};
 pub struct OverviewData<'a> {
 	/// Network statistics (peer counts by state)
 	pub stats: &'a NodeStats,
-	/// Snapshot of all peer nodes
-	pub nodes: &'a [NodeSnapshot],
 	/// Local listening port
 	pub listen_port: u16,
 	/// Whether our listen port is reachable from outside

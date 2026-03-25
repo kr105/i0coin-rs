@@ -1,5 +1,6 @@
 [workspace]
 members = ["i0coin-core", "i0coin-node", "i0coin-wallet/src-tauri"]
+exclude = ["fuzz"]
 resolver = "3"
 
 [workspace.lints.clippy]

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Runs all fuzz targets with appropriate max_len and duration
+# Runs all fuzz targets in a loop until interrupted (Ctrl+C)
 # Usage: ./fuzz_all.sh [seconds_per_target]
-#   Default: 300 seconds (5 minutes) per target
+#   Default: 600 seconds (10 minutes) per target
+#   Each full pass runs every target once, then loops back to the first
+#   Corpus accumulates across runs for increasing coverage
 
 set -euo pipefail
 
-DURATION="${1:-300}"
+DURATION="${1:-600}"
 
 # target -> max_len mapping based on protocol limits:
 #   MAX_MESSAGE_SIZE = 32MB (but we cap fuzzing at reasonable sizes)
@@ -51,25 +53,41 @@ declare -A TARGETS=(
 
     # Varint: 1 prefix byte + up to 8 data bytes
     [fuzz_varint]=9
+
+    # Base58: encode/decode strings, ~100 chars covers realistic inputs
+    [fuzz_base58]=256
+
+    # V1 addresses: base58check strings, similar to base58
+    [fuzz_address_v1]=256
 )
 
-FAILED=()
+PASS=0
 
-for target in "${!TARGETS[@]}"; do
-    max_len="${TARGETS[$target]}"
-    echo "=== Running $target (max_len=$max_len, ${DURATION}s) ==="
-    if ! cargo +nightly fuzz run "$target" -- \
-        -max_len="$max_len" \
-        -max_total_time="$DURATION"; then
-        FAILED+=("$target")
-    fi
+while true; do
+    PASS=$((PASS + 1))
+    FAILED=()
     echo ""
-done
+    echo "========================================"
+    echo "=== Pass $PASS (${DURATION}s per target) ==="
+    echo "========================================"
+    echo ""
 
-if [ ${#FAILED[@]} -gt 0 ]; then
-    echo "=== FAILED TARGETS ==="
-    printf '  %s\n' "${FAILED[@]}"
-    exit 1
-else
-    echo "=== All targets passed ==="
-fi
+    for target in "${!TARGETS[@]}"; do
+        max_len="${TARGETS[$target]}"
+        echo "=== Running $target (max_len=$max_len, ${DURATION}s) ==="
+        if ! cargo +nightly fuzz run "$target" -- \
+            -max_len="$max_len" \
+            -max_total_time="$DURATION"; then
+            FAILED+=("$target")
+        fi
+        echo ""
+    done
+
+    if [ ${#FAILED[@]} -gt 0 ]; then
+        echo "=== FAILURES in pass $PASS ==="
+        printf '  %s\n' "${FAILED[@]}"
+        echo "=== Continuing to next pass despite failures ==="
+    else
+        echo "=== Pass $PASS complete, all targets clean ==="
+    fi
+done

@@ -221,7 +221,6 @@ fn draw(
 			};
 			let data = tab_overview::OverviewData {
 				stats: &stats,
-				nodes: &nodes,
 				listen_port: node_manager.listen_port,
 				port_reachable: node_manager.is_port_reachable(),
 				chain_height,
@@ -305,7 +304,7 @@ fn draw_tab_bar(frame: &mut Frame, area: Rect, active_tab: usize) {
 }
 
 /// Formats a number with comma separators (e.g. 1,234,567)
-pub(crate) fn format_number(n: u32) -> String {
+pub fn format_number(n: u32) -> String {
 	let s = n.to_string();
 	let mut result = String::with_capacity(s.len().saturating_add(s.len() / 3));
 	for (i, c) in s.chars().rev().enumerate() {
@@ -318,7 +317,7 @@ pub(crate) fn format_number(n: u32) -> String {
 }
 
 /// Builds an ASCII progress bar like "████████░░░░"
-pub(crate) fn format_progress_bar(ratio: f64, width: usize) -> String {
+pub fn format_progress_bar(ratio: f64, width: usize) -> String {
 	#[allow(
 		clippy::cast_sign_loss,
 		clippy::cast_possible_truncation,

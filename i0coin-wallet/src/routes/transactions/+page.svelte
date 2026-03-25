@@ -1,6 +1,7 @@
 <script lang="ts">
   import { transactionsStore } from '$lib/stores/transactions';
   import { formatAmount, formatDate, formatConfirmations, shortenAddress } from '$lib/utils/format';
+  import { ArrowUpRight, ArrowDownLeft, Pickaxe } from 'lucide-svelte';
 
   let typeFilter = $state<'all' | 'sent' | 'received' | 'mined'>('all');
   let search = $state('');
@@ -79,6 +80,13 @@
             <td>
               <span class="type-badge" class:sent={tx.tx_type === 'sent'}
                 class:received={tx.tx_type === 'received'} class:mined={tx.tx_type === 'mined'}>
+                {#if tx.tx_type === 'sent'}
+                  <ArrowUpRight size={11} />
+                {:else if tx.tx_type === 'received'}
+                  <ArrowDownLeft size={11} />
+                {:else}
+                  <Pickaxe size={11} />
+                {/if}
                 {tx.tx_type}
               </span>
             </td>
@@ -113,35 +121,73 @@
 </div>
 
 <style>
-  .tx-view { max-width: 900px; }
+  .tx-view { width: 100%; }
   .page-title { font-size: 24px; font-weight: 600; margin: 0 0 24px; }
   .filters { display: flex; gap: 16px; margin-bottom: 16px; align-items: center; }
-  .filter-group { display: flex; gap: 4px; }
-  .filter-btn { padding: 6px 14px; border: 1px solid var(--border); background: var(--bg-secondary); border-radius: 4px; font-size: 12px; font-weight: 500; text-transform: capitalize; cursor: pointer; }
-  .filter-btn.active { background: var(--accent); color: white; border-color: var(--accent); }
-  .search-input { flex: 1; padding: 6px 12px; border: 1px solid var(--border); border-radius: 4px; font-size: 13px; outline: none; }
-  .search-input:focus { border-color: var(--accent); }
-  .tx-table-wrapper { overflow-x: auto; }
+  .filter-group { display: flex; gap: 4px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius); padding: 3px; }
+  .filter-btn {
+    padding: 5px 14px;
+    border: none;
+    background: transparent;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 500;
+    text-transform: capitalize;
+    cursor: pointer;
+    color: var(--text-secondary);
+    transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+  }
+  .filter-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
+  .filter-btn.active { background: var(--accent); color: white; box-shadow: var(--shadow-sm); }
+  .search-input {
+    flex: 1;
+    padding: 7px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-light); }
+  .tx-table-wrapper {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+  }
   .tx-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .tx-table th { text-align: left; padding: 8px 12px; border-bottom: 2px solid var(--border); font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .tx-table th { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; background: var(--bg-secondary); }
+  .tx-table th:first-child { border-top-left-radius: var(--radius-lg); }
+  .tx-table th:last-child { border-top-right-radius: var(--radius-lg); }
   .tx-table th.right { text-align: right; }
   .tx-table th.sortable { cursor: pointer; }
   .tx-table th.sortable:hover { color: var(--text-primary); }
   .tx-row { cursor: pointer; transition: background 0.1s; }
-  .tx-row:hover { background: var(--bg-secondary); }
-  .tx-table td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .tx-row:hover { background: var(--bg-hover); }
+  .tx-table td { padding: 11px 14px; border-bottom: 1px solid var(--border-light); vertical-align: middle; }
+  .tx-table tbody tr:last-child td { border-bottom: none; }
   .date-col { white-space: nowrap; color: var(--text-secondary); }
   .addr-col { font-family: var(--font-mono); font-size: 12px; }
   .amount-col { text-align: right; font-family: var(--font-mono); font-weight: 600; }
   .conf-col { text-align: right; font-size: 12px; color: var(--text-muted); }
-  .type-badge { font-size: 11px; font-weight: 600; text-transform: uppercase; padding: 2px 8px; border-radius: 3px; letter-spacing: 0.5px; }
-  .type-badge.sent { background: #fce4e4; color: var(--danger); }
-  .type-badge.received { background: #d3f9d8; color: var(--success); }
-  .type-badge.mined { background: #e5dbff; color: var(--mined); }
+  .type-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    letter-spacing: 0.4px;
+  }
+  .type-badge.sent { background: var(--danger-light); color: var(--danger); }
+  .type-badge.received { background: var(--success-light); color: var(--success); }
+  .type-badge.mined { background: var(--mined-light); color: var(--mined); }
   .expanded-row td { background: var(--bg-secondary); padding: 0; }
-  .tx-details { padding: 16px 24px; }
-  .detail-row { display: flex; gap: 16px; padding: 4px 0; }
+  .tx-details { padding: 16px 24px; border-left: 3px solid var(--accent); margin-left: 2px; }
+  .detail-row { display: flex; gap: 16px; padding: 5px 0; }
   .detail-label { width: 140px; font-size: 12px; color: var(--text-muted); font-weight: 500; }
   .detail-value { font-size: 12px; word-break: break-all; font-family: var(--font-mono); }
-  .empty-state { color: var(--text-muted); font-style: italic; text-align: center; padding: 32px; }
+  .empty-state { color: var(--text-muted); font-style: italic; text-align: center; padding: 40px 32px; margin: 0; }
 </style>

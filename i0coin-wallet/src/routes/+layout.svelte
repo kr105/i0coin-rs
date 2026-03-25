@@ -49,6 +49,6 @@
   .content {
     flex: 1;
     overflow-y: auto;
-    padding: 24px 32px;
+    padding: 24px clamp(24px, 3vw, 48px);
   }
 </style>

@@ -13,6 +13,7 @@
 use anyhow::{Context, Result, ensure};
 use bech32::{Bech32m, Hrp};
 
+use crate::base58;
 use crate::script::engine::OutputType;
 use crate::script::opcodes::Opcode;
 
@@ -27,6 +28,11 @@ const HASH_LEN: usize = 32;
 
 /// Expected data length after bech32m decoding: 1 version byte + 32 hash bytes
 const DATA_LEN: usize = 1 + HASH_LEN;
+
+/// i0coin mainnet base58check version byte for P2PKH addresses
+pub const V1_PUBKEY_ADDRESS: u8 = 0x69;
+/// i0coin mainnet base58check version byte for P2SH addresses
+pub const V1_SCRIPT_ADDRESS: u8 = 0x05;
 
 /// A v2 bech32m address encoding a version byte and a 32-byte BLAKE3 hash
 ///
@@ -200,5 +206,60 @@ impl Address {
 		};
 
 		Ok((script, output_type))
+	}
+
+	/// Create a v1 P2PKH address from a `RIPEMD160(SHA256(pubkey))` hash
+	///
+	/// The 20-byte hash is stored in the first 20 bytes of the 32-byte
+	/// hash field, with the remaining 12 bytes zeroed
+	pub fn from_v1_pubkey_hash(hash20: &[u8; 20]) -> Self {
+		let mut hash = [0u8; 32];
+		hash[..20].copy_from_slice(hash20);
+		Self { version: 0, hash }
+	}
+
+	/// Create a v1 P2SH address from a `RIPEMD160(SHA256(redeem_script))` hash
+	pub fn from_v1_script_hash(hash20: &[u8; 20]) -> Self {
+		let mut hash = [0u8; 32];
+		hash[..20].copy_from_slice(hash20);
+		Self { version: 1, hash }
+	}
+
+	/// Encode as base58check v1 address
+	///
+	/// Returns None if this address uses a non-ECDSA output type
+	/// (v1 only supports ECDSA P2PKH and P2SH), or if the hash
+	/// was not constructed from a 20-byte v1 hash (bytes 20..32
+	/// must be zero)
+	#[allow(clippy::indexing_slicing)] // hash is [u8; 32], 20..32 is always valid
+	pub fn encode_v1(&self) -> Option<String> {
+		let version_byte = match self.version {
+			0 => V1_PUBKEY_ADDRESS,
+			1 => V1_SCRIPT_ADDRESS,
+			_ => return None,
+		};
+		// Guard against encoding a v2 address (32-byte BLAKE3 hash) as v1
+		if self.hash[20..] != [0u8; 12] {
+			return None;
+		}
+		Some(base58::check_encode(version_byte, &self.hash[..20]))
+	}
+
+	/// Decode a base58check v1 address
+	pub fn decode_v1(s: &str) -> Result<Self> {
+		let (version_byte, payload) = base58::check_decode(s)?;
+		if payload.len() != 20 {
+			anyhow::bail!("v1 address payload must be 20 bytes, got {}", payload.len());
+		}
+
+		let version = match version_byte {
+			V1_PUBKEY_ADDRESS => 0,
+			V1_SCRIPT_ADDRESS => 1,
+			_ => anyhow::bail!("unknown v1 address version byte: 0x{version_byte:02x}"),
+		};
+
+		let mut hash = [0u8; 32];
+		hash[..20].copy_from_slice(&payload);
+		Ok(Self { version, hash })
 	}
 }

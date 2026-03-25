@@ -141,3 +141,17 @@ path = "fuzz_targets/fuzz_verify_script.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_base58"
+path = "fuzz_targets/fuzz_base58.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_address_v1"
+path = "fuzz_targets/fuzz_address_v1.rs"
+test = false
+doc = false
+bench = false
