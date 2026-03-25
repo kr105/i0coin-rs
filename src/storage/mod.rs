@@ -56,7 +56,7 @@ where
 	let (stored_checksum, payload) = data.split_at(CHECKSUM_LEN);
 	let computed = Sha256::digest(payload);
 
-	if computed.as_slice() != stored_checksum {
+	if &computed[..] != stored_checksum {
 		bail!("checksum mismatch");
 	}
 

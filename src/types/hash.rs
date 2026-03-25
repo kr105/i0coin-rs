@@ -62,6 +62,6 @@ pub fn double_sha256(data: &[u8]) -> Hash256 {
 
 	// SHA-256 always produces exactly 32 bytes
 	#[allow(clippy::unwrap_used)] // SHA-256 output is always 32 bytes
-	let bytes: [u8; HASH_LEN] = second.as_slice().try_into().unwrap();
+	let bytes: [u8; HASH_LEN] = second[..].try_into().unwrap();
 	Hash256(bytes)
 }

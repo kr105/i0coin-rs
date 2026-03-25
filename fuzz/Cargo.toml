@@ -1,0 +1,143 @@
+[package]
+name = "i0coin-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+
+[dependencies.i0coin]
+path = ".."
+
+# -- Fuzz targets --
+
+[[bin]]
+name = "fuzz_block_v1"
+path = "fuzz_targets/fuzz_block_v1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_block_v2"
+path = "fuzz_targets/fuzz_block_v2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_transaction_v1"
+path = "fuzz_targets/fuzz_transaction_v1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_transaction_v2"
+path = "fuzz_targets/fuzz_transaction_v2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_message"
+path = "fuzz_targets/fuzz_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_message_version"
+path = "fuzz_targets/fuzz_message_version.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_message_addr"
+path = "fuzz_targets/fuzz_message_addr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_message_inv"
+path = "fuzz_targets/fuzz_message_inv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_message_headers"
+path = "fuzz_targets/fuzz_message_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_message_headers_v2"
+path = "fuzz_targets/fuzz_message_headers_v2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_address"
+path = "fuzz_targets/fuzz_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_script_engine"
+path = "fuzz_targets/fuzz_script_engine.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_auxpow"
+path = "fuzz_targets/fuzz_auxpow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_network_queue"
+path = "fuzz_targets/fuzz_network_queue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_message_getheaders"
+path = "fuzz_targets/fuzz_message_getheaders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_compact_target"
+path = "fuzz_targets/fuzz_compact_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_varint"
+path = "fuzz_targets/fuzz_varint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_verify_script"
+path = "fuzz_targets/fuzz_verify_script.rs"
+test = false
+doc = false
+bench = false
