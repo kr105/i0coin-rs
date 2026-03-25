@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Where `time_delta` and `height_delta` are measured from a fixed anchor block
-//! (the last pre-fork block). This gives **path independence**: the target for
+//! (the first v2 block at `fork_height`). This gives **path independence**: the target for
 //! any block depends only on the anchor and the current block's timestamp/height,
 //! not on the intermediate chain history. No rounding error accumulates
 //!
@@ -56,7 +56,7 @@ pub struct AsertParams {
 	pub halflife: i64,
 	/// Expected time between blocks in seconds (90s for i0coin v2)
 	pub target_spacing: i64,
-	/// Fixed anchor block height (last pre-fork block)
+	/// Fixed anchor block height (the first v2 block at `fork_height`)
 	pub anchor_height: u32,
 	/// Override for the anchor block's target. When `Some`, uses this target
 	/// instead of reading it from the chain. The anchor timestamp is still
@@ -102,6 +102,13 @@ fn compute_asert_target(
 	let parent_height = height
 		.checked_sub(1)
 		.ok_or_else(|| anyhow::anyhow!("cannot compute ASERT target for height 0"))?;
+
+	// The anchor block IS the first ASERT-regulated block. When computing
+	// difficulty for that block itself, the anchor doesn't exist yet so
+	// we return pow_limit directly
+	if height == asert.anchor_height {
+		return Ok(target_to_compact(consensus.pow_limit));
+	}
 
 	// Look up the fixed anchor block
 	let (anchor_time, anchor_bits) = lookup_header(chain, asert.anchor_height)?;
@@ -174,16 +181,10 @@ fn compute_target_from_exponent(anchor_target: U256, exponent: i64) -> U256 {
 	const ROUNDING: i128 = 1 << 47;
 
 	// Split into integer and fractional parts
-	// For negative exponents, we need the fractional part to be non-negative
-	// so we shift the integer part down by 1: e.g. -0.3 = -1 + 0.7
-	let mut integer_part = exponent >> RADIX_BITS;
-	let mut frac = exponent & ((1 << RADIX_BITS) - 1);
-
-	if exponent < 0 && frac != 0 {
-		integer_part -= 1;
-		frac += 1 << RADIX_BITS;
-		frac &= (1 << RADIX_BITS) - 1;
-	}
+	// Rust's arithmetic right shift gives floor division, so the
+	// fractional remainder is already non-negative for negative exponents
+	let integer_part = exponent >> RADIX_BITS;
+	let frac = exponent & ((1 << RADIX_BITS) - 1);
 
 	// Cubic approximation of 2^(frac/65536) for frac in [0, 65535]
 	// factor/65536 approximates 2^(frac/65536)

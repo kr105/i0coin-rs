@@ -80,7 +80,25 @@ On error, `result` is `null` and `error` is `{"code": <int>, "message": <string>
 | Command | Parameters | Description |
 |---|---|---|
 | `getmempoolinfo` | | Transaction count, total size in bytes, total fees |
-| `getrawmempool` | `(verbose)` | Array of txids, or object mapping txid to size/fee/fee_rate/time if verbose. The `time` field is seconds since the transaction was added to the mempool, not a Unix timestamp |
+| `getrawmempool` | `(verbose)` | Array of txids, or object mapping txid to size/fee/time if verbose. The `time` field is the Unix timestamp when the transaction was added to the mempool |
+
+### Mining
+
+| Command | Parameters | Description |
+|---|---|---|
+| `getblocktemplate` | `(request)` | Block template for mining. See below for modes |
+| `submitblock` | `"hexdata"` | Submit a solved block as hex-encoded v2 block data. Returns null on success, or a reject reason string ("duplicate", "inconclusive", or validation failure) |
+| `getmininginfo` | | Current mining state: blocks, difficulty, networkhashps (always 0), pooledtx, chain |
+
+#### getblocktemplate modes
+
+**Template mode (default):** Call with no parameters or `{"capabilities":["coinbasetxn","workid","coinbase/append"]}`. Returns a template object with fields: `version`, `previousblockhash`, `transactions` (array), `coinbaseaux` (flags object), `coinbasevalue` (satoshis), `longpollid`, `target`, `mintime`, `mutable`, `noncerange`, `sigoplimit`, `sizelimit`, `curtime`, `bits`, `height`, `capabilities`.
+
+Each entry in `transactions` contains: `data` (hex-encoded raw tx), `hash` (txid), `fee` (satoshis), `depends` (empty array), `sigops` (0).
+
+**Longpoll:** Pass the `longpollid` from a previous response in the request object. The server blocks until the chain tip or mempool changes, or until a 60-second timeout expires, then returns a fresh template.
+
+**Proposal mode:** Pass `{"mode":"proposal","data":"<hex-encoded block>"}`. Returns null if the block is valid, or a reject reason string if not.
 
 ### Network
 

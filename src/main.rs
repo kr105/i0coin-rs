@@ -340,6 +340,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 
 	// Create channel for locally mined blocks to flow into the download manager
 	let (mined_tx, mined_rx) = tokio::sync::mpsc::channel(4);
+	let rpc_mined_tx = mined_tx.clone();
 
 	// Create channel for peer disconnect notifications so the download
 	// manager can immediately reassign in-flight blocks
@@ -437,6 +438,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	let (block_announce_tx, mut block_announce_rx) =
 		tokio::sync::broadcast::channel::<i0coin::types::hash::Hash256>(16);
 	let (tip_watch_tx, tip_watch_rx) = tokio::sync::watch::channel(chainstate.tip_height());
+	let rpc_tip_rx = tip_watch_rx.clone();
 	let nm = Arc::clone(&node_manager);
 	let bs = Arc::clone(&block_store);
 	let cs = Arc::clone(&chainstate);
@@ -626,6 +628,11 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 			shutdown_tx: tokio::sync::Mutex::new(Some(rpc_shutdown_tx)),
 			datadir: args.datadir.clone(),
 			wallet: Some(Arc::clone(&wallet)),
+			profile: Arc::clone(&profile),
+			params: params.clone(),
+			tip_rx: rpc_tip_rx,
+			mined_tx: Some(rpc_mined_tx),
+			longpoll_semaphore: Arc::new(tokio::sync::Semaphore::new(32)),
 		});
 
 		let rpc_addr = std::net::SocketAddr::new(args.rpcbind, args.rpcport);

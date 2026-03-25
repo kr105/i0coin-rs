@@ -16,9 +16,10 @@ pub use server::start as start_rpc_server;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 
 use crate::chainstate::ChainState;
+use crate::consensus::{ConsensusParams, ConsensusProfile};
 use crate::mempool::Mempool;
 use crate::nodes::NodeManager;
 use crate::storage::block_store::BlockStore;
@@ -40,4 +41,14 @@ pub struct RpcState {
 	pub datadir: PathBuf,
 	/// Wallet for address generation and UTXO tracking (None if disabled)
 	pub wallet: Option<Arc<Wallet>>,
+	/// Consensus rules for mining validation
+	pub profile: Arc<ConsensusProfile>,
+	/// Consensus parameters for difficulty calculation
+	pub params: ConsensusParams,
+	/// Tip height watch channel for longpoll wakeup
+	pub tip_rx: tokio::sync::watch::Receiver<u32>,
+	/// Channel to submit mined blocks to the download manager for connection, storage, and relay
+	pub mined_tx: Option<tokio::sync::mpsc::Sender<crate::miner::MinedBlock>>,
+	/// Limits the number of concurrent longpoll waiters to prevent resource exhaustion
+	pub longpoll_semaphore: Arc<Semaphore>,
 }

@@ -59,6 +59,19 @@ impl DifficultyPolicy for V1Difficulty {
 	}
 }
 
+/// Returns the name of the v1 difficulty algorithm for a given height
+pub const fn active_algorithm(height: u32) -> &'static str {
+	if height < RESET_HEIGHT {
+		"Bitcoin/2016-block"
+	} else if height == RESET_HEIGHT {
+		"Reset"
+	} else if height < SYMMETRIC_HEIGHT {
+		"Asymmetric/120-block"
+	} else {
+		"Symmetric/120-block"
+	}
+}
+
 /// Converts a compact target (nBits) to a human-readable difficulty number
 ///
 /// Difficulty 1 corresponds to nBits = `0x1d00ffff` (the standard minimum
@@ -107,19 +120,6 @@ pub fn format_difficulty(diff: f64) -> String {
 		format!("{:.1} K", diff / 1_000.0)
 	} else {
 		format!("{diff:.2}")
-	}
-}
-
-/// Returns the name of the active difficulty algorithm for a given chain height
-pub const fn active_algorithm(height: u32) -> &'static str {
-	if height < RESET_HEIGHT {
-		"Old/Bitcoin-2016"
-	} else if height == RESET_HEIGHT {
-		"Reset"
-	} else if height < SYMMETRIC_HEIGHT {
-		"Asymmetric/120-block"
-	} else {
-		"Symmetric/120-block"
 	}
 }
 

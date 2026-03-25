@@ -214,6 +214,11 @@ fn draw(
 		0 => {
 			let last_block_secs = node_manager.last_block_elapsed().map(|d| d.as_secs());
 			let last_block_tx_count = node_manager.last_block_tx_count();
+			let difficulty_algo = if block_height >= node_manager.fork_height {
+				"ASERT"
+			} else {
+				crate::consensus::v1::difficulty::active_algorithm(block_height)
+			};
 			let data = tab_overview::OverviewData {
 				stats: &stats,
 				nodes: &nodes,
@@ -229,6 +234,7 @@ fn draw(
 				} else {
 					None
 				},
+				difficulty_algo,
 			};
 			tab_overview::render(frame, main_chunks[1], &data);
 		}

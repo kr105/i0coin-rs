@@ -173,14 +173,13 @@ impl ConsensusProfile {
 	/// Returns a fork-aware consensus profile that switches from v1 to v2
 	/// rules at `params.v2_fork_height`
 	///
-	/// The ASERT anchor is set to `fork_height - 1` with `anchor_target`
-	/// overridden to `pow_limit` (difficulty 1) so the first v2 block starts
-	/// at the easiest difficulty
+	/// The ASERT anchor is the first v2 block (`fork_height`) so the
+	/// difficulty algorithm is not affected by the time gap between the
+	/// last v1 block and the start of v2 mining. The block at exactly
+	/// `fork_height` gets `pow_limit` (difficulty 1) since the anchor
+	/// doesn't exist yet when that block is mined
 	pub fn fork(params: &ConsensusParams) -> Self {
 		let fork_height = params.v2_fork_height;
-
-		// anchor_height is the last pre-fork block
-		let anchor_height = fork_height.saturating_sub(1);
 
 		Self {
 			fork_height,
@@ -189,7 +188,7 @@ impl ConsensusProfile {
 				v2: v2::difficulty::V2Difficulty::new(v2::difficulty::AsertParams {
 					halflife: 21_600,
 					target_spacing: 90,
-					anchor_height,
+					anchor_height: fork_height,
 					anchor_target: Some(params.pow_limit),
 				}),
 				fork_height,

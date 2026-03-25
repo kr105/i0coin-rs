@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Mining-related RPC commands: getblocktemplate, submitblock, getmininginfo
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use tracing::{info, warn};
+
+use super::blockchain::{hex_decode, hex_encode};
+use super::{RpcCommand, RpcState};
+use crate::consensus::compact::compact_to_target;
+use crate::consensus::v1::difficulty::compact_to_difficulty;
+use crate::consensus::v2::block_rules::MAX_BLOCK_SIZE;
+use crate::rpc::error::{self, RpcError};
+use crate::types::block::{Block, V2_HEADER_SIZE};
+
+/// Conservative overhead subtracted from `MAX_BLOCK_SIZE` when selecting
+/// mempool transactions for a template. Accounts for the v2 header, the
+/// varint transaction count, and a coinbase transaction (typically ~150-250
+/// bytes depending on scriptSig/outputs)
+const BLOCK_RESERVED_BYTES: usize = V2_HEADER_SIZE + 300;
+
+/// Returns all mining RPC commands
+pub fn commands() -> Vec<RpcCommand> {
+	vec![
+		RpcCommand {
+			category: "mining",
+			name: "getmininginfo",
+			handler: handle_getmininginfo,
+			help: "getmininginfo\n\nReturns a json object containing mining-related information.",
+		},
+		RpcCommand {
+			category: "mining",
+			name: "getblocktemplate",
+			handler: handle_getblocktemplate,
+			help: "getblocktemplate ( \"template_request\" )\n\n\
+				Returns data needed to construct a block to work on.\n\
+				See BIP 22 for full specification.",
+		},
+		RpcCommand {
+			category: "mining",
+			name: "submitblock",
+			handler: handle_submitblock,
+			help: "submitblock \"hexdata\" ( \"jsonparametersobject\" )\n\nAttempts to submit new block to network.\nThe 'jsonparametersobject' parameter is currently ignored.",
+		},
+	]
+}
+
+/// Handler for `getmininginfo`
+fn handle_getmininginfo<'a>(
+	state: &'a RpcState,
+	_params: &'a [Value],
+) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
+	Box::pin(async move {
+		let blocks = state.chainstate.tip_height();
+
+		let tip_bits = {
+			let header_store = state.node_manager.header_store.read();
+			header_store.tip_bits()
+		};
+
+		let difficulty = compact_to_difficulty(tip_bits);
+
+		let pool = state.mempool.read().await;
+		let pooledtx = pool.len();
+		drop(pool);
+
+		Ok(json!({
+			"blocks": blocks,
+			"difficulty": difficulty,
+			"networkhashps": 0,
+			"pooledtx": pooledtx,
+			"chain": "main",
+		}))
+	})
+}
+
+/// Handler for `getblocktemplate` (BIP 22 template mode)
+fn handle_getblocktemplate<'a>(
+	state: &'a RpcState,
+	params: &'a [Value],
+) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
+	Box::pin(async move {
+		// Parse optional template request object
+		let request_obj = params.first().and_then(Value::as_object);
+		let mode_str = request_obj
+			.and_then(|obj| obj.get("mode"))
+			.and_then(Value::as_str)
+			.unwrap_or("");
+
+		match mode_str {
+			"proposal" => return handle_proposal(state, request_obj),
+			"" | "template" => {}
+			other => {
+				return Err(RpcError::new(
+					error::INVALID_PARAMETER,
+					format!("unsupported mode: {other}"),
+				));
+			}
+		}
+
+		// Longpoll: if the caller provided a longpollid, block until
+		// the tip changes, the mempool updates, or 60s elapses
+		if let Some(old_count) = request_obj
+			.and_then(|obj| obj.get("longpollid"))
+			.and_then(Value::as_str)
+			.and_then(parse_longpoll_count)
+		{
+			longpoll_wait(state, old_count).await;
+		}
+
+		// Gather chain tip info under the header_store lock, then drop it
+		// before any .await (parking_lot guard is !Send)
+		let (tip_hash, new_height, bits, mtp) = {
+			let header_store = state.node_manager.header_store.read();
+			let (tip_hash, tip_height, _) = header_store.best_tip();
+			let new_height = tip_height.saturating_add(1);
+
+			let bits = state
+				.profile
+				.difficulty
+				.next_work_required(new_height, &*header_store, &state.params)
+				.map_err(|e| RpcError::new(error::INTERNAL_ERROR, format!("difficulty calculation failed: {e:#}")))?;
+
+			let mtp = state
+				.profile
+				.block_rules
+				.compute_median_time_past(&*header_store, tip_height)
+				.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "failed to compute median time past"))?;
+
+			drop(header_store);
+			(tip_hash, new_height, bits, mtp)
+		};
+
+		// Select mempool transactions
+		let mempool = state.mempool.read().await;
+		#[allow(clippy::cast_possible_truncation)] // MAX_BLOCK_SIZE fits in usize on all targets
+		let max_tx_space = (MAX_BLOCK_SIZE as usize).saturating_sub(BLOCK_RESERVED_BYTES);
+		let selected = mempool.select_transactions(max_tx_space);
+
+		let mut total_fees: u64 = 0;
+		let mut transactions = Vec::new();
+		for sel in &selected {
+			let tx_bytes = sel.entry.tx.to_bytes();
+			let tx_hex = hex_encode(&tx_bytes);
+			total_fees = total_fees.saturating_add(sel.entry.fee);
+			transactions.push(json!({
+				"data": tx_hex,
+				"hash": sel.entry.tx.txid().to_string(),
+				"fee": sel.entry.fee,
+				"depends": sel.depends,
+				"sigops": 0,
+			}));
+		}
+
+		let update_count = mempool.update_count();
+		drop(mempool);
+
+		// Coinbase value = subsidy + fees
+		let subsidy = state.profile.subsidy.block_subsidy(new_height);
+		let fees_i64 =
+			i64::try_from(total_fees).map_err(|_| RpcError::new(error::INTERNAL_ERROR, "total fees overflow i64"))?;
+		let coinbasevalue = subsidy
+			.checked_add(fees_i64)
+			.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "coinbase value overflow"))?;
+
+		// Convert bits to target hex
+		let (target, negative, overflow) = compact_to_target(bits);
+		if negative || overflow {
+			return Err(RpcError::new(
+				error::INTERNAL_ERROR,
+				"invalid target: negative or overflow",
+			));
+		}
+		let target_hex = format!("{target:064x}");
+
+		let curtime = crate::utils::unix_now();
+		let longpollid = format!("{tip_hash}{update_count}");
+
+		Ok(json!({
+			"capabilities": ["proposal"],
+			"version": 2,
+			"previousblockhash": tip_hash.to_string(),
+			"transactions": transactions,
+			"coinbaseaux": {"flags": ""},
+			"coinbasevalue": coinbasevalue,
+			"longpollid": longpollid,
+			"target": target_hex,
+			"mintime": mtp.saturating_add(1),
+			"mutable": ["time", "transactions", "prevblock"],
+			"noncerange": "00000000ffffffff",
+			"sigoplimit": 20000,
+			"sizelimit": MAX_BLOCK_SIZE,
+			"curtime": curtime,
+			"bits": format!("{bits:08x}"),
+			"height": new_height,
+		}))
+	})
+}
+
+/// Blocks until the chain tip changes, the mempool `update_count` differs
+/// from `old_count`, or 60 seconds elapse. Limited by a semaphore to prevent
+/// resource exhaustion from many concurrent longpoll connections
+async fn longpoll_wait(state: &RpcState, old_count: u64) {
+	let Ok(_permit) = state.longpoll_semaphore.try_acquire() else {
+		warn!("longpoll rejected: too many concurrent waiters");
+		return;
+	};
+
+	let mempool = state.mempool.read().await;
+	let mut tx_sub = mempool.subscribe();
+	let current_count = mempool.update_count();
+	drop(mempool);
+	let mut tip_rx = state.tip_rx.clone();
+
+	// If update_count already differs, return immediately
+	if current_count != old_count {
+		return;
+	}
+
+	let timeout = tokio::time::sleep(Duration::from_secs(60));
+	tokio::pin!(timeout);
+
+	loop {
+		tokio::select! {
+			_ = tip_rx.changed() => break,
+			result = tx_sub.recv() => {
+				match result {
+					Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+						let new_count = state.mempool.read().await.update_count();
+						if new_count != old_count {
+							break;
+						}
+					}
+					Err(broadcast::error::RecvError::Closed) => break,
+				}
+			}
+			() = &mut timeout => break,
+		}
+	}
+}
+
+/// Parses the `update_count` from a longpollid string (64-char hex hash + decimal counter).
+/// Returns `None` if the format is invalid, causing the caller to skip the wait
+fn parse_longpoll_count(longpollid: &str) -> Option<u64> {
+	// get() returns None for out-of-bounds or non-ASCII char boundary,
+	// avoiding panics on untrusted input
+	longpollid.get(64..)?.parse::<u64>().ok()
+}
+
+/// Handles BIP 22 proposal mode: validates a proposed block without connecting to UTXO set
+fn handle_proposal(state: &RpcState, request_obj: Option<&serde_json::Map<String, Value>>) -> Result<Value, RpcError> {
+	let data_hex = request_obj
+		.and_then(|obj| obj.get("data"))
+		.and_then(Value::as_str)
+		.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing \"data\" field for proposal mode"))?;
+
+	let bytes = hex_decode(data_hex)?;
+
+	// Parse block and validate merkle root
+	let block = match Block::from_v2_bytes_and_validate(&bytes) {
+		Ok(b) => b,
+		Err(e) => return Ok(Value::String(format!("{e:#}"))),
+	};
+
+	// Single lock scope to avoid TOCTOU between tip lookup and MTP calculation
+	let (expected_height, expected_bits, mtp) = {
+		let header_store = state.node_manager.header_store.read();
+		let (tip_hash, tip_height, _) = header_store.best_tip();
+
+		if block.header.prev_hash() != tip_hash {
+			return Ok(Value::String("inconclusive-not-best-prevblk".into()));
+		}
+
+		let height = tip_height.saturating_add(1);
+		let bits = state
+			.profile
+			.difficulty
+			.next_work_required(height, &*header_store, &state.params)
+			.map_err(|e| RpcError::new(error::INTERNAL_ERROR, format!("difficulty calculation failed: {e:#}")))?;
+
+		let mtp = state
+			.profile
+			.block_rules
+			.compute_median_time_past(&*header_store, tip_height)
+			.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "failed to compute median time past"))?;
+
+		drop(header_store);
+		(height, bits, mtp)
+	};
+
+	if block.header.bits() != expected_bits {
+		return Ok(Value::String(format!(
+			"bad-diffbits: expected {:08x}, got {:08x}",
+			expected_bits,
+			block.header.bits()
+		)));
+	}
+
+	// Check proof of work
+	if let Err(e) = state.profile.pow.check_proof_of_work(&block.header) {
+		return Ok(Value::String(format!("{e:#}")));
+	}
+
+	// Structural validation
+	if let Err(e) = state.profile.block_rules.check_block(&block) {
+		return Ok(Value::String(format!("{e:#}")));
+	}
+
+	// Context-dependent validation (timestamp, height)
+	let Some(height) = block.header.height() else {
+		return Ok(Value::String("block header missing height".into()));
+	};
+
+	if height != expected_height {
+		return Ok(Value::String(format!(
+			"bad-height: expected {expected_height}, got {height}"
+		)));
+	}
+
+	#[allow(clippy::cast_possible_truncation)] // timestamps won't exceed u32 range until 2106
+	let adjusted_time = crate::utils::unix_now() as u32;
+
+	if let Err(e) = state
+		.profile
+		.block_rules
+		.check_block_context(&block, height, mtp, adjusted_time)
+	{
+		return Ok(Value::String(format!("{e:#}")));
+	}
+
+	// All checks passed
+	Ok(Value::Null)
+}
+
+/// Handler for `submitblock` -- validates and hands off to the download manager
+fn handle_submitblock<'a>(
+	state: &'a RpcState,
+	params: &'a [Value],
+) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
+	Box::pin(async move {
+		let hex = params
+			.first()
+			.and_then(Value::as_str)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing hex block data"))?;
+
+		let bytes = hex_decode(hex)?;
+
+		let block = match Block::from_v2_bytes_and_validate(&bytes) {
+			Ok(b) => b,
+			Err(e) => return Ok(Value::String(format!("{e:#}"))),
+		};
+
+		let header_height = block
+			.header
+			.height()
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing height in v2 header"))?;
+
+		let hash = block.header.block_hash();
+
+		// Single lock scope: duplicate check, prev_hash validation,
+		// difficulty, and MTP in one pass to avoid TOCTOU
+		let (expected_height, expected_bits, mtp) = {
+			let header_store = state.node_manager.header_store.read();
+			if header_store.get(&hash).is_some() {
+				warn!(hash = %hash, "submitblock rejected: duplicate");
+				return Ok(Value::String("duplicate".into()));
+			}
+
+			let (tip_hash, tip_height, _) = header_store.best_tip();
+
+			// Only accept blocks that build on the current tip, consistent
+			// with handle_proposal. Blocks on stale tips would get wrong
+			// MTP/difficulty context
+			if block.header.prev_hash() != tip_hash {
+				warn!(hash = %hash, "submitblock rejected: not building on current tip");
+				return Ok(Value::String("inconclusive-not-best-prevblk".into()));
+			}
+
+			let height = tip_height.saturating_add(1);
+
+			let bits = state
+				.profile
+				.difficulty
+				.next_work_required(height, &*header_store, &state.params)
+				.map_err(|e| RpcError::new(error::INTERNAL_ERROR, format!("difficulty calculation failed: {e:#}")))?;
+
+			let mtp = state
+				.profile
+				.block_rules
+				.compute_median_time_past(&*header_store, tip_height)
+				.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "failed to compute median time past"))?;
+
+			drop(header_store);
+			(height, bits, mtp)
+		};
+
+		// Validate block header height matches chain-derived height
+		if header_height != expected_height {
+			let reason = format!("bad-height: expected {expected_height}, got {header_height}");
+			warn!(hash = %hash, reason, "submitblock rejected");
+			return Ok(Value::String(reason));
+		}
+
+		if block.header.bits() != expected_bits {
+			let reason = format!(
+				"bad-diffbits: expected {:08x}, got {:08x}",
+				expected_bits,
+				block.header.bits()
+			);
+			warn!(hash = %hash, reason, "submitblock rejected");
+			return Ok(Value::String(reason));
+		}
+
+		// PoW check
+		if let Err(e) = state.profile.pow.check_proof_of_work(&block.header) {
+			warn!(hash = %hash, error = %e, "submitblock rejected: PoW check failed");
+			return Ok(Value::String(format!("{e:#}")));
+		}
+
+		// Structural validation (non-empty, single coinbase, size limits, etc)
+		if let Err(e) = state.profile.block_rules.check_block(&block) {
+			warn!(hash = %hash, error = %e, "submitblock rejected: structural validation failed");
+			return Ok(Value::String(format!("{e:#}")));
+		}
+
+		// Context-dependent validation (timestamp, height, coinbase value)
+		#[allow(clippy::cast_possible_truncation)] // timestamps won't exceed u32 range until 2106
+		let adjusted_time = crate::utils::unix_now() as u32;
+		if let Err(e) = state
+			.profile
+			.block_rules
+			.check_block_context(&block, expected_height, mtp, adjusted_time)
+		{
+			warn!(hash = %hash, error = %e, "submitblock rejected: context validation failed");
+			return Ok(Value::String(format!("{e:#}")));
+		}
+
+		// Send to download manager for connection, storage, relay, and notifications.
+		// NOTE: two concurrent submitblock calls could both pass the duplicate check
+		// above (which runs under a read lock). The download manager performs its
+		// own duplicate/validation checks, so at worst one submission is a no-op
+		let mined_tx = state
+			.mined_tx
+			.as_ref()
+			.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "block submission not available"))?;
+
+		mined_tx
+			.send(crate::miner::MinedBlock {
+				block,
+				raw_bytes: bytes,
+				height: expected_height,
+				hash,
+			})
+			.await
+			.map_err(|_| RpcError::new(error::INTERNAL_ERROR, "block submission channel closed"))?;
+
+		info!(height = expected_height, hash = %hash, "block submitted via RPC");
+
+		Ok(Value::Null)
+	})
+}

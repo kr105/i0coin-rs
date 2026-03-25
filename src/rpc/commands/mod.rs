@@ -9,6 +9,7 @@
 pub mod blockchain;
 pub mod control;
 pub mod mempool;
+pub mod mining;
 pub mod network;
 pub mod wallet;
 
@@ -39,6 +40,28 @@ pub struct RpcCommand {
 	pub help: &'static str,
 }
 
+/// Converts unsigned base units to coin value (f64) for JSON display
+///
+/// Bitcoin Core returns monetary values as floating-point coin amounts
+/// (e.g. 1.50000000 instead of 150000000). Use `satoshi_to_coin_signed`
+/// for values that can be negative (e.g. send amounts in listtransactions)
+pub fn satoshi_to_coin(value: u64) -> f64 {
+	#[allow(clippy::float_arithmetic, clippy::cast_precision_loss)] // float division needed for coin display
+	{
+		value as f64 / 100_000_000.0
+	}
+}
+
+/// Converts signed base units to coin value (f64) for JSON display
+///
+/// Used where the value can be negative, such as send entries in listtransactions
+pub fn satoshi_to_coin_signed(value: i64) -> f64 {
+	#[allow(clippy::float_arithmetic, clippy::cast_precision_loss)] // float division needed for coin display
+	{
+		value as f64 / 100_000_000.0
+	}
+}
+
 /// Returns the full list of registered RPC commands
 pub fn all_commands() -> Vec<RpcCommand> {
 	let mut cmds = Vec::new();
@@ -46,6 +69,7 @@ pub fn all_commands() -> Vec<RpcCommand> {
 	cmds.extend(blockchain::commands());
 	cmds.extend(mempool::commands());
 	cmds.extend(network::commands());
+	cmds.extend(mining::commands());
 	cmds.extend(wallet::commands());
 	cmds
 }

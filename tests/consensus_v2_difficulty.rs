@@ -281,6 +281,148 @@ fn cubic_approximation_endpoints() {
 	);
 }
 
+// -- Anchor height early-return tests --
+
+/// At exactly anchor_height, next_work_required returns pow_limit without
+/// consulting the chain (the anchor block doesn't exist yet when mining it)
+#[test]
+fn anchor_height_returns_pow_limit() {
+	let params = ConsensusParams::mainnet();
+	let v2diff = V2Difficulty::new(test_asert_params());
+
+	// Empty chain -- the anchor block is not yet in the chain
+	let chain = MockChain::new();
+	let bits = v2diff.next_work_required(ANCHOR_HEIGHT, &chain, &params).unwrap();
+	let expected = target_to_compact(params.pow_limit);
+	assert_eq!(
+		bits, expected,
+		"anchor height should return pow_limit even with empty chain"
+	);
+}
+
+/// Even if the chain already contains the anchor block, the early return
+/// still gives pow_limit (the branch doesn't read the chain at all)
+#[test]
+fn anchor_height_returns_pow_limit_with_populated_chain() {
+	let params = ConsensusParams::mainnet();
+	let v2diff = V2Difficulty::new(test_asert_params());
+
+	let mut chain = MockChain::new();
+	chain.insert(ANCHOR_HEIGHT, ANCHOR_TIME, ANCHOR_BITS);
+
+	let bits = v2diff.next_work_required(ANCHOR_HEIGHT, &chain, &params).unwrap();
+	let expected = target_to_compact(params.pow_limit);
+	assert_eq!(
+		bits, expected,
+		"anchor height should return pow_limit regardless of chain state"
+	);
+}
+
+// -- Negative exponent accuracy tests --
+
+/// Half a halflife ahead of schedule should give 2^(-0.5) target scaling
+#[test]
+fn half_halflife_ahead_halves_sqrt() {
+	let params = ConsensusParams::mainnet();
+	let v2diff = V2Difficulty::new(test_asert_params());
+
+	// height_delta = 1, ideal = 90s. Set time_delta = 90 - 10800 = -10710
+	// so exponent = (-10800 * 65536) / 21600 = -32768 = exactly -0.5 in fixed point
+	let mut chain = MockChain::new();
+	chain.insert(ANCHOR_HEIGHT, ANCHOR_TIME, ANCHOR_BITS);
+	chain.insert(ANCHOR_HEIGHT + 1, ANCHOR_TIME - 10710, ANCHOR_BITS);
+
+	let bits = v2diff.next_work_required(ANCHOR_HEIGHT + 2, &chain, &params).unwrap();
+	let (anchor_target, _, _) = compact_to_target(ANCHOR_BITS);
+	let (new_target, _, _) = compact_to_target(bits);
+
+	// 2^(-0.5) = 0.7071, so new_target should be ~70.7% of anchor_target
+	// Allow 1% tolerance for cubic approximation + compact round-trip
+	let expected = anchor_target * U256::from(707u64) / U256::from(1000u64);
+	let tolerance = anchor_target / U256::from(100u64);
+	let diff = if new_target > expected {
+		new_target - expected
+	} else {
+		expected - new_target
+	};
+	assert!(
+		diff <= tolerance,
+		"half-halflife ahead should scale target by ~0.707, got {new_target:x} vs expected ~{expected:x}"
+	);
+}
+
+/// 100 fast blocks should produce a meaningful difficulty increase
+#[test]
+fn fast_blocks_magnitude() {
+	let params = ConsensusParams::mainnet();
+	let v2diff = V2Difficulty::new(test_asert_params());
+
+	// 100 blocks in 300 seconds (3s each) vs ideal 9000s
+	let chain = build_chain(100, 3);
+
+	let bits = v2diff.next_work_required(ANCHOR_HEIGHT + 101, &chain, &params).unwrap();
+	let (anchor_target, _, _) = compact_to_target(ANCHOR_BITS);
+	let (new_target, _, _) = compact_to_target(bits);
+
+	// time_delta = 300, ideal = 9000, deficit = 8700s
+	// exponent = -8700/21600 = -0.4028 halflives
+	// 2^(-0.4028) ~= 0.757, so difficulty ~1.32
+	// Target should be between 60% and 85% of anchor (NOT below 50%)
+	let lower = anchor_target * U256::from(60u64) / U256::from(100u64);
+	let upper = anchor_target * U256::from(85u64) / U256::from(100u64);
+	assert!(
+		new_target >= lower && new_target <= upper,
+		"100 fast blocks: target should be 60-85% of anchor, got ratio ~{}%",
+		(new_target * U256::from(100u64) / anchor_target).low_u64()
+	);
+}
+
+/// Simulates the mainnet fork scenario: anchor = fork_height with pow_limit, 300 fast blocks
+#[test]
+fn fork_scenario_300_fast_blocks() {
+	let params = ConsensusParams::mainnet();
+	let fork_height = params.v2_fork_height;
+
+	let asert = AsertParams {
+		halflife: 21_600,
+		target_spacing: 90,
+		anchor_height: fork_height,
+		anchor_target: Some(params.pow_limit),
+	};
+	let v2diff = V2Difficulty::new(asert);
+
+	// The anchor block (fork_height) gets pow_limit via the early return,
+	// so we only need to populate the chain starting at fork_height
+	let anchor_time: u32 = 1_700_000_000;
+	let mut chain = MockChain::new();
+	chain.insert(fork_height, anchor_time, target_to_compact(params.pow_limit));
+
+	// Mine 300 blocks at 1 second each (GPU fast mining)
+	for i in 1..=300 {
+		chain.insert(fork_height + i, anchor_time + i, target_to_compact(params.pow_limit));
+	}
+
+	let pow_limit_bits = target_to_compact(params.pow_limit);
+
+	// The anchor block itself gets pow_limit via early return
+	let anchor_bits = v2diff.next_work_required(fork_height, &chain, &params).unwrap();
+	assert_eq!(anchor_bits, pow_limit_bits, "anchor block should get pow_limit");
+
+	// Subsequent fast blocks should have lower targets (higher difficulty)
+	for &n in &[10, 100, 300] {
+		let bits = v2diff.next_work_required(fork_height + n + 1, &chain, &params).unwrap();
+		let (target, _, _) = compact_to_target(bits);
+		assert!(
+			bits != pow_limit_bits,
+			"after {n} fast blocks, bits should differ from pow_limit ({pow_limit_bits:#010x}), got {bits:#010x}"
+		);
+		assert!(
+			target < params.pow_limit,
+			"after {n} fast blocks, target should be below pow_limit"
+		);
+	}
+}
+
 // -- Parameter validation tests --
 
 /// Halflife of 21600s with 90s spacing gives ~346 blocks, within optimal range

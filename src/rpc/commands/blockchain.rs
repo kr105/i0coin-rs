@@ -104,7 +104,7 @@ fn parse_hash(hex: &str) -> Result<Hash256, RpcError> {
 
 /// Converts an ASCII hex character to its nibble value (0-15)
 #[allow(clippy::arithmetic_side_effects)] // match arms guarantee subtraction won't underflow
-const fn hex_nibble(c: u8) -> Option<u8> {
+pub(super) const fn hex_nibble(c: u8) -> Option<u8> {
 	match c {
 		b'0'..=b'9' => Some(c - b'0'),
 		b'a'..=b'f' => Some(c - b'a' + 10),
@@ -114,7 +114,7 @@ const fn hex_nibble(c: u8) -> Option<u8> {
 }
 
 /// Encodes a byte slice as lowercase hexadecimal
-fn hex_encode(bytes: &[u8]) -> String {
+pub(super) fn hex_encode(bytes: &[u8]) -> String {
 	let mut s = String::with_capacity(bytes.len().saturating_mul(2));
 	for b in bytes {
 		use std::fmt::Write;
@@ -122,6 +122,24 @@ fn hex_encode(bytes: &[u8]) -> String {
 		let _ = write!(s, "{b:02x}");
 	}
 	s
+}
+
+/// Decodes a hex string into bytes
+pub(super) fn hex_decode(hex: &str) -> Result<Vec<u8>, RpcError> {
+	if !hex.len().is_multiple_of(2) {
+		return Err(RpcError::new(error::INVALID_PARAMETER, "hex string has odd length"));
+	}
+	let mut bytes = Vec::with_capacity(hex.len() / 2);
+	#[allow(clippy::indexing_slicing)] // chunks_exact(2) guarantees each chunk has exactly 2 elements
+	for chunk in hex.as_bytes().chunks_exact(2) {
+		let hi =
+			hex_nibble(chunk[0]).ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "invalid hex character"))?;
+		let lo =
+			hex_nibble(chunk[1]).ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "invalid hex character"))?;
+		#[allow(clippy::arithmetic_side_effects)] // nibble values are 0..=15
+		bytes.push((hi << 4) | lo);
+	}
+	Ok(bytes)
 }
 
 /// Formats a `U256` as a zero-padded 64-character hex string
@@ -465,7 +483,7 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 		.enumerate()
 		.map(|(n, output)| {
 			json!({
-				"value": satoshi_to_btc(output.value),
+				"value": super::satoshi_to_coin_signed(output.value),
 				"n": n,
 				"scriptPubKey": {
 					"hex": hex_encode(&output.script_pubkey),
@@ -481,11 +499,4 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 		"vout": vout,
 		"locktime": tx.locktime(),
 	})
-}
-
-/// Converts satoshi (i64) to coin value (f64) for JSON display
-#[allow(clippy::float_arithmetic, clippy::cast_precision_loss)]
-// Float division needed to convert satoshi to coin display value
-fn satoshi_to_btc(satoshi: i64) -> f64 {
-	satoshi as f64 / 100_000_000.0
 }

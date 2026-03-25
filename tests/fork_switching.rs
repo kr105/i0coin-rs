@@ -124,11 +124,11 @@ fn difficulty_dispatches_by_height() {
 
 	// Pre-fork: v1 algorithm names
 	let algo = profile.difficulty.active_algorithm(0);
-	assert_eq!(algo, "Old/Bitcoin-2016");
+	assert_eq!(algo, "Bitcoin/2016-block");
 
 	let algo = profile.difficulty.active_algorithm(FORK_HEIGHT - 1);
-	// Height 9 is still in "Old/Bitcoin-2016" range
-	assert_eq!(algo, "Old/Bitcoin-2016");
+	// Height 9 is still in "Bitcoin/2016-block" range
+	assert_eq!(algo, "Bitcoin/2016-block");
 
 	// At and after fork: ASERT
 	let algo = profile.difficulty.active_algorithm(FORK_HEIGHT);

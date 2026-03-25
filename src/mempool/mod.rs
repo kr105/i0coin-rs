@@ -12,6 +12,7 @@ pub mod entry;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Result, bail};
 use tokio::sync::broadcast;
@@ -70,6 +71,8 @@ pub struct Mempool {
 	tx_notify: broadcast::Sender<Hash256>,
 	/// Consensus rules for transaction validation and script verification
 	profile: Arc<ConsensusProfile>,
+	/// Monotonic counter incremented on every insert/remove, used for RPC longpoll
+	update_count: AtomicU64,
 }
 
 impl Mempool {
@@ -88,12 +91,18 @@ impl Mempool {
 			max_size,
 			tx_notify,
 			profile,
+			update_count: AtomicU64::new(0),
 		}
 	}
 
 	/// Returns a new broadcast receiver for tx acceptance notifications
 	pub fn subscribe(&self) -> broadcast::Receiver<Hash256> {
 		self.tx_notify.subscribe()
+	}
+
+	/// Returns the current update count for longpoll change detection
+	pub fn update_count(&self) -> u64 {
+		self.update_count.load(Ordering::Relaxed)
 	}
 
 	/// Returns true if the mempool contains a transaction with this txid
@@ -223,6 +232,7 @@ impl Mempool {
 			size,
 			fee_rate,
 			added_at: std::time::Instant::now(),
+			added_time: crate::utils::unix_now(),
 		};
 
 		// Update spends index
@@ -240,6 +250,8 @@ impl Mempool {
 		let _ = self.tx_notify.send(txid);
 
 		debug!(%txid, fee, fee_rate = format!("{fee_rate:.1}"), "accepted tx to mempool");
+
+		self.update_count.fetch_add(1, Ordering::Relaxed);
 
 		Ok(txid)
 	}
@@ -367,6 +379,8 @@ impl Mempool {
 				self.remove_with_descendants(txid);
 			}
 		}
+
+		self.update_count.fetch_add(1, Ordering::Relaxed);
 	}
 
 	/// Re-validates and accepts transactions from disconnected blocks
@@ -406,6 +420,80 @@ impl Mempool {
 		}
 
 		total_added
+	}
+
+	/// Selects transactions for a block template, sorted by fee rate (highest first)
+	/// with topological ordering enforced (parents before children)
+	///
+	/// Uses multiple passes so that children whose parents have a lower fee rate
+	/// are not permanently skipped: deferred txs are retried until no more can be
+	/// added. Returns entries paired with a list of 1-based dependency indices
+	/// into the returned vec (for BIP 22 `depends` field). Fits within `max_size`
+	/// bytes
+	pub fn select_transactions(&self, max_size: usize) -> Vec<SelectedEntry<'_>> {
+		let mut candidates: Vec<&MempoolEntry> = self.txs.values().collect();
+		candidates.sort_by(|a, b| b.fee_rate.partial_cmp(&a.fee_rate).unwrap_or(std::cmp::Ordering::Equal));
+
+		// Track which txids are selected and their 1-based index in the result
+		let mut selected_index: HashMap<Hash256, usize> = HashMap::new();
+		let mut result: Vec<SelectedEntry<'_>> = Vec::new();
+		let mut total = 0usize;
+
+		// Multi-pass: each pass tries to place deferred txs whose parents
+		// were selected in a previous pass. Stops when no progress is made
+		let mut pending = candidates;
+		loop {
+			let mut deferred: Vec<&MempoolEntry> = Vec::new();
+			let mut made_progress = false;
+
+			for entry in pending {
+				// Skip transactions that individually exceed the limit --
+				// they can never fit regardless of remaining space
+				if entry.size > max_size {
+					continue;
+				}
+
+				let next = total.saturating_add(entry.size);
+				if next > max_size {
+					// Doesn't fit now but might after smaller txs are skipped
+					deferred.push(entry);
+					continue;
+				}
+
+				// Check if all mempool parents are already selected
+				let mut depends = Vec::new();
+				let mut parents_ok = true;
+				for input in entry.tx.vin() {
+					if let Some(&parent_idx) = selected_index.get(&input.prev_output.txid) {
+						depends.push(parent_idx);
+					} else if self.txs.contains_key(&input.prev_output.txid) {
+						// Parent is in mempool but not yet selected -- defer
+						parents_ok = false;
+						break;
+					}
+					// If not in mempool, the input is from confirmed UTXO -- no dependency
+				}
+
+				if !parents_ok {
+					deferred.push(entry);
+					continue;
+				}
+
+				total = next;
+				let txid = entry.tx.txid();
+				// 1-based index per BIP 22
+				selected_index.insert(txid, result.len().saturating_add(1));
+				result.push(SelectedEntry { entry, depends });
+				made_progress = true;
+			}
+
+			if !made_progress || deferred.is_empty() {
+				break;
+			}
+			pending = deferred;
+		}
+
+		result
 	}
 
 	/// Returns a statistics snapshot for TUI display
@@ -458,6 +546,15 @@ impl Mempool {
 		entries.truncate(limit);
 		entries
 	}
+}
+
+/// A transaction selected for a block template, with dependency indices
+pub struct SelectedEntry<'a> {
+	/// The mempool entry
+	pub entry: &'a MempoolEntry,
+	/// 1-based indices into the template's transaction list for parent txs
+	/// that must appear before this one (BIP 22 `depends` field)
+	pub depends: Vec<usize>,
 }
 
 /// A snapshot of a mempool entry for TUI display

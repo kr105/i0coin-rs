@@ -39,6 +39,7 @@ pub fn free_port() -> SocketAddr {
 pub async fn spawn_server(datadir: &Path) -> SocketAddr {
 	let genesis = test_genesis();
 	let profile = Arc::new(ConsensusProfile::v1());
+	let rpc_profile = Arc::clone(&profile);
 	let node_manager = Arc::new(NodeManager::new(
 		genesis,
 		ConsensusParams::mainnet(),
@@ -54,6 +55,7 @@ pub async fn spawn_server(datadir: &Path) -> SocketAddr {
 	node_manager.set_chainstate(Arc::clone(&chainstate));
 
 	let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+	let (_tip_tx, tip_rx) = tokio::sync::watch::channel(0u32);
 
 	let state = Arc::new(RpcState {
 		node_manager,
@@ -63,6 +65,11 @@ pub async fn spawn_server(datadir: &Path) -> SocketAddr {
 		shutdown_tx: Mutex::new(Some(shutdown_tx)),
 		datadir: datadir.to_path_buf(),
 		wallet: None,
+		profile: rpc_profile,
+		params: ConsensusParams::mainnet(),
+		tip_rx,
+		mined_tx: None,
+		longpoll_semaphore: Arc::new(tokio::sync::Semaphore::new(32)),
 	});
 
 	let addr = free_port();

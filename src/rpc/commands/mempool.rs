@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use serde_json::{Value, json};
 
-use super::{RpcCommand, RpcState};
+use super::{RpcCommand, RpcState, satoshi_to_coin};
 use crate::rpc::error::RpcError;
 
 /// Returns all mempool RPC commands
@@ -38,16 +38,17 @@ fn handle_getmempoolinfo<'a>(
 		let info = pool.get_stats();
 		drop(pool);
 
+		let total_fee = satoshi_to_coin(info.total_fees);
+
 		Ok(json!({
 			"size": info.count,
 			"bytes": info.total_size,
-			"total_fee": info.total_fees,
+			"total_fee": total_fee,
 		}))
 	})
 }
 
 /// Handler for `getrawmempool`
-#[allow(clippy::cast_precision_loss)] // elapsed seconds fits comfortably in f64
 fn handle_getrawmempool<'a>(
 	state: &'a RpcState,
 	params: &'a [Value],
@@ -67,18 +68,17 @@ fn handle_getrawmempool<'a>(
 			return Ok(Value::Array(txids));
 		}
 
-		// Verbose: return object mapping txid -> details
+		// Verbose: return object mapping txid -> details (Bitcoin Core compat)
 		let mut result = serde_json::Map::new();
 		for txid in mempool.txids() {
 			if let Some(entry) = mempool.get(&txid) {
-				let elapsed = entry.added_at.elapsed().as_secs();
+				let fee = satoshi_to_coin(entry.fee);
 				result.insert(
 					txid.to_string(),
 					json!({
 						"size": entry.size,
-						"fee": entry.fee,
-						"fee_rate": entry.fee_rate,
-						"time": elapsed,
+						"fee": fee,
+						"time": entry.added_time,
 					}),
 				);
 			}

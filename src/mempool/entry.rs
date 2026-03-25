@@ -16,6 +16,8 @@ pub struct MempoolEntry {
 	pub size: usize,
 	/// Fee rate in base units per byte (fee / size)
 	pub fee_rate: f64,
-	/// When this entry was added to the mempool
+	/// Monotonic instant when this entry was added (for elapsed/age calculations)
 	pub added_at: Instant,
+	/// Unix timestamp (seconds) when this entry was added (for RPC display)
+	pub added_time: u64,
 }

@@ -326,3 +326,157 @@ fn remove_block_txs_cascades_conflicts() {
 	assert!(!mempool.contains(&mempool_txid));
 	assert!(!mempool.contains(&child_txid));
 }
+
+#[test]
+fn update_count_increments_on_accept() {
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_chainstate(dir.path());
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
+
+	assert_eq!(mempool.update_count(), 0);
+
+	let outpoint = OutPoint {
+		txid: Hash256::from_bytes([40u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &outpoint, 100_000);
+
+	let tx = make_tx(vec![outpoint], vec![90_000]);
+	mempool.accept_tx(tx, &cs).unwrap();
+
+	assert_eq!(mempool.update_count(), 1);
+}
+
+#[test]
+fn update_count_increments_on_remove_block_txs() {
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_chainstate(dir.path());
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
+
+	let outpoint = OutPoint {
+		txid: Hash256::from_bytes([41u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &outpoint, 100_000);
+
+	let tx = make_tx(vec![outpoint], vec![90_000]);
+	mempool.accept_tx(tx.clone(), &cs).unwrap();
+	assert_eq!(mempool.update_count(), 1);
+
+	let block = Block {
+		header: dummy_block_header(),
+		transactions: vec![tx],
+	};
+	mempool.remove_block_txs(&block);
+
+	assert_eq!(mempool.update_count(), 2);
+}
+
+#[test]
+fn select_transactions_sorts_by_fee_rate() {
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_chainstate(dir.path());
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
+
+	// Create three UTXOs with same value
+	let outpoint_low = OutPoint {
+		txid: Hash256::from_bytes([50u8; 32]),
+		index: 0,
+	};
+	let outpoint_mid = OutPoint {
+		txid: Hash256::from_bytes([51u8; 32]),
+		index: 0,
+	};
+	let outpoint_high = OutPoint {
+		txid: Hash256::from_bytes([52u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &outpoint_low, 100_000);
+	seed_utxo(&cs, &outpoint_mid, 100_000);
+	seed_utxo(&cs, &outpoint_high, 100_000);
+
+	// Different output values = different fees (same size txs)
+	// Lower output = higher fee = higher fee rate
+	let tx_low_fee = make_tx(vec![outpoint_low], vec![99_000]); // fee = 1000
+	let tx_mid_fee = make_tx(vec![outpoint_mid], vec![95_000]); // fee = 5000
+	let tx_high_fee = make_tx(vec![outpoint_high], vec![90_000]); // fee = 10000
+
+	mempool.accept_tx(tx_low_fee, &cs).unwrap();
+	mempool.accept_tx(tx_mid_fee, &cs).unwrap();
+	mempool.accept_tx(tx_high_fee, &cs).unwrap();
+
+	// Select with unlimited size -- should return all, sorted by fee rate descending
+	let selected = mempool.select_transactions(usize::MAX);
+	assert_eq!(selected.len(), 3);
+	assert!(selected[0].entry.fee_rate > selected[1].entry.fee_rate);
+	assert!(selected[1].entry.fee_rate > selected[2].entry.fee_rate);
+	// Independent txs should have no dependencies
+	assert!(selected[0].depends.is_empty());
+	assert!(selected[1].depends.is_empty());
+	assert!(selected[2].depends.is_empty());
+
+	// Select with a size limit that fits only one tx
+	let one_tx_size = selected[0].entry.size;
+	let selected_limited = mempool.select_transactions(one_tx_size);
+	assert_eq!(selected_limited.len(), 1);
+	// Should be the highest fee rate tx
+	assert_eq!(selected_limited[0].entry.fee, 10_000);
+}
+
+#[test]
+fn select_transactions_includes_child_after_lower_fee_rate_parent() {
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_chainstate(dir.path());
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
+
+	// Parent has low fee rate, child has high fee rate. The child should
+	// still be selected after the parent is picked up in a later pass
+	let parent_outpoint = OutPoint {
+		txid: Hash256::from_bytes([60u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &parent_outpoint, 100_000);
+
+	let parent_tx = make_tx(vec![parent_outpoint], vec![99_000]); // fee = 1000 (low)
+	let parent_txid = mempool.accept_tx(parent_tx, &cs).unwrap();
+
+	let child_outpoint = OutPoint {
+		txid: parent_txid,
+		index: 0,
+	};
+	let child_tx = make_tx(vec![child_outpoint], vec![89_000]); // fee = 10000 (high)
+	let child_txid = mempool.accept_tx(child_tx, &cs).unwrap();
+
+	let selected = mempool.select_transactions(usize::MAX);
+	assert_eq!(selected.len(), 2);
+
+	// Parent must come before child in the result (topological order)
+	let parent_pos = selected.iter().position(|s| s.entry.tx.txid() == parent_txid).unwrap();
+	let child_pos = selected.iter().position(|s| s.entry.tx.txid() == child_txid).unwrap();
+	assert!(parent_pos < child_pos, "parent must appear before child");
+
+	// Child should have a dependency on the parent
+	assert!(!selected[child_pos].depends.is_empty());
+	// Dependency index should be the parent's 1-based position
+	assert_eq!(selected[child_pos].depends[0], parent_pos + 1);
+}
+
+#[test]
+fn select_transactions_skips_individually_oversized() {
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_chainstate(dir.path());
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
+
+	let outpoint = OutPoint {
+		txid: Hash256::from_bytes([70u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &outpoint, 100_000);
+
+	let tx = make_tx(vec![outpoint], vec![90_000]);
+	mempool.accept_tx(tx, &cs).unwrap();
+
+	// max_size smaller than a single tx -- nothing should be selected
+	let selected = mempool.select_transactions(1);
+	assert!(selected.is_empty(), "tx larger than max_size should be skipped");
+}

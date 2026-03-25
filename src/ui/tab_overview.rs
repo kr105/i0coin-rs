@@ -38,6 +38,8 @@ pub struct OverviewData<'a> {
 	pub last_block_secs: Option<u64>,
 	/// Transaction count in last processed block
 	pub last_block_tx_count: Option<usize>,
+	/// Name of the active difficulty algorithm
+	pub difficulty_algo: &'static str,
 }
 
 /// Renders the overview tab with a 2x2 stats grid
@@ -214,7 +216,7 @@ fn render_chainstate(frame: &mut Frame, area: Rect, data: &OverviewData) {
 	};
 
 	let diff = difficulty::compact_to_difficulty(data.tip_bits);
-	let algo = difficulty::active_algorithm(data.block_height);
+	let algo = data.difficulty_algo;
 
 	let text = vec![
 		Line::from(vec![

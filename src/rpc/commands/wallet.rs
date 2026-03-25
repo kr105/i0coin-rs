@@ -7,7 +7,7 @@ use std::pin::Pin;
 
 use serde_json::{Value, json};
 
-use super::RpcCommand;
+use super::{RpcCommand, satoshi_to_coin, satoshi_to_coin_signed};
 use crate::address::Address;
 use crate::rpc::RpcState;
 use crate::rpc::error::{self, RpcError};
@@ -118,7 +118,7 @@ fn handle_getbalance<'a>(
 			.get_balance(minconf, tip_height)
 			.map_err(|e| RpcError::new(error::MISC_ERROR, format!("{e:#}")))?;
 
-		Ok(json!(balance))
+		Ok(json!(satoshi_to_coin(balance)))
 	})
 }
 
@@ -234,11 +234,16 @@ fn handle_listunspent<'a>(
 				.map_err(|e| RpcError::new(error::MISC_ERROR, format!("{e:#}")))?
 				.is_some_and(|k| k.secret_key.is_some());
 
+			// Defense in depth: consensus should prevent negative UTXO values,
+			// but validate before displaying to avoid confusing RPC output
+			let amount = u64::try_from(utxo.tx_out.value)
+				.map_err(|_| RpcError::new(error::MISC_ERROR, "UTXO has negative value"))?;
+
 			result.push(json!({
 				"txid": txid.to_string(),
 				"vout": vout,
 				"address": addr_str,
-				"amount": utxo.tx_out.value,
+				"amount": satoshi_to_coin(amount),
 				"confirmations": confirmations,
 				"spendable": spendable,
 			}));
@@ -277,9 +282,6 @@ fn handle_listtransactions<'a>(
 
 		let tip_height = state.chainstate.tip_height();
 
-		// Pagination is applied at the flattened entry level, but we fetch
-		// from the DB at the transaction level. Over-fetch to cover the skip +
-		// count window, since each tx may have multiple entries
 		if skip > usize::MAX as u64 || count > usize::MAX as u64 {
 			return Err(RpcError::new(error::INVALID_PARAMETER, "skip/count value out of range"));
 		}
@@ -288,12 +290,18 @@ fn handle_listtransactions<'a>(
 		#[allow(clippy::cast_possible_truncation)] // validated above
 		let count_usize = count as usize;
 
-		// Fetch enough transactions to cover the requested window. Each tx
-		// can have multiple entries, but fetching skip+count txs is a
-		// reasonable upper bound; worst case we fetch a bit more than needed
+		// Fetch transactions then paginate at the flattened entry level.
+		// Bitcoin Core applies count/skip to entries (not txs), and each tx
+		// can produce multiple entries, so we must flatten before paginating.
+		// Over-fetch by 2x to account for multi-entry txs, capped to avoid
+		// unbounded memory on large wallets.
+		// NOTE: if a transaction has many wallet-relevant outputs (>2 on average),
+		// this heuristic may return fewer results than requested. The behavior
+		// degrades gracefully (fewer results, not incorrect results)
+		let fetch_limit = skip_usize.saturating_add(count_usize).saturating_mul(2);
 		let all_txs = wallet
 			.tracker_store
-			.list_txs_reverse(0, skip_usize.saturating_add(count_usize))
+			.list_txs_reverse(0, fetch_limit)
 			.map_err(|e| RpcError::new(error::MISC_ERROR, format!("{e:#}")))?;
 
 		// Flatten: each WalletTxEntry becomes a separate JSON entry
@@ -326,7 +334,7 @@ fn handle_listtransactions<'a>(
 				entries.push(json!({
 					"address": addr_str,
 					"category": category,
-					"amount": amount,
+					"amount": satoshi_to_coin_signed(amount),
 					"confirmations": confirmations,
 					"txid": wallet_tx.txid.to_string(),
 					"time": wallet_tx.timestamp,
@@ -382,8 +390,10 @@ fn handle_getwalletinfo<'a>(
 			.get_info(tip_height)
 			.map_err(|e| RpcError::new(error::MISC_ERROR, format!("{e:#}")))?;
 
+		let balance = satoshi_to_coin(info.balance);
+
 		Ok(json!({
-			"balance": info.balance,
+			"balance": balance,
 			"txcount": info.tx_count,
 			"keypoolsize": info.total_keys,
 			"watchonly_keys": info.watch_only_keys,
