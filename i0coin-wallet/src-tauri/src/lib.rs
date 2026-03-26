@@ -566,9 +566,7 @@ pub fn run() {
 	info!("shutting down node");
 
 	// Stop cooperative loops
-	shutdown
-		.dl_shutdown
-		.store(true, std::sync::atomic::Ordering::Relaxed);
+	shutdown.dl_shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
 
 	// Abort all background tasks
 	for handle in &shutdown.task_handles {

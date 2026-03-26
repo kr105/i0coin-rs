@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Tests for mining toggle logic (originally from TUI tab_mining render tests)
+//! Tests for mining toggle logic (originally from TUI `tab_mining` render tests)
 
 #![allow(clippy::unwrap_used)]
 

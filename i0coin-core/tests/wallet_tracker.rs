@@ -1,9 +1,12 @@
+// Tests use unwrap/indexing for brevity since panics are the intended failure mode
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
 mod wallet_common;
 
 use i0coin_core::script::engine::OutputType;
 use i0coin_core::types::hash::Hash256;
 use i0coin_core::types::transaction::TxOut;
-use i0coin_core::wallet::keys::{KeyStore, WalletKey, WalletPublicKey, generate_keypair};
+use i0coin_core::wallet::keys::{KeyStore, WalletKey, generate_keypair};
 use i0coin_core::wallet::tracker::{TrackerStore, WalletTx, WalletTxEntry, WalletUtxo};
 use tempfile::TempDir;
 use wallet_common::{make_block, make_coinbase_tx, make_outpoint, make_p2pkh_script, make_spending_tx};

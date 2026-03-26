@@ -1,10 +1,10 @@
+// Tests use unwrap/indexing for brevity since panics are the intended failure mode
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
 mod wallet_common;
 
 use i0coin_core::address::Address;
 use i0coin_core::script::engine::OutputType;
-use i0coin_core::types::block::Block;
-use i0coin_core::types::hash::Hash256;
-use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
 use i0coin_core::wallet::Wallet;
 use i0coin_core::wallet::tracker::process_block;
 use tempfile::TempDir;

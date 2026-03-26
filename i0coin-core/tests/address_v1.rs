@@ -1,3 +1,6 @@
+// Tests use unwrap for brevity since panics are the intended failure mode
+#![allow(clippy::unwrap_used)]
+
 use i0coin_core::address::Address;
 
 #[test]

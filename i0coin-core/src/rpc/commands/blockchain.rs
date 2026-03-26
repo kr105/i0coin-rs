@@ -58,6 +58,12 @@ pub fn commands() -> Vec<RpcCommand> {
 			handler: handle_getblock,
 			help: "getblock \"hash\" ( verbosity )\n\nIf verbosity is 0, returns a string that is serialized, hex-encoded data for block 'hash'.\nIf verbosity is 1, returns an Object with information about block 'hash'.\nIf verbosity is 2, returns an Object with information about block 'hash' and information about each transaction.",
 		},
+		RpcCommand {
+			category: "blockchain",
+			name: "getblockbatch",
+			handler: handle_getblockbatch,
+			help: "getblockbatch startheight count ( verbose )\n\nReturns an array of blocks starting at startheight.\n\nArguments:\n1. startheight  (numeric, required) The starting block height\n2. count        (numeric, required) Number of blocks to return (max 1000)\n3. verbose      (boolean, optional, default=true) true includes decoded transactions\n\nResult:\n[  (array of block objects, same format as getblock with verbosity 1 or 2)  ]",
+		},
 	]
 }
 
@@ -328,7 +334,6 @@ fn handle_getblockheader<'a>(
 }
 
 /// Handler for `getblock`
-#[allow(clippy::float_arithmetic)] // difficulty is a float value
 fn handle_getblock<'a>(
 	state: &'a RpcState,
 	params: &'a [Value],
@@ -363,94 +368,148 @@ fn handle_getblock<'a>(
 			return Ok(Value::String(hex_encode(&raw)));
 		}
 
-		// Load and deserialize block
-		let raw = state.block_store.load_block(&hash).map_err(|e| {
-			error!(hash = %hash_str, error = %e, "failed to load block");
-			RpcError::new(error::INVALID_PARAMETER, format!("block {hash_str} not found"))
-		})?;
+		block_to_json(state, &hash, verbosity >= 2)
+	})
+}
 
-		let block = crate::types::block::Block::from_bytes(&raw).map_err(|e| {
-			error!(hash = %hash_str, error = %e, "failed to deserialize block");
-			RpcError::new(error::INTERNAL_ERROR, "failed to deserialize block")
-		})?;
+/// Handler for `getblockbatch`
+///
+/// Returns an array of blocks starting from a given height.
+/// Custom i0coin RPC command for efficient batch block retrieval
+fn handle_getblockbatch<'a>(
+	state: &'a RpcState,
+	params: &'a [Value],
+) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
+	Box::pin(async move {
+		let start_height = params
+			.first()
+			.and_then(Value::as_u64)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing or invalid startheight parameter"))?;
 
-		// Get header metadata
-		let header_store = state.node_manager.header_store.read();
-		let stored = header_store.get(&hash);
+		let count = params
+			.get(1)
+			.and_then(Value::as_u64)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing or invalid count parameter"))?;
 
-		let (height, chainwork, confirmations) = if let Some(s) = stored {
-			let tip_height = header_store.height();
-			#[allow(clippy::arithmetic_side_effects)] // tip_height >= height for active chain blocks
-			let conf = if s.height <= tip_height {
-				i64::from(tip_height - s.height) + 1
-			} else {
-				0
-			};
-			(s.height, s.chainwork, conf)
-		} else {
-			drop(header_store);
+		let verbose_tx = params
+			.get(2)
+			.map(|v| {
+				v.as_bool().ok_or_else(|| {
+					RpcError::new(error::INVALID_PARAMETER, "invalid verbose parameter, expected boolean")
+				})
+			})
+			.transpose()?
+			.unwrap_or(true);
+
+		if !(1..=1000).contains(&count) {
 			return Err(RpcError::new(
 				error::INVALID_PARAMETER,
-				format!("block header {hash_str} not found in header store"),
+				"count must be between 1 and 1000",
 			));
-		};
-
-		#[allow(clippy::arithmetic_side_effects)] // height + 1 checked via saturating_add
-		let next_hash = header_store.hash_at_height(height.saturating_add(1));
-		let prev_hash = if block.header.prev_hash() == Hash256::ZERO {
-			None
-		} else {
-			Some(block.header.prev_hash().to_string())
-		};
-		drop(header_store);
-
-		let difficulty = compact_to_difficulty(block.header.bits());
-		let block_size = raw.len();
-		let n_tx = block.transactions.len();
-
-		// Build transaction list based on verbosity
-		let tx_value = if verbosity >= 2 {
-			// Full transaction details
-			let txs: Vec<Value> = block.transactions.iter().map(format_transaction_verbose).collect();
-			Value::Array(txs)
-		} else {
-			// Just txids
-			let txids: Vec<Value> = block
-				.transactions
-				.iter()
-				.map(|tx| Value::String(tx.txid().to_string()))
-				.collect();
-			Value::Array(txids)
-		};
-
-		let mut result = json!({
-			"hash": hash.to_string(),
-			"confirmations": confirmations,
-			"size": block_size,
-			"height": height,
-			"version": block.header.version(),
-			"merkleroot": block.header.merkle_root().to_string(),
-			"tx": tx_value,
-			"time": block.header.timestamp(),
-			"bits": format!("{:08x}", block.header.bits()),
-			"nonce": block.header.nonce(),
-			"difficulty": difficulty,
-			"chainwork": chainwork_hex(&chainwork),
-			"nTx": n_tx,
-		});
-
-		// serde_json Value index with string keys auto-inserts, cannot panic
-		#[allow(clippy::indexing_slicing)]
-		if let Some(prev) = prev_hash {
-			result["previousblockhash"] = Value::String(prev);
-		}
-		#[allow(clippy::indexing_slicing)]
-		if let Some(next) = next_hash {
-			result["nextblockhash"] = Value::String(next.to_string());
 		}
 
-		Ok(result)
+		let tip_height = state.node_manager.header_store.read().height();
+
+		if start_height > u64::from(tip_height) {
+			return Err(RpcError::new(error::INVALID_PARAMETER, "start height out of range"));
+		}
+
+		// start_height validated <= tip_height (u32), count validated <= 1000
+		let start = u32::try_from(start_height)
+			.map_err(|_| RpcError::new(error::INVALID_PARAMETER, "start height out of range"))?;
+		let count = u32::try_from(count).map_err(|_| RpcError::new(error::INVALID_PARAMETER, "count out of range"))?;
+		let end = std::cmp::min(start.saturating_add(count).saturating_sub(1), tip_height);
+
+		(start..=end)
+			.map(|h| {
+				let hash = state
+					.node_manager
+					.header_store
+					.read()
+					.hash_at_height(h)
+					.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {h}")))?;
+				block_to_json(state, &hash, verbose_tx)
+			})
+			.collect::<Result<Vec<_>, _>>()
+			.map(Value::Array)
 	})
+}
+
+/// Serializes a block identified by hash into its JSON representation
+///
+/// Shared between `getblock` (verbosity >= 1) and `getblockbatch`
+#[allow(clippy::float_arithmetic, clippy::significant_drop_tightening)] // difficulty is a float; stored borrows header_store so they share a scope
+fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<Value, RpcError> {
+	let raw = state.block_store.load_block(hash).map_err(|e| {
+		error!(block = %hash, error = %e, "failed to load block");
+		RpcError::new(error::INTERNAL_ERROR, format!("block {hash} not found"))
+	})?;
+
+	let block = crate::types::block::Block::from_bytes(&raw).map_err(|e| {
+		error!(block = %hash, error = %e, "failed to deserialize block");
+		RpcError::new(error::INTERNAL_ERROR, "failed to deserialize block")
+	})?;
+
+	let (height, chainwork, confirmations, next_hash) = {
+		let header_store = state.node_manager.header_store.read();
+		let stored = header_store.get(hash).ok_or_else(|| {
+			RpcError::new(
+				error::INVALID_PARAMETER,
+				format!("block header {hash} not found in header store"),
+			)
+		})?;
+
+		let tip_height = header_store.height();
+		#[allow(clippy::arithmetic_side_effects)] // tip_height >= height for active chain blocks
+		let conf = if stored.height <= tip_height {
+			i64::from(tip_height - stored.height) + 1
+		} else {
+			0
+		};
+
+		let next = header_store.hash_at_height(stored.height.saturating_add(1));
+		(stored.height, stored.chainwork, conf, next)
+	};
+
+	let prev_hash = (block.header.prev_hash() != Hash256::ZERO).then(|| block.header.prev_hash().to_string());
+
+	let tx_value: Vec<Value> = if verbose_tx {
+		block.transactions.iter().map(format_transaction_verbose).collect()
+	} else {
+		block
+			.transactions
+			.iter()
+			.map(|tx| Value::String(tx.txid().to_string()))
+			.collect()
+	};
+
+	let mut result = json!({
+		"hash": hash.to_string(),
+		"confirmations": confirmations,
+		"size": raw.len(),
+		"height": height,
+		"version": block.header.version(),
+		"merkleroot": block.header.merkle_root().to_string(),
+		"tx": tx_value,
+		"time": block.header.timestamp(),
+		"bits": format!("{:08x}", block.header.bits()),
+		"nonce": block.header.nonce(),
+		"difficulty": compact_to_difficulty(block.header.bits()),
+		"chainwork": chainwork_hex(&chainwork),
+		"nTx": block.transactions.len(),
+	});
+
+	// serde_json Value index with string keys auto-inserts, cannot panic
+	#[allow(clippy::indexing_slicing)]
+	if let Some(prev) = prev_hash {
+		result["previousblockhash"] = Value::String(prev);
+	}
+	#[allow(clippy::indexing_slicing)]
+	if let Some(next) = next_hash {
+		result["nextblockhash"] = Value::String(next.to_string());
+	}
+
+	Ok(result)
 }
 
 /// Formats a transaction as a verbose JSON object for `getblock` verbosity 2

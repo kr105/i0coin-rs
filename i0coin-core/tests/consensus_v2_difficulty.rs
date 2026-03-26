@@ -283,7 +283,7 @@ fn cubic_approximation_endpoints() {
 
 // -- Anchor height early-return tests --
 
-/// At exactly anchor_height, next_work_required returns pow_limit without
+/// At exactly `anchor_height`, `next_work_required` returns `pow_limit` without
 /// consulting the chain (the anchor block doesn't exist yet when mining it)
 #[test]
 fn anchor_height_returns_pow_limit() {
@@ -301,7 +301,7 @@ fn anchor_height_returns_pow_limit() {
 }
 
 /// Even if the chain already contains the anchor block, the early return
-/// still gives pow_limit (the branch doesn't read the chain at all)
+/// still gives `pow_limit` (the branch doesn't read the chain at all)
 #[test]
 fn anchor_height_returns_pow_limit_with_populated_chain() {
 	let params = ConsensusParams::mainnet();
@@ -377,7 +377,7 @@ fn fast_blocks_magnitude() {
 	);
 }
 
-/// Simulates the mainnet fork scenario: anchor = fork_height with pow_limit, 300 fast blocks
+/// Simulates the mainnet fork scenario: anchor = `fork_height` with `pow_limit`, 300 fast blocks
 #[test]
 fn fork_scenario_300_fast_blocks() {
 	let params = ConsensusParams::mainnet();

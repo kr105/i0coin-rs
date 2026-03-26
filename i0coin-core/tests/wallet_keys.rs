@@ -1,3 +1,6 @@
+// Tests use unwrap/panic for brevity since panics are the intended failure mode
+#![allow(clippy::unwrap_used, clippy::panic, clippy::match_wildcard_for_single_variants)]
+
 use i0coin_core::address::Address;
 use i0coin_core::script::engine::OutputType;
 use i0coin_core::wallet::Wallet;

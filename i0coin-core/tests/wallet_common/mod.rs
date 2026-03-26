@@ -6,7 +6,6 @@
 	dead_code
 )]
 
-use i0coin_core::script::engine::OutputType;
 use i0coin_core::script::opcodes::Opcode;
 use i0coin_core::types::block::{Block, BlockHeader};
 use i0coin_core::types::hash::Hash256;
@@ -14,7 +13,7 @@ use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Tran
 
 /// Builds a P2PKH script for the i0coin script engine
 ///
-/// Pattern: OP_DUP OP_BLAKE3 PUSH32 <32-byte hash> OP_EQUALVERIFY OP_CHECKSIG
+/// Pattern: `OP_DUP` `OP_BLAKE3` `PUSH32` <32-byte hash> `OP_EQUALVERIFY` `OP_CHECKSIG`
 pub fn make_p2pkh_script(pubkey_hash: &[u8; 32]) -> Vec<u8> {
 	let mut script = vec![Opcode::OP_DUP, Opcode::OP_BLAKE3, Opcode::PUSH32];
 	script.extend_from_slice(pubkey_hash);
@@ -87,7 +86,7 @@ pub fn make_spending_tx(
 }
 
 /// Wraps transactions into a block with a dummy V2 header at the given timestamp
-pub fn make_block(transactions: Vec<Transaction>, timestamp: u32) -> Block {
+pub const fn make_block(transactions: Vec<Transaction>, timestamp: u32) -> Block {
 	Block {
 		header: BlockHeader::v2(
 			2,

@@ -109,3 +109,83 @@ async fn getblockheader_not_found() {
 	assert_eq!(resp["error"]["code"], -8);
 	assert!(resp["result"].is_null());
 }
+
+// -- getblockbatch tests --
+
+#[tokio::test]
+async fn getblockbatch_missing_params() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockbatch", "params": []});
+	let resp = rpc_request(&client, addr, &req).await;
+
+	assert_eq!(resp["error"]["code"], -8);
+	assert!(resp["result"].is_null());
+}
+
+#[tokio::test]
+async fn getblockbatch_missing_count() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockbatch", "params": [0]});
+	let resp = rpc_request(&client, addr, &req).await;
+
+	assert_eq!(resp["error"]["code"], -8);
+	assert!(resp["result"].is_null());
+}
+
+#[tokio::test]
+async fn getblockbatch_count_zero() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockbatch", "params": [0, 0]});
+	let resp = rpc_request(&client, addr, &req).await;
+
+	assert_eq!(resp["error"]["code"], -8);
+	assert!(resp["result"].is_null());
+}
+
+#[tokio::test]
+async fn getblockbatch_count_over_1000() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockbatch", "params": [0, 1001]});
+	let resp = rpc_request(&client, addr, &req).await;
+
+	assert_eq!(resp["error"]["code"], -8);
+	assert!(resp["result"].is_null());
+}
+
+#[tokio::test]
+async fn getblockbatch_start_height_out_of_range() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockbatch", "params": [999_999, 1]});
+	let resp = rpc_request(&client, addr, &req).await;
+
+	assert_eq!(resp["error"]["code"], -8);
+	assert!(resp["result"].is_null());
+}
+
+#[tokio::test]
+async fn getblockbatch_invalid_verbose_type() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockbatch", "params": [0, 1, "yes"]});
+	let resp = rpc_request(&client, addr, &req).await;
+
+	assert_eq!(resp["error"]["code"], -8);
+	assert!(resp["result"].is_null());
+}
