@@ -60,7 +60,7 @@ impl ConsensusParams {
 			auxpow_chain_id: AUXPOW_CHAIN_ID,
 			auxpow_start_height: AUXPOW_START_HEIGHT,
 			strict_chain_id: true,
-			v2_fork_height: 4_695_000,
+			v2_fork_height: 4_703_000,
 		}
 	}
 
