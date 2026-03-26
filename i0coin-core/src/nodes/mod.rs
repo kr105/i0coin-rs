@@ -5,6 +5,7 @@ pub mod handler_addr;
 mod handler_block;
 mod handler_getblocks;
 mod handler_headers;
+pub use handler_headers::restore_auxpow_from_blocks;
 pub mod handler_inv;
 mod handler_mempool;
 mod handler_ping;

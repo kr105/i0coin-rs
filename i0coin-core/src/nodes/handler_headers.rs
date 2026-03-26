@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io::Cursor;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ use anyhow::{Context, Result};
 use tracing::{debug, error, info, warn};
 
 use super::{MAX_TIMEOUT_STRIKES, NodeManager};
+use crate::auxpow::AuxPow;
 use crate::headers::AcceptResult;
 use crate::network::{
 	SharedTcpWriter, SharedTcpWriterExt,
@@ -14,6 +16,8 @@ use crate::network::{
 	message_headers::{MAX_HEADERS_PER_MSG, MessageHeaders},
 	message_headers_v2::{MAX_HEADERS_V2_PER_MSG, MessageHeadersV2},
 };
+use crate::storage::block_store::BlockStore;
+use crate::types::block::{BlockHeader, HEADER_SIZE};
 use crate::types::hash::Hash256;
 
 /// Handles an incoming sendheaders message (BIP 130)
@@ -331,7 +335,15 @@ pub(super) async fn handle_getheaders(
 	// Send pre-fork headers via "headers" message
 	if split_index > 0 {
 		#[allow(clippy::indexing_slicing)] // split_index <= len, checked by min() above
-		let v1_headers = response_headers[..split_index].to_vec();
+		let mut v1_headers = response_headers[..split_index].to_vec();
+
+		// Restore AuxPow from block flat files for headers that need it.
+		// In-memory headers have AuxPow stripped to save RAM; the block
+		// store has the full block bytes including header + AuxPow
+		if let Some(block_store) = node_manager.block_store() {
+			restore_auxpow_from_blocks(&block_store, &mut v1_headers);
+		}
+
 		debug!(count = v1_headers.len(), peer = %address, "sending v1 headers response");
 		let response = MessageHeaders::new(v1_headers);
 		tcp_writer
@@ -353,6 +365,39 @@ pub(super) async fn handle_getheaders(
 	}
 
 	Ok(())
+}
+
+/// Restores `AuxPow` data from the block store for V1 headers that need it
+///
+/// In-memory headers have `AuxPow` stripped to save RAM. When serving headers
+/// to peers, `AuxPow` is read back from the block flat files (which contain
+/// full block data including headers). Headers whose blocks haven't been
+/// downloaded yet are sent without `AuxPow` -- receiving nodes with
+/// checkpoints skip `AuxPow` validation for those heights anyway
+pub fn restore_auxpow_from_blocks(block_store: &BlockStore, headers: &mut [BlockHeader]) {
+	for header in headers.iter_mut() {
+		if !header.is_auxpow() || header.auxpow().is_some() {
+			continue;
+		}
+		let hash = header.block_hash();
+		let BlockHeader::V1(h) = header else {
+			continue;
+		};
+		let Ok(raw) = block_store.load_block(&hash) else {
+			continue; // block not downloaded yet
+		};
+		// Raw block: [header_core HEADER_SIZE][auxpow ...][tx_count varint][txs ...]
+		// Parse just the AuxPow from after the header core
+		let Some(auxpow_bytes) = raw.get(HEADER_SIZE..) else {
+			warn!(%hash, len = raw.len(), "block data too short, expected at least {HEADER_SIZE} bytes");
+			continue;
+		};
+		let mut cursor = Cursor::new(auxpow_bytes);
+		match AuxPow::from_cursor(&mut cursor) {
+			Ok(auxpow) => h.auxpow = Some(Box::new(auxpow)),
+			Err(e) => warn!(%hash, error = %e, "failed to parse AuxPow from block data"),
+		}
+	}
 }
 
 /// Handles an incoming headers2 message containing V2 block headers

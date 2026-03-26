@@ -271,6 +271,16 @@ impl BlockHeader {
 		self.core().nonce
 	}
 
+	/// Removes `AuxPow` data from a V1 header, freeing heap memory
+	///
+	/// No-op for V2 headers (they don't have `AuxPow`) or V1 headers
+	/// without `AuxPow`. The header core fields are preserved
+	pub fn strip_auxpow(&mut self) {
+		if let Self::V1(h) = self {
+			h.auxpow = None;
+		}
+	}
+
 	/// `AuxPoW` data, if present (V1 only, V2 never has `AuxPoW`)
 	pub fn auxpow(&self) -> Option<&AuxPow> {
 		match self {

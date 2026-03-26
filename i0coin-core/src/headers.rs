@@ -229,13 +229,14 @@ impl HeaderStore {
 
 		// Build by_hash from loaded data
 		let mut by_hash = HashMap::with_capacity(500_000.max(raw.len()));
-		for (hash, header, height, chainwork) in &raw {
+		for (hash, mut header, height, chainwork) in raw {
+			header.strip_auxpow();
 			by_hash.insert(
-				*hash,
+				hash,
 				StoredHeader {
-					header: header.clone(),
-					height: *height,
-					chainwork: *chainwork,
+					header,
+					height,
+					chainwork,
 				},
 			);
 		}
@@ -513,10 +514,13 @@ impl HeaderStore {
 		self.tips.remove(&header.prev_hash());
 		self.tips.insert(hash);
 
+		let mut stripped = header.clone();
+		stripped.strip_auxpow();
+
 		self.by_hash.insert(
 			hash,
 			StoredHeader {
-				header: header.clone(),
+				header: stripped,
 				height,
 				chainwork,
 			},
@@ -1040,9 +1044,11 @@ impl HeaderStore {
 		self.tips.remove(&prev_hash);
 		self.tips.insert(hash);
 
-		// Add to tree
+		// Add to tree -- strip AuxPow to save memory (already persisted above)
+		let mut stripped = header;
+		stripped.strip_auxpow();
 		let stored = StoredHeader {
-			header,
+			header: stripped,
 			height,
 			chainwork,
 		};

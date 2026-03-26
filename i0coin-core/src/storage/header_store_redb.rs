@@ -23,9 +23,10 @@ const V2_ENTRY_SIZE: usize = V2_HEADER_SIZE + 4 + 32;
 /// Value layout: `[header][height 4 LE][chainwork 32 LE]`
 ///
 /// Header size depends on version (80 bytes V1, 256 bytes V2).
-/// `AuxPoW` data is NOT persisted -- it is validated in memory when headers are
-/// received and then discarded. Variable-length values are used to support
-/// both header sizes without migration
+/// `AuxPoW` data is NOT stored here -- it lives in the block flat files.
+/// When serving headers to peers, `AuxPoW` is loaded from the block store
+/// on demand. Variable-length values are used to support both header sizes
+/// without migration
 const HEADERS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("headers");
 
 /// Table storing invalid tip hashes (hash -> empty value)
