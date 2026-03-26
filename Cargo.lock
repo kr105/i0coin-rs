@@ -2060,12 +2060,17 @@ dependencies = [
 name = "i0coin-wallet"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "dirs",
  "i0coin-core",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-shell",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

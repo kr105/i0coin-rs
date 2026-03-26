@@ -4,12 +4,24 @@ import { listTransactions } from '$lib/utils/tauri';
 
 export const transactionsStore = writable<WalletTx[]>([]);
 
+let pollInterval: ReturnType<typeof setInterval> | null = null;
+
+async function refresh() {
+  try {
+    const txs = await listTransactions();
+    transactionsStore.set(txs);
+  } catch {
+    // Backend not ready yet
+  }
+}
+
 export async function initTransactionsStore() {
-  const txs = await listTransactions();
-  transactionsStore.set(txs);
+  await refresh();
+  if (!pollInterval) {
+    pollInterval = setInterval(refresh, 10000);
+  }
 }
 
 export async function refreshTransactions() {
-  const txs = await listTransactions();
-  transactionsStore.set(txs);
+  await refresh();
 }

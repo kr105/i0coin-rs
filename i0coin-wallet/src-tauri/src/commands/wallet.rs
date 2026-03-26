@@ -1,168 +1,252 @@
 use tauri::State;
 
-use crate::state::{
-    AddressInfo, AddressValidation, AppState, Balance, SendPreview, Utxo, WalletInfo, WalletTx,
-};
+use i0coin_core::address::Address;
+
+use crate::state::{AddressInfo, AddressValidation, AppState, Balance, SendPreview, Utxo, WalletInfo, WalletTx};
 
 /// Get the current wallet balance
-// const fn is not compatible with #[tauri::command]
-#[allow(clippy::missing_const_for_fn)]
+// Tauri commands require owned State from IPC
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn get_balance(_state: State<'_, AppState>) -> Balance {
-    Balance {
-        confirmed: 1_234_560_000_000,
-        unconfirmed: 48_000_000_000,
-        immature: 4_800_000_000,
-    }
+pub fn get_balance(state: State<'_, AppState>) -> Result<Balance, String> {
+	let tip = state.chainstate.tip_height();
+
+	let confirmed = state
+		.wallet
+		.get_balance(1, tip)
+		.map_err(|e| format!("failed to get balance: {e}"))?;
+
+	// Sum immature coinbase UTXOs (< 100 confirmations)
+	let unspent = state
+		.wallet
+		.tracker_store
+		.list_unspent()
+		.map_err(|e| format!("failed to list unspent: {e}"))?;
+
+	let mut immature: u64 = 0;
+	for (_outpoint, utxo) in &unspent {
+		if utxo.is_coinbase {
+			let confirmations = tip.saturating_sub(utxo.height).saturating_add(1);
+			if confirmations < 100 {
+				let value = u64::try_from(utxo.tx_out.value).map_err(|e| format!("negative UTXO value: {e}"))?;
+				immature = immature.saturating_add(value);
+			}
+		}
+	}
+
+	Ok(Balance {
+		confirmed,
+		unconfirmed: 0,
+		immature,
+	})
 }
 
 /// Generate a new receiving address
-// const fn is not compatible with #[tauri::command]
-#[allow(clippy::missing_const_for_fn)]
+// Tauri commands receive owned String from IPC deserialization, &str is not applicable
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn get_new_address(_state: State<'_, AppState>, _label: Option<String>) -> AddressInfo {
-    AddressInfo {
-        address: "i0c1qz7v5xe8k9f3j2h6m4wn0p5r7t8y2u3i4o6a9s0d".to_string(),
-        pubkey: "02a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"
-            .to_string(),
-    }
+pub fn get_new_address(state: State<'_, AppState>, label: Option<String>) -> Result<AddressInfo, String> {
+	let tip = state.chainstate.tip_height();
+
+	let address = state
+		.wallet
+		.generate_address(None, label.as_deref(), tip)
+		.map_err(|e| format!("failed to generate address: {e}"))?;
+
+	Ok(AddressInfo {
+		address,
+		pubkey: String::new(),
+	})
 }
 
 /// List wallet transactions with optional filters
+// Tauri commands receive owned Value from IPC deserialization
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
 pub fn list_transactions(
-    _state: State<'_, AppState>,
-    _filters: Option<serde_json::Value>,
-) -> Vec<WalletTx> {
-    vec![
-        WalletTx {
-            txid: "a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456".into(),
-            amount: 48_000_000_000,
-            confirmations: 142,
-            date: 1_742_900_000,
-            label: "Mining reward".into(),
-            tx_type: "mined".into(),
-            address: "i0c1qz7v5xe8k9f3j2h6m4wn0p5r7t8y2u3i4o6a9s0d".into(),
-        },
-        WalletTx {
-            txid: "b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef1234567a".into(),
-            amount: 100_000_000_000,
-            confirmations: 89,
-            date: 1_742_850_000,
-            label: String::new(),
-            tx_type: "received".into(),
-            address: "i0c1qw3e4r5t6y7u8i9o0p1a2s3d4f5g6h7j8k9l0z1x".into(),
-        },
-        WalletTx {
-            txid: "c3d4e5f6789012345678901234567890abcdef1234567890abcdef1234567ab2".into(),
-            amount: -25_000_000_000,
-            confirmations: 45,
-            date: 1_742_800_000,
-            label: "Payment to Alice".into(),
-            tx_type: "sent".into(),
-            address: "i0c1qa2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t".into(),
-        },
-        WalletTx {
-            txid: "d4e5f678901234567890abcdef1234567890abcdef1234567890abcdef12345c".into(),
-            amount: 48_000_000_000,
-            confirmations: 3,
-            date: 1_742_750_000,
-            label: "Mining reward".into(),
-            tx_type: "mined".into(),
-            address: "i0c1qz7v5xe8k9f3j2h6m4wn0p5r7t8y2u3i4o6a9s0d".into(),
-        },
-        WalletTx {
-            txid: "e5f6789012345678901234567890abcdef1234567890abcdef1234567890abcd".into(),
-            amount: 5_500_000_000,
-            confirmations: 0,
-            date: 1_742_740_000,
-            label: String::new(),
-            tx_type: "received".into(),
-            address: "i0c1qm9n8b7v6c5x4z3a2s1d0f9g8h7j6k5l4p3o2i1u".into(),
-        },
-    ]
+	state: State<'_, AppState>,
+	_filters: Option<serde_json::Value>,
+) -> Result<Vec<WalletTx>, String> {
+	let tip = state.chainstate.tip_height();
+
+	let txs = state
+		.wallet
+		.tracker_store
+		.list_txs_reverse(0, 100)
+		.map_err(|e| format!("failed to list transactions: {e}"))?;
+
+	let mut result = Vec::with_capacity(txs.len());
+	for (height, wallet_tx) in &txs {
+		for entry in &wallet_tx.entries {
+			// Address version: Ecdsa -> 0, Schnorr -> 2
+			// OutputType only has values 0 and 1, so * 2 can't overflow
+			#[allow(clippy::arithmetic_side_effects)]
+			let version = entry.output_type.as_u8() * 2;
+			let addr = Address {
+				version,
+				hash: entry.address_hash,
+			};
+			let address = addr.encode().map_err(|e| format!("{e:#}"))?;
+
+			// Detect coinbase: no entries are inputs
+			let any_input = wallet_tx.entries.iter().any(|e| e.is_input);
+			let tx_type = if entry.is_input {
+				"sent"
+			} else if !any_input {
+				"mined"
+			} else {
+				"received"
+			};
+
+			let confirmations = tip.saturating_sub(*height).saturating_add(1);
+
+			result.push(WalletTx {
+				txid: wallet_tx.txid.to_string(),
+				amount: entry.value,
+				confirmations,
+				date: u64::from(wallet_tx.timestamp),
+				label: String::new(),
+				tx_type: tx_type.to_string(),
+				address,
+			});
+		}
+	}
+
+	Ok(result)
 }
 
 /// Preview a send operation without broadcasting
-// Result kept: real implementation will fail (insufficient funds, invalid address, etc.)
-#[allow(clippy::unnecessary_wraps)]
+// Tauri commands receive owned String from IPC deserialization, &str is not applicable
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn preview_send(
-    _state: State<'_, AppState>,
-    _address: String,
-    _amount: u64,
-) -> Result<SendPreview, String> {
-    Ok(SendPreview {
-        fee: 1_000_000,
-        total: 25_001_000_000,
-        change: 1_209_559_000_000,
-        input_count: 2,
-        utxo_snapshot_hash: "mock_snapshot_hash_abc123".into(),
-    })
+pub fn preview_send(_state: State<'_, AppState>, _address: String, _amount: u64) -> Result<SendPreview, String> {
+	Err("send not yet implemented".into())
 }
 
 /// Broadcast a send transaction
-// Result kept: real implementation will fail (broadcast errors, signing errors, etc.)
-#[allow(clippy::unnecessary_wraps)]
+// Tauri commands receive owned String from IPC deserialization, &str is not applicable
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
 pub fn send_coins(
-    _state: State<'_, AppState>,
-    _address: String,
-    _amount: u64,
-    _utxo_snapshot_hash: String,
+	_state: State<'_, AppState>,
+	_address: String,
+	_amount: u64,
+	_utxo_snapshot_hash: String,
 ) -> Result<serde_json::Value, String> {
-    Ok(
-        serde_json::json!({ "txid": "f1e2d3c4b5a6978800112233445566778899aabbccddeeff0011223344556677" }),
-    )
+	Err("send not yet implemented".into())
 }
 
 /// Validate a destination address
 // Tauri commands receive owned String from IPC deserialization, &str is not applicable
 #[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn validate_address(_state: State<'_, AppState>, address: String) -> AddressValidation {
-    let valid = address.starts_with("i0c1q") && address.len() > 10;
-    AddressValidation {
-        valid,
-        is_mine: valid && address.contains("z7v5xe"),
-        label: if valid && address.contains("z7v5xe") {
-            "My main address".into()
-        } else {
-            String::new()
-        },
-    }
+pub fn validate_address(state: State<'_, AppState>, address: String) -> AddressValidation {
+	// Try v2 (bech32m) first
+	if let Ok(validation) = state.wallet.validate_address(&address)
+		&& validation.is_valid
+	{
+		return AddressValidation {
+			valid: true,
+			is_mine: validation.is_mine,
+			label: String::new(),
+		};
+	}
+
+	// Fall back to v1 base58check
+	if Address::decode_v1(&address).is_ok() {
+		return AddressValidation {
+			valid: true,
+			is_mine: false,
+			label: String::new(),
+		};
+	}
+
+	AddressValidation {
+		valid: false,
+		is_mine: false,
+		label: String::new(),
+	}
 }
 
 /// List all unspent outputs in the wallet
+// Tauri commands require owned State from IPC
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn list_unspent(_state: State<'_, AppState>) -> Vec<Utxo> {
-    vec![
-        Utxo {
-            txid: "a1b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef123456".into(),
-            vout: 0,
-            amount: 48_000_000_000,
-            address: "i0c1qz7v5xe8k9f3j2h6m4wn0p5r7t8y2u3i4o6a9s0d".into(),
-            confirmations: 142,
-        },
-        Utxo {
-            txid: "b2c3d4e5f6789012345678901234567890abcdef1234567890abcdef1234567a".into(),
-            vout: 1,
-            amount: 100_000_000_000,
-            address: "i0c1qw3e4r5t6y7u8i9o0p1a2s3d4f5g6h7j8k9l0z1x".into(),
-            confirmations: 89,
-        },
-    ]
+pub fn list_unspent(state: State<'_, AppState>) -> Result<Vec<Utxo>, String> {
+	let tip = state.chainstate.tip_height();
+
+	let unspent = state
+		.wallet
+		.tracker_store
+		.list_unspent()
+		.map_err(|e| format!("failed to list unspent: {e}"))?;
+
+	let mut result = Vec::with_capacity(unspent.len());
+	for (outpoint, utxo) in &unspent {
+		let confirmations = tip.saturating_sub(utxo.height).saturating_add(1);
+
+		// Skip immature coinbase (< 100 confirmations)
+		if utxo.is_coinbase && confirmations < 100 {
+			continue;
+		}
+
+		// Extract txid (first 32 bytes) and vout (next 4 bytes) from outpoint
+		let txid_bytes = outpoint.get(..32).ok_or("outpoint too short for txid")?;
+		let vout_bytes = outpoint.get(32..36).ok_or("outpoint too short for vout")?;
+
+		// txid is stored as raw bytes, display in reversed hex (block explorer convention)
+		let mut txid_str = String::with_capacity(64);
+		for byte in txid_bytes.iter().rev() {
+			use std::fmt::Write;
+			let _ = write!(txid_str, "{byte:02x}");
+		}
+
+		let vout = u32::from_le_bytes(vout_bytes.try_into().map_err(|_| "vout bytes not 4 bytes")?);
+
+		let amount = u64::try_from(utxo.tx_out.value).map_err(|e| format!("negative UTXO value: {e}"))?;
+
+		// Build address from the UTXO's address hash and output type
+		// OutputType only has values 0 and 1, so * 2 can't overflow
+		#[allow(clippy::arithmetic_side_effects)]
+		let version = utxo.output_type.as_u8() * 2;
+		let addr = Address {
+			version,
+			hash: utxo.address_hash,
+		};
+		let address = addr.encode().map_err(|e| format!("{e:#}"))?;
+
+		result.push(Utxo {
+			txid: txid_str,
+			vout,
+			amount,
+			address,
+			confirmations,
+		});
+	}
+
+	Ok(result)
 }
 
 /// Get general wallet metadata
-// const fn is not compatible with #[tauri::command]
-#[allow(clippy::missing_const_for_fn)]
+// Tauri commands require owned State from IPC
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn get_wallet_info(_state: State<'_, AppState>) -> WalletInfo {
-    WalletInfo {
-        encrypted: false,
-        locked: false,
-        address_count: 5,
-        key_count: 5,
-    }
+pub fn get_wallet_info(state: State<'_, AppState>) -> Result<WalletInfo, String> {
+	let tip = state.chainstate.tip_height();
+
+	let info = state
+		.wallet
+		.get_info(tip)
+		.map_err(|e| format!("failed to get wallet info: {e}"))?;
+
+	// total_keys is u64 from core but u32 in the response type
+	#[allow(clippy::cast_possible_truncation)] // key count realistically fits u32
+	let key_count = info.total_keys as u32;
+
+	Ok(WalletInfo {
+		encrypted: false,
+		locked: false,
+		address_count: key_count,
+		key_count,
+	})
 }

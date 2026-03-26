@@ -289,7 +289,7 @@ impl fmt::Display for ConnectionType {
 }
 
 /// Copy-friendly label for node state, avoiding String allocation under `DashMap` locks
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeStateLabel {
 	/// TCP connect in progress
 	Connecting,

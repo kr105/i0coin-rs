@@ -16,13 +16,26 @@ export const networkTotalsStore = writable<NetworkTotals>({
 
 export const connectionCount = derived(networkInfoStore, ($n) => $n.connections_in + $n.connections_out);
 
+let pollInterval: ReturnType<typeof setInterval> | null = null;
+
+async function refresh() {
+  try {
+    const [peers, info, totals] = await Promise.all([
+      getPeerInfo(),
+      getNetworkInfo(),
+      getNetworkTotals(),
+    ]);
+    peersStore.set(peers);
+    networkInfoStore.set(info);
+    networkTotalsStore.set(totals);
+  } catch {
+    // Backend not ready yet
+  }
+}
+
 export async function initPeersStore() {
-  const [peers, info, totals] = await Promise.all([
-    getPeerInfo(),
-    getNetworkInfo(),
-    getNetworkTotals(),
-  ]);
-  peersStore.set(peers);
-  networkInfoStore.set(info);
-  networkTotalsStore.set(totals);
+  await refresh();
+  if (!pollInterval) {
+    pollInterval = setInterval(refresh, 5000);
+  }
 }

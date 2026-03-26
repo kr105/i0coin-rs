@@ -1,77 +1,99 @@
 use tauri::State;
 
+use i0coin_core::consensus::v1::difficulty::compact_to_difficulty;
+use i0coin_core::nodes::{ConnectionType, NodeStateLabel};
+
 use crate::state::{AppState, BlockchainInfo, MempoolInfo, NetworkInfo, NetworkTotals, PeerInfo};
 
 /// Get current blockchain state
+// Tauri commands require owned State
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn get_blockchain_info(_state: State<'_, AppState>) -> BlockchainInfo {
-    BlockchainInfo {
-        blocks: 4_695_123,
-        best_hash: "0000000000000a1b2c3d4e5f6789012345678901234567890abcdef12345678".into(),
-        difficulty: 1_234_567.89,
-        sync_progress: 0.9847,
-        chain: "main".into(),
-        version: "0.1.0".into(),
-    }
+pub fn get_blockchain_info(state: State<'_, AppState>) -> BlockchainInfo {
+	let blocks = state.chainstate.tip_height();
+	let best_hash = format!("{}", state.chainstate.tip());
+
+	let header_store = state.node_manager.header_store.read();
+	let difficulty = compact_to_difficulty(header_store.tip_bits());
+	let (_, best_header_height, _) = header_store.best_tip();
+	drop(header_store);
+
+	#[allow(clippy::float_arithmetic)] // sync progress is inherently fractional
+	let sync_progress = if best_header_height == 0 {
+		0.0
+	} else {
+		f64::from(blocks) / f64::from(best_header_height)
+	};
+
+	BlockchainInfo {
+		blocks: u64::from(blocks),
+		best_hash,
+		difficulty,
+		sync_progress,
+		chain: "main".into(),
+		version: env!("CARGO_PKG_VERSION").into(),
+	}
 }
 
 /// Get network connectivity info
+// Tauri commands require owned State
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn get_network_info(_state: State<'_, AppState>) -> NetworkInfo {
-    NetworkInfo {
-        connections_in: 3,
-        connections_out: 8,
-        version: "0.1.0".into(),
-        subversion: "/i0coin-rs:0.1.0/".into(),
-    }
+pub fn get_network_info(state: State<'_, AppState>) -> NetworkInfo {
+	let (node_stats, _) = state.node_manager.get_snapshot();
+
+	#[allow(clippy::cast_possible_truncation)] // peer counts will never exceed u32
+	NetworkInfo {
+		connections_in: node_stats.incoming as u32,
+		connections_out: node_stats.outgoing as u32,
+		version: env!("CARGO_PKG_VERSION").into(),
+		subversion: format!("/i0coin-rs:{}/", env!("CARGO_PKG_VERSION")),
+	}
 }
 
 /// Get mempool statistics
-// const fn is not compatible with #[tauri::command]
-#[allow(clippy::missing_const_for_fn)]
 #[tauri::command]
-pub fn get_mempool_info(_state: State<'_, AppState>) -> MempoolInfo {
-    MempoolInfo {
-        size: 42,
-        bytes: 156_800,
-    }
+pub async fn get_mempool_info(state: State<'_, AppState>) -> Result<MempoolInfo, String> {
+	let mempool_stats = state.mempool.read().await.get_stats();
+	#[allow(clippy::cast_possible_truncation)] // mempool count and size fit in u32/u64
+	Ok(MempoolInfo {
+		size: mempool_stats.count as u32,
+		bytes: mempool_stats.total_size as u64,
+	})
 }
 
 /// List connected peers
+// Tauri commands require owned State
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn get_peer_info(_state: State<'_, AppState>) -> Vec<PeerInfo> {
-    vec![
-        PeerInfo {
-            addr: "192.168.1.100:7333".into(),
-            subver: "/i0coin:0.10.4/".into(),
-            ping: 0.045,
-            blocks: 4_695_120,
-            inbound: false,
-        },
-        PeerInfo {
-            addr: "10.0.0.50:7333".into(),
-            subver: "/i0coin:0.10.4/".into(),
-            ping: 0.123,
-            blocks: 4_695_123,
-            inbound: true,
-        },
-        PeerInfo {
-            addr: "203.0.113.42:7333".into(),
-            subver: "/i0coin-rs:0.1.0/".into(),
-            ping: 0.089,
-            blocks: 4_695_122,
-            inbound: false,
-        },
-    ]
+pub fn get_peer_info(state: State<'_, AppState>) -> Vec<PeerInfo> {
+	let (_, snapshots) = state.node_manager.get_snapshot();
+
+	snapshots
+		.into_iter()
+		.filter(|s| s.state_label == NodeStateLabel::Connected)
+		.map(|s| {
+			#[allow(clippy::cast_sign_loss)] // height clamped to >= 0
+			let block_height = s.height.max(0) as u64;
+			PeerInfo {
+				addr: format!("{}:{}", s.address, s.port),
+				subver: s.user_agent,
+				ping: 0.0,
+				blocks: block_height,
+				inbound: s.connection_type == ConnectionType::Incoming,
+			}
+		})
+		.collect()
 }
 
 /// Get cumulative network bandwidth totals
+// Not tracked in core yet, return zeros
 // const fn is not compatible with #[tauri::command]
 #[allow(clippy::missing_const_for_fn)]
 #[tauri::command]
 pub fn get_network_totals(_state: State<'_, AppState>) -> NetworkTotals {
-    NetworkTotals {
-        total_bytes_in: 524_288_000,
-        total_bytes_out: 134_217_728,
-    }
+	NetworkTotals {
+		total_bytes_in: 0,
+		total_bytes_out: 0,
+	}
 }
