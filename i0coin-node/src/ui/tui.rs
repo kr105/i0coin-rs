@@ -234,6 +234,7 @@ fn draw(
 					None
 				},
 				difficulty_algo,
+				rss_mb: get_rss_mb(),
 			};
 			tab_overview::render(frame, main_chunks[1], &data);
 		}
@@ -314,6 +315,11 @@ pub fn format_number(n: u32) -> String {
 		result.push(c);
 	}
 	result.chars().rev().collect()
+}
+
+/// Returns the current process RSS (resident set size) in megabytes
+fn get_rss_mb() -> u64 {
+	memory_stats::memory_stats().map_or(0, |s| s.physical_mem as u64 / (1024 * 1024))
 }
 
 /// Builds an ASCII progress bar like "████████░░░░"

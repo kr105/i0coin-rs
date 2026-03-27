@@ -115,8 +115,8 @@ impl ChainState {
 	#[allow(clippy::missing_panics_doc)] // unwrap is after a length check, can't panic
 	pub fn open(datadir: &Path, script_verify_height: u32, profile: Arc<ConsensusProfile>) -> Result<Self> {
 		let db_path = datadir.join("chainstate.redb");
-		// 64 MiB cache for the UTXO B-tree -- biggest win during IBD
-		let db = crate::storage::open_or_recreate_db_with_cache(&db_path, Some(64 * 1024 * 1024))?;
+		// 256 MiB cache for the UTXO B-tree -- biggest win during IBD
+		let db = crate::storage::open_or_recreate_db_with_cache(&db_path, Some(256 * 1024 * 1024))?;
 
 		// Ensure all tables exist
 		let txn = db
@@ -205,6 +205,11 @@ impl ChainState {
 		self.ibd.store(ibd, Ordering::Relaxed);
 	}
 
+	/// Returns whether IBD mode is currently active
+	pub fn is_ibd(&self) -> bool {
+		self.ibd.load(Ordering::Relaxed)
+	}
+
 	/// Forces a durable write to the chainstate database
 	///
 	/// Opens and commits a no-op transaction with `Durability::Immediate`,
@@ -228,19 +233,127 @@ impl ChainState {
 	/// and adds outputs to the UTXO set. Updates the chain tip on success
 	#[allow(clippy::too_many_lines)] // sequential validation steps, splitting would hurt readability
 	pub fn connect_block(&self, block: &Block, height: u32, block_hash: &Hash256) -> Result<()> {
-		let current_height = self.tip.read().1;
-		if height != current_height.saturating_add(1) {
-			anyhow::bail!(
-				"connect_block: expected height {} but got {height}",
-				current_height.saturating_add(1)
+		self.connect_blocks(&[(block, height, block_hash)])
+	}
+
+	/// Connects a batch of blocks to the chainstate in a single redb transaction
+	///
+	/// Each block's UTXO changes are visible to subsequent blocks in the
+	/// batch (same open table). Undo data is written to flat files per-block
+	/// but the undo index and META tip update happen in the shared transaction.
+	/// One commit at the end amortizes redb's WAL overhead across the batch
+	#[allow(clippy::too_many_lines)] // sequential validation steps, splitting would hurt readability
+	pub fn connect_blocks(&self, blocks: &[(&Block, u32, &Hash256)]) -> Result<()> {
+		if blocks.is_empty() {
+			return Ok(());
+		}
+
+		let mut expected_height = self.tip.read().1.saturating_add(1);
+		for &(block, height, _) in blocks {
+			if height != expected_height {
+				anyhow::bail!("connect_blocks: expected height {expected_height} but got {height}");
+			}
+			anyhow::ensure!(
+				!block.transactions.is_empty(),
+				"block at height {height} has no transactions (missing coinbase)"
+			);
+			expected_height = height.saturating_add(1);
+		}
+
+		let t_start = std::time::Instant::now();
+
+		let mut txn = self
+			.db
+			.begin_write()
+			.context("failed to begin write txn for connect_blocks")?;
+		if self.ibd.load(Ordering::Relaxed) {
+			txn.set_durability(Durability::None)
+				.context("failed to set durability to None")?;
+		}
+
+		let mut last_hash = Hash256::ZERO;
+		let mut last_height = 0u32;
+
+		{
+			let mut utxo_table = txn
+				.open_table(UTXO_SET)
+				.context("failed to open utxos table")?;
+			let mut undo_table = txn
+				.open_table(UNDO_INDEX)
+				.context("failed to open undo_index table")?;
+
+			for &(block, height, block_hash) in blocks {
+				let block_undo = self.process_block(
+					&mut utxo_table,
+					&mut undo_table,
+					block,
+					height,
+					block_hash,
+				)?;
+
+				if !block_undo.tx_undos.is_empty() {
+					let loc = self
+						.undo_store
+						.store_undo_to_file(block_hash, &block_undo)
+						.context("failed to write block undo data to flat file")?;
+					undo_table
+						.insert(&loc.hash, (loc.file_number, loc.offset, loc.size))
+						.context("failed to insert undo index entry")?;
+				}
+
+				last_hash = *block_hash;
+				last_height = height;
+			}
+		}
+
+		// Update tip once for the final block in the batch
+		{
+			let mut meta_table = txn
+				.open_table(META)
+				.context("failed to open meta table for tip update")?;
+			meta_table
+				.insert(TIP_KEY, last_hash.as_bytes().as_slice())
+				.context("failed to update chain tip")?;
+			meta_table
+				.insert(TIP_HEIGHT_KEY, last_height.to_le_bytes().as_slice())
+				.context("failed to update chain tip height")?;
+		}
+
+		let t_pre_commit = t_start.elapsed();
+		txn.commit().context("failed to commit connect_blocks")?;
+		let t_total = t_start.elapsed();
+
+		*self.tip.write() = (last_hash, last_height);
+
+		if blocks.len() > 1 {
+			#[allow(clippy::arithmetic_side_effects)] // monotonic timing
+			let commit_us = t_total.as_micros() - t_pre_commit.as_micros();
+			debug!(
+				count = blocks.len(),
+				tip = last_height,
+				total_ms = t_total.as_millis(),
+				commit_ms = commit_us / 1000,
+				"batch connect_blocks"
 			);
 		}
 
-		anyhow::ensure!(
-			!block.transactions.is_empty(),
-			"block has no transactions (missing coinbase)"
-		);
+		Ok(())
+	}
 
+	/// Processes a single block's UTXO changes within an open transaction
+	///
+	/// Spends inputs, inserts outputs, verifies scripts and coinbase value.
+	/// Returns the undo data for the block. The caller is responsible for
+	/// persisting the undo data and committing the transaction
+	#[allow(clippy::too_many_lines)] // sequential validation, splitting obscures the flow
+	fn process_block(
+		&self,
+		utxo_table: &mut Table<&[u8; 36], &[u8]>,
+		_undo_table: &mut Table<&[u8; HASH_LEN], (u16, u32, u32)>,
+		block: &Block,
+		height: u32,
+		block_hash: &Hash256,
+	) -> Result<BlockUndo> {
 		let mut block_undo = BlockUndo { tx_undos: Vec::new() };
 		let mut total_fees: i64 = 0;
 		let mut total_inputs: usize = 0;
@@ -249,128 +362,103 @@ impl ChainState {
 		let mut total_output_value: i64 = 0;
 		let mut scripts_verified: usize = 0;
 
-		let mut txn = self
-			.db
-			.begin_write()
-			.context("failed to begin write txn for connect_block")?;
-		if self.ibd.load(Ordering::Relaxed) {
-			txn.set_durability(Durability::None)
-				.context("failed to set durability to None")?;
-		}
+		for tx in &block.transactions {
+			let txid = tx.txid();
 
-		{
-			let mut utxo_table = txn
-				.open_table(UTXO_SET)
-				.context("failed to open utxos table for connect_block")?;
-
-			for tx in &block.transactions {
-				let txid = tx.txid();
-
-				if tx.is_coinbase() {
-					insert_outputs(&mut utxo_table, &txid, tx.vout(), height, true)?;
-					total_outputs = total_outputs.saturating_add(tx.vout().len());
-					for output in tx.vout() {
-						total_output_value = total_output_value.saturating_add(output.value);
-					}
-				} else {
-					anyhow::ensure!(!tx.vin().is_empty(), "non-coinbase transaction {txid} has no inputs");
-
-					// Process non-coinbase transaction
-					let mut tx_undo = TxUndo {
-						spent_outputs: Vec::with_capacity(tx.vin().len()),
-					};
-					let mut input_sum: i64 = 0;
-
-					// Spend inputs
-					for input in tx.vin() {
-						let key = outpoint_to_key(&input.prev_output);
-						let coin_guard = utxo_table.get(&key).context("failed to look up utxo")?.ok_or_else(|| {
-							anyhow::anyhow!(
-								"input references missing utxo: {}:{}",
-								input.prev_output.txid,
-								input.prev_output.index
-							)
-						})?;
-
-						let coin = Coin::from_bytes(coin_guard.value()).context("failed to deserialize utxo coin")?;
-						drop(coin_guard);
-
-						// Check coinbase maturity
-						if coin.is_coinbase {
-							let confirmations = height.saturating_sub(coin.height);
-							if confirmations < COINBASE_MATURITY {
-								anyhow::bail!(
-									"coinbase output not mature: {confirmations} confirmations, need {COINBASE_MATURITY}"
-								);
-							}
-						}
-
-						input_sum = input_sum
-							.checked_add(coin.tx_out.value)
-							.ok_or_else(|| anyhow::anyhow!("input value sum overflow"))?;
-
-						tx_undo.spent_outputs.push(coin);
-
-						// Remove from UTXO set
-						utxo_table.remove(&key).context("failed to remove spent utxo")?;
-					}
-
-					// Verify scripts for all inputs in parallel
-					if height > self.script_verify_height {
-						let txid_display = txid;
-						tx_undo
-							.spent_outputs
-							.par_iter()
-							.enumerate()
-							.try_for_each(|(input_idx, coin)| {
-								// spent_outputs has exactly tx.vin().len() entries, so input_idx is always valid
-								#[allow(clippy::indexing_slicing)]
-								self.profile
-									.script_config
-									.verify_script(
-										&tx.vin()[input_idx].script_sig,
-										&coin.tx_out.script_pubkey,
-										tx,
-										input_idx,
-										height,
-									)
-									.map_err(|e| {
-										anyhow::anyhow!(
-											"script verification failed for input {input_idx} of tx {txid_display}: {e}"
-										)
-									})
-							})?;
-						scripts_verified = scripts_verified.saturating_add(tx.vin().len());
-					}
-
-					// Sum outputs
-					let mut output_sum: i64 = 0;
-					for output in tx.vout() {
-						output_sum = output_sum
-							.checked_add(output.value)
-							.ok_or_else(|| anyhow::anyhow!("output value sum overflow"))?;
-					}
-
-					total_inputs = total_inputs.saturating_add(tx.vin().len());
-					total_outputs = total_outputs.saturating_add(tx.vout().len());
-					total_input_value = total_input_value.saturating_add(input_sum);
-					total_output_value = total_output_value.saturating_add(output_sum);
-
-					if output_sum > input_sum {
-						anyhow::bail!("tx {txid} outputs ({output_sum}) exceed inputs ({input_sum})");
-					}
-
-					// checked_sub is safe since we verified output_sum <= input_sum
-					#[allow(clippy::arithmetic_side_effects)]
-					let fee = input_sum - output_sum;
-					total_fees = total_fees
-						.checked_add(fee)
-						.ok_or_else(|| anyhow::anyhow!("total fee overflow"))?;
-
-					insert_outputs(&mut utxo_table, &txid, tx.vout(), height, false)?;
-
-					block_undo.tx_undos.push(tx_undo);
+			if tx.is_coinbase() {
+				insert_outputs(utxo_table, &txid, tx.vout(), height, true)?;
+				total_outputs = total_outputs.saturating_add(tx.vout().len());
+				for output in tx.vout() {
+					total_output_value = total_output_value.saturating_add(output.value);
 				}
+			} else {
+				anyhow::ensure!(!tx.vin().is_empty(), "non-coinbase transaction {txid} has no inputs");
+
+				let mut tx_undo = TxUndo {
+					spent_outputs: Vec::with_capacity(tx.vin().len()),
+				};
+				let mut input_sum: i64 = 0;
+
+				for input in tx.vin() {
+					let key = outpoint_to_key(&input.prev_output);
+					let coin_guard = utxo_table.get(&key).context("failed to look up utxo")?.ok_or_else(|| {
+						anyhow::anyhow!(
+							"input references missing utxo: {}:{}",
+							input.prev_output.txid,
+							input.prev_output.index
+						)
+					})?;
+
+					let coin = Coin::from_bytes(coin_guard.value()).context("failed to deserialize utxo coin")?;
+					drop(coin_guard);
+
+					if coin.is_coinbase {
+						let confirmations = height.saturating_sub(coin.height);
+						if confirmations < COINBASE_MATURITY {
+							anyhow::bail!(
+								"coinbase output not mature: {confirmations} confirmations, need {COINBASE_MATURITY}"
+							);
+						}
+					}
+
+					input_sum = input_sum
+						.checked_add(coin.tx_out.value)
+						.ok_or_else(|| anyhow::anyhow!("input value sum overflow"))?;
+
+					tx_undo.spent_outputs.push(coin);
+					utxo_table.remove(&key).context("failed to remove spent utxo")?;
+				}
+
+				if height > self.script_verify_height {
+					let txid_display = txid;
+					tx_undo
+						.spent_outputs
+						.par_iter()
+						.enumerate()
+						.try_for_each(|(input_idx, coin)| {
+							#[allow(clippy::indexing_slicing)] // spent_outputs has exactly vin().len() entries
+							self.profile
+								.script_config
+								.verify_script(
+									&tx.vin()[input_idx].script_sig,
+									&coin.tx_out.script_pubkey,
+									tx,
+									input_idx,
+									height,
+								)
+								.map_err(|e| {
+									anyhow::anyhow!(
+										"script verification failed for input {input_idx} of tx {txid_display}: {e}"
+									)
+								})
+						})?;
+					scripts_verified = scripts_verified.saturating_add(tx.vin().len());
+				}
+
+				let mut output_sum: i64 = 0;
+				for output in tx.vout() {
+					output_sum = output_sum
+						.checked_add(output.value)
+						.ok_or_else(|| anyhow::anyhow!("output value sum overflow"))?;
+				}
+
+				total_inputs = total_inputs.saturating_add(tx.vin().len());
+				total_outputs = total_outputs.saturating_add(tx.vout().len());
+				total_input_value = total_input_value.saturating_add(input_sum);
+				total_output_value = total_output_value.saturating_add(output_sum);
+
+				if output_sum > input_sum {
+					anyhow::bail!("tx {txid} outputs ({output_sum}) exceed inputs ({input_sum})");
+				}
+
+				#[allow(clippy::arithmetic_side_effects)] // verified output_sum <= input_sum
+				let fee = input_sum - output_sum;
+				total_fees = total_fees
+					.checked_add(fee)
+					.ok_or_else(|| anyhow::anyhow!("total fee overflow"))?;
+
+				insert_outputs(utxo_table, &txid, tx.vout(), height, false)?;
+				block_undo.tx_undos.push(tx_undo);
 			}
 		}
 
@@ -395,42 +483,6 @@ impl ChainState {
 			}
 		}
 
-		// Store undo data and write index entry in the same redb transaction.
-		// Note: the flat file write happens before the redb commit. On crash
-		// between the two, orphaned bytes in the flat file are harmless --
-		// verify_or_clear_index tolerates files larger than the index expects
-		if !block_undo.tx_undos.is_empty() {
-			let loc = self
-				.undo_store
-				.store_undo_to_file(block_hash, &block_undo)
-				.context("failed to write block undo data to flat file")?;
-
-			// Write undo index inside the same redb transaction for crash safety
-			let mut undo_table = txn
-				.open_table(UNDO_INDEX)
-				.context("failed to open undo_index for connect_block")?;
-			undo_table
-				.insert(&loc.hash, (loc.file_number, loc.offset, loc.size))
-				.context("failed to insert undo index entry")?;
-		}
-
-		// Update tip in META
-		{
-			let mut meta_table = txn
-				.open_table(META)
-				.context("failed to open meta table for tip update")?;
-			meta_table
-				.insert(TIP_KEY, block_hash.as_bytes().as_slice())
-				.context("failed to update chain tip")?;
-			meta_table
-				.insert(TIP_HEIGHT_KEY, height.to_le_bytes().as_slice())
-				.context("failed to update chain tip height")?;
-		}
-
-		txn.commit().context("failed to commit connect_block")?;
-
-		*self.tip.write() = (*block_hash, height);
-
 		debug!(
 			height,
 			hash = %block_hash,
@@ -441,10 +493,10 @@ impl ChainState {
 			output_i0c = %format_coins(total_output_value),
 			fees_i0c = %format_coins(total_fees),
 			scripts_verified,
-			"Connected block"
+			"connected block"
 		);
 
-		Ok(())
+		Ok(block_undo)
 	}
 
 	/// Disconnects a block from the chain, restoring the UTXO set

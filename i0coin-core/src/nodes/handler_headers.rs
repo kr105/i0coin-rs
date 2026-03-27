@@ -141,13 +141,17 @@ pub(super) async fn handle_headers(
 	let in_ibd = node_manager.is_in_ibd();
 
 	let start = tokio::time::Instant::now();
-	let (batch, locator, need_reorg) = {
+	let (added, locator, need_reorg) = {
 		let mut store = node_manager.header_store.write();
+		let tip_before = store.height();
 		let result = store.validate_and_commit(&headers);
 		let elapsed_ms = start.elapsed().as_millis();
 
-		let (batch, need_reorg) = match result {
-			Ok(b) => (b, false),
+		let (added, need_reorg) = match result {
+			Ok(()) => {
+				let added = store.height().saturating_sub(tip_before);
+				(added, false)
+			}
 			Err(e) => {
 				// Batch validation failed -- try accept_header individually (fork headers)
 				if in_ibd {
@@ -188,7 +192,7 @@ pub(super) async fn handle_headers(
 					warn!(peer = %address, error = %e, "failed to add headers, ignoring batch");
 				}
 
-				(Vec::new(), need_reorg)
+				(0, need_reorg)
 			}
 		};
 
@@ -200,7 +204,7 @@ pub(super) async fn handle_headers(
 		// AuxPoW headers are much larger than 80 bytes and the peer caps at 4MB.
 		// We approximate by checking if payload_len >= 4MB
 		let batch_looks_full = !had_discards && (msg_count == MAX_HEADERS_PER_MSG || payload.len() >= 4 * 1024 * 1024);
-		let locator = if batch_looks_full && !batch.is_empty() {
+		let locator = if batch_looks_full && added > 0 {
 			Some(store.build_locator())
 		} else {
 			None
@@ -209,10 +213,10 @@ pub(super) async fn handle_headers(
 		let tip_height = store.height();
 		drop(store);
 
-		if !batch.is_empty() {
+		if added > 0 {
 			info!(
 				received = count,
-				added = batch.len(),
+				added,
 				tip = tip_height,
 				elapsed_ms = start.elapsed().as_millis(),
 				peer = %address,
@@ -220,10 +224,10 @@ pub(super) async fn handle_headers(
 			);
 		}
 
-		(batch, locator, need_reorg)
+		(added, locator, need_reorg)
 	};
 
-	if !batch.is_empty() {
+	if added > 0 {
 		node_manager.refresh_chain_cache();
 	}
 
@@ -236,8 +240,7 @@ pub(super) async fn handle_headers(
 		node.height = tip;
 	}
 
-	// Request more headers before persisting so the next batch arrives
-	// while we're writing to disk
+	// Request more headers so the next batch arrives while we process this one
 	if let Some(locator) = locator {
 		let excluded = node_manager
 			.nodes
@@ -256,14 +259,6 @@ pub(super) async fn handle_headers(
 			}
 
 			debug!(peer = %address, "requesting more headers");
-		}
-	}
-
-	// Persist to redb outside the write lock -- headers are cheap to re-fetch on crash
-	if !batch.is_empty() {
-		let persist_result = node_manager.header_store.read().persist_batch(&batch);
-		if let Err(e) = persist_result {
-			error!(peer = %address, error = %e, "failed to persist headers to disk");
 		}
 	}
 
@@ -437,13 +432,17 @@ pub(super) async fn handle_headers_v2(
 	let in_ibd = node_manager.is_in_ibd();
 
 	let start = tokio::time::Instant::now();
-	let (batch, locator, need_reorg) = {
+	let (added, locator, need_reorg) = {
 		let mut store = node_manager.header_store.write();
+		let tip_before = store.height();
 		let result = store.validate_and_commit(&headers);
 		let elapsed_ms = start.elapsed().as_millis();
 
-		let (batch, need_reorg) = match result {
-			Ok(b) => (b, false),
+		let (added, need_reorg) = match result {
+			Ok(()) => {
+				let added = store.height().saturating_sub(tip_before);
+				(added, false)
+			}
 			Err(e) => {
 				if in_ibd {
 					warn!(peer = %address, error = %e, elapsed_ms, "headers2 batch validation failed during IBD");
@@ -483,12 +482,12 @@ pub(super) async fn handle_headers_v2(
 					warn!(peer = %address, error = %e, "failed to add v2 headers, ignoring batch");
 				}
 
-				(Vec::new(), need_reorg)
+				(0, need_reorg)
 			}
 		};
 
 		let batch_looks_full = count == MAX_HEADERS_V2_PER_MSG;
-		let locator = if batch_looks_full && !batch.is_empty() {
+		let locator = if batch_looks_full && added > 0 {
 			Some(store.build_locator())
 		} else {
 			None
@@ -497,10 +496,10 @@ pub(super) async fn handle_headers_v2(
 		let tip_height = store.height();
 		drop(store);
 
-		if !batch.is_empty() {
+		if added > 0 {
 			info!(
 				received = count,
-				added = batch.len(),
+				added,
 				tip = tip_height,
 				elapsed_ms = start.elapsed().as_millis(),
 				peer = %address,
@@ -508,10 +507,10 @@ pub(super) async fn handle_headers_v2(
 			);
 		}
 
-		(batch, locator, need_reorg)
+		(added, locator, need_reorg)
 	};
 
-	if !batch.is_empty() {
+	if added > 0 {
 		node_manager.refresh_chain_cache();
 	}
 
@@ -541,13 +540,6 @@ pub(super) async fn handle_headers_v2(
 			}
 
 			debug!(peer = %address, "requesting more headers after headers2");
-		}
-	}
-
-	if !batch.is_empty() {
-		let persist_result = node_manager.header_store.read().persist_batch(&batch);
-		if let Err(e) = persist_result {
-			error!(peer = %address, error = %e, "failed to persist v2 headers to disk");
 		}
 	}
 

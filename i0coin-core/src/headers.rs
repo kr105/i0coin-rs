@@ -29,7 +29,7 @@ const MAX_FORK_HEADERS: usize = 10_000;
 const MAX_FORK_AGE: u32 = 1_000;
 
 /// Number of headers kept in the LRU cache when a backend is present
-const HEADER_LRU_CAPACITY: usize = 5_000;
+const HEADER_LRU_CAPACITY: usize = 100_000;
 
 /// Pre-computed `NonZeroUsize` for the LRU capacity, avoids repeated construction
 const HEADER_LRU_CAP: NonZeroUsize = {
@@ -730,37 +730,37 @@ impl HeaderStore {
 		Ok(added)
 	}
 
-	/// Validates and commits headers to in-memory state, returning the batch
-	/// for external persistence
+	/// Validates, persists to disk, and commits headers to in-memory state
 	///
-	/// Unlike `add_headers`, this commits to memory immediately without persisting.
-	/// The caller is responsible for calling `persist_batch` afterward. This
-	/// allows releasing locks between commit and persist for better concurrency
-	pub fn validate_and_commit(&mut self, headers: &[BlockHeader]) -> Result<Vec<(Hash256, BlockHeader, u32, U256)>> {
+	/// Persistence and active chain update happen atomically in a single
+	/// redb transaction so a crash cannot leave `ACTIVE_CHAIN` referencing
+	/// headers that are missing from the HEADERS table
+	pub fn validate_and_commit(&mut self, headers: &[BlockHeader]) -> Result<()> {
 		let validated = self.validate_batch(headers)?;
 
 		if validated.is_empty() {
-			return Ok(Vec::new());
+			return Ok(());
 		}
 
-		let batch: Vec<(Hash256, BlockHeader, u32, U256)> = validated
-			.iter()
-			.map(|&(hash, header, height, chainwork)| (hash, header.clone(), height, chainwork))
-			.collect();
+		// Persist headers and active chain atomically before updating memory.
+		// If the process dies after disk write but before memory update, the
+		// next startup reloads from disk and memory is rebuilt correctly
+		if let Some(ref be) = self.backend {
+			let persist_batch: Vec<(Hash256, BlockHeader, u32, U256)> = validated
+				.iter()
+				.map(|&(hash, header, height, chainwork)| (hash, header.clone(), height, chainwork))
+				.collect();
+			let active_entries: Vec<(u32, Hash256)> =
+				validated.iter().map(|&(hash, _, height, _)| (height, hash)).collect();
+			be.persist_and_activate(&persist_batch, &active_entries)
+				.context("failed to persist headers and active chain")?;
+		}
+
 		for (hash, header, height, chainwork) in &validated {
 			self.commit_to_memory(*hash, header, *height, *chainwork);
 		}
 
-		// Batch-write active chain entries
-		if let Some(ref be) = self.backend {
-			let active_entries: Vec<(u32, Hash256)> =
-				validated.iter().map(|&(hash, _, height, _)| (height, hash)).collect();
-			if let Err(e) = be.set_active_hashes(&active_entries) {
-				error!(error = %e, "failed to persist active chain batch in validate_and_commit");
-			}
-		}
-
-		Ok(batch)
+		Ok(())
 	}
 
 	/// Validates a batch of headers without modifying state

@@ -331,6 +331,17 @@ impl HeaderStoreBackend for FailingBackend {
 		Ok(())
 	}
 
+	fn persist_and_activate(
+		&self,
+		_headers: &[(Hash256, BlockHeader, u32, U256)],
+		_active: &[(u32, Hash256)],
+	) -> Result<()> {
+		if self.should_fail.load(Ordering::Relaxed) {
+			bail!("simulated persist_and_activate failure");
+		}
+		Ok(())
+	}
+
 	fn truncate_active_chain(&self, _new_len: u32) -> Result<()> {
 		Ok(())
 	}

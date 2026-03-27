@@ -339,6 +339,41 @@ impl HeaderStoreBackend for RedbHeaderStore {
 		Ok(())
 	}
 
+	fn persist_and_activate(
+		&self,
+		headers: &[(Hash256, BlockHeader, u32, U256)],
+		active: &[(u32, Hash256)],
+	) -> Result<()> {
+		if headers.is_empty() && active.is_empty() {
+			return Ok(());
+		}
+
+		let txn = self
+			.db
+			.begin_write()
+			.context("failed to begin write txn for persist_and_activate")?;
+		{
+			let mut header_table = txn.open_table(HEADERS).context("failed to open headers table")?;
+			for (hash, header, height, chainwork) in headers {
+				let entry = encode_entry(header, *height, *chainwork);
+				header_table
+					.insert(hash.as_bytes(), entry.as_slice())
+					.context("failed to insert header")?;
+			}
+
+			let mut active_table = txn
+				.open_table(ACTIVE_CHAIN)
+				.context("failed to open active_chain table")?;
+			for (height, hash) in active {
+				active_table
+					.insert(*height, hash.as_bytes())
+					.context("failed to insert active chain hash")?;
+			}
+		}
+		txn.commit().context("failed to commit persist_and_activate")?;
+		Ok(())
+	}
+
 	fn truncate_active_chain(&self, new_len: u32) -> Result<()> {
 		let txn = self
 			.db

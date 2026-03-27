@@ -38,6 +38,8 @@ pub struct OverviewData<'a> {
 	pub last_block_tx_count: Option<usize>,
 	/// Name of the active difficulty algorithm
 	pub difficulty_algo: &'static str,
+	/// Current process RSS in megabytes
+	pub rss_mb: u64,
 }
 
 /// Renders the overview tab with a 2x2 stats grid
@@ -110,6 +112,10 @@ fn render_network(frame: &mut Frame, area: Rect, data: &OverviewData) {
 			} else {
 				Span::styled("Closed", Style::default().fg(Color::Red))
 			},
+		]),
+		Line::from(vec![
+			Span::styled("Memory: ", Style::default().fg(Color::Gray)),
+			Span::styled(format!("{} MB", data.rss_mb), Style::default().fg(Color::White)),
 		]),
 	];
 

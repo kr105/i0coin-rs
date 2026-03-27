@@ -47,6 +47,14 @@ pub trait HeaderStoreBackend: Send + Sync {
 	/// Sets active chain hashes for a batch of heights in a single transaction
 	fn set_active_hashes(&self, entries: &[(u32, Hash256)]) -> Result<()>;
 
+	/// Persists headers and activates them atomically in a single transaction.
+	/// If the process dies mid-write, either both or neither are visible on reload
+	fn persist_and_activate(
+		&self,
+		headers: &[(Hash256, BlockHeader, u32, U256)],
+		active: &[(u32, Hash256)],
+	) -> Result<()>;
+
 	/// Removes all active chain entries at height >= `new_len`
 	fn truncate_active_chain(&self, new_len: u32) -> Result<()>;
 

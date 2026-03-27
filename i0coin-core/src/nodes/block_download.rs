@@ -21,7 +21,7 @@ use crate::types::block::Block;
 use crate::types::hash::Hash256;
 
 /// Maximum blocks in flight across all peers
-const WINDOW_SIZE: usize = 128;
+const WINDOW_SIZE: usize = 512;
 
 /// Maximum blocks in flight per individual peer
 const PER_PEER_LIMIT: usize = 48;
@@ -87,7 +87,7 @@ pub struct BlockDownloadManager {
 	/// Next chain height to request
 	pub next_height: u32,
 	/// Blocks waiting to be connected in order, keyed by height
-	pub pending_blocks: BTreeMap<u32, (Hash256, Block, Vec<u8>)>,
+	pub pending_blocks: BTreeMap<u32, (Hash256, Block)>,
 	/// Next height that needs to be connected to the chainstate
 	pub next_connect_height: u32,
 	/// Last peer that failed to deliver the gap block (for rotation)
@@ -102,7 +102,11 @@ pub struct BlockDownloadManager {
 	tip_height_tx: watch::Sender<u32>,
 	/// Channel to notify the wallet of block connect/disconnect events
 	wallet_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>,
-	/// Cached count of stored blocks (avoids per-block redb reads)
+	/// In-memory set of block hashes stored since last flush.
+	/// After flush, these hashes are in the redb index and `has_block()`
+	/// finds them there, so the set is cleared to bound memory usage
+	stored_hashes: HashSet<Hash256>,
+	/// Cached count of all stored blocks (this session + previous, avoids per-block redb reads)
 	stored_count: u32,
 	/// When the download manager was created (for IBD timing)
 	ibd_start: Instant,
@@ -189,12 +193,18 @@ impl BlockDownloadManager {
 			block_announce_tx,
 			tip_height_tx,
 			wallet_tx,
+			stored_hashes: HashSet::new(),
 			stored_count,
 			ibd_start: Instant::now(),
 			peak_pending: 0,
 			ibd_complete_logged: false,
 			shutdown,
 		}
+	}
+
+	/// Checks if a block is already stored (session cache then disk fallback)
+	fn is_block_stored(&self, hash: &Hash256) -> bool {
+		self.stored_hashes.contains(hash) || self.block_store.has_block(hash)
 	}
 
 	/// Connects stored-but-unconnected blocks from disk to the chainstate
@@ -221,16 +231,19 @@ impl BlockDownloadManager {
 				break;
 			}
 
+			// Collect a batch of stored blocks for batch connection
+			let mut batch: Vec<(u32, Hash256, Block)> = Vec::new();
+
 			for (height, hash) in &height_hashes {
-				if !self.block_store.has_block(hash) {
-					break 'outer;
+				if !self.is_block_stored(hash) {
+					break;
 				}
 
 				let raw_bytes = match self.block_store.load_block(hash) {
 					Ok(bytes) => bytes,
 					Err(e) => {
 						error!(block = %hash, height, error = %e, "failed to load block from store for chainstate catch-up");
-						break 'outer;
+						break;
 					}
 				};
 
@@ -239,26 +252,45 @@ impl BlockDownloadManager {
 						Ok(b) => b,
 						Err(e) => {
 							error!(block = %hash, height, error = %e, "failed to parse stored block for chainstate catch-up");
-							break 'outer;
+							break;
 						}
 					};
 
-				if let Err(e) = self.chainstate.connect_block(&block, *height, hash) {
-					error!(block = %hash, height, error = %e, "failed to connect stored block to chainstate");
-					break 'outer;
-				}
+				batch.push((*height, *hash, block));
+			}
 
+			if batch.is_empty() {
+				break 'outer;
+			}
+
+			let batch_refs: Vec<(&Block, u32, &Hash256)> =
+				batch.iter().map(|(h, hash, block)| (block, *h, hash)).collect();
+
+			if let Err(e) = self.chainstate.connect_blocks(&batch_refs) {
+				error!(
+					height = self.next_connect_height,
+					batch_size = batch_refs.len(),
+					error = %e,
+					"failed to connect batch during chainstate catch-up"
+				);
+				break 'outer;
+			}
+
+			for (height, _hash, block) in &batch {
 				self.notify_wallet(crate::wallet::WalletNotification::BlockConnected {
-					block: Box::new(block),
+					block: Box::new(block.clone()),
 					height: *height,
 				});
-
 				self.next_connect_height = height.saturating_add(1);
-				connected = connected.saturating_add(1);
+			}
 
-				if connected.is_multiple_of(FLUSH_INTERVAL) {
-					self.flush_store();
-				}
+			#[allow(clippy::cast_possible_truncation)] // batch len fits u32
+			{
+				connected = connected.saturating_add(batch.len() as u32);
+			}
+
+			if connected.is_multiple_of(FLUSH_INTERVAL) {
+				self.flush_store();
 			}
 		}
 
@@ -285,6 +317,7 @@ impl BlockDownloadManager {
 		loop {
 			if self.shutdown.load(Ordering::Relaxed) {
 				self.flush_store();
+				self.flush_chainstate();
 				info!("download manager shutting down");
 				break;
 			}
@@ -302,6 +335,7 @@ impl BlockDownloadManager {
 				self.block_store.set_ibd(false);
 				if !was_caught_up {
 					self.flush_store();
+					self.flush_chainstate();
 					let tip = self.next_connect_height.saturating_sub(1);
 					let _ = self.tip_height_tx.send(tip);
 					info!(height = tip, "Block download caught up to header tip");
@@ -320,15 +354,20 @@ impl BlockDownloadManager {
 				result = self.block_rx.recv() => {
 					let Some((hash, raw_bytes)) = result else {
 						self.flush_store();
+						self.flush_chainstate();
 						info!("block channel closed, shutting down download manager");
 						break;
 					};
-					self.handle_received_block(hash, &raw_bytes);
+					self.handle_received_block(hash, raw_bytes);
 
 					// Drain all remaining buffered blocks
 					while let Ok((hash, raw_bytes)) = self.block_rx.try_recv() {
-						self.handle_received_block(hash, &raw_bytes);
+						self.handle_received_block(hash, raw_bytes);
 					}
+
+					// Batch-connect all pending blocks accumulated during the burst
+					self.drain_pending();
+					self.try_announce_tip();
 				}
 				Some(mined) = self.mined_rx.recv() => {
 					self.handle_mined_block(mined);
@@ -340,8 +379,16 @@ impl BlockDownloadManager {
 					self.handle_reorg(new_tip_height);
 				}
 				() = tokio::time::sleep(sleep_duration) => {
+					// Force-drain any deferred pending blocks that didn't
+					// reach the batch threshold before the timer fired
+					self.drain_pending_force();
+					self.try_announce_tip();
 					if self.blocks_since_flush > 0 {
 						self.flush_store();
+						// During normal operation, also make chainstate durable
+						if !self.chainstate.is_ibd() {
+							self.flush_chainstate();
+						}
 					}
 				}
 			}
@@ -456,7 +503,7 @@ impl BlockDownloadManager {
 				made_progress = true;
 
 				// Skip blocks we already have, are in flight, or are pending connection
-				if self.block_store.has_block(hash)
+				if self.is_block_stored(hash)
 					|| self.in_flight.contains_key(hash)
 					|| self.pending_blocks.contains_key(height)
 				{
@@ -638,7 +685,7 @@ impl BlockDownloadManager {
 
 		// Skip if already in flight, stored, or pending
 		if self.in_flight.contains_key(&gap_hash)
-			|| self.block_store.has_block(&gap_hash)
+			|| self.is_block_stored(&gap_hash)
 			|| self.pending_blocks.contains_key(&self.next_connect_height)
 		{
 			return;
@@ -763,14 +810,15 @@ impl BlockDownloadManager {
 	/// On any validation or connection failure the block is scheduled for
 	/// re-download from a different peer via `schedule_redownload`
 	#[allow(clippy::too_many_lines)] // sequential validation stages with error handling at each step
-	fn handle_received_block(&mut self, hash: Hash256, raw_bytes: &[u8]) {
+	#[allow(clippy::needless_pass_by_value)] // takes ownership to avoid a .to_vec() copy at the call site
+	fn handle_received_block(&mut self, hash: Hash256, raw_bytes: Vec<u8>) {
 		let Some(entry) = self.in_flight.remove(&hash) else {
 			debug!(block = %hash, "received block not in flight, ignoring");
 			return;
 		};
 
 		// Parse and validate merkle root
-		let block = match Block::from_bytes_and_validate_at_height(raw_bytes, entry.height, self.profile.fork_height) {
+		let block = match Block::from_bytes_and_validate_at_height(&raw_bytes, entry.height, self.profile.fork_height) {
 			Ok(block) => block,
 			Err(e) => {
 				warn!(
@@ -849,40 +897,25 @@ impl BlockDownloadManager {
 			}
 		}
 
-		// Connect block to chainstate if it's at the expected height
+		// Store raw bytes to disk immediately, before buffering the parsed block
+		self.store_block_data(&hash, &raw_bytes, entry.height);
+
+		// Buffer parsed block for batch connection in drain_pending
 		match entry.height.cmp(&self.next_connect_height) {
-			std::cmp::Ordering::Equal => {
-				if self.connect_and_store(hash, &block, raw_bytes, entry.height) {
-					self.drain_pending();
-					self.try_announce_tip();
-				} else {
-					self.schedule_redownload(entry.height);
-				}
-			}
-			std::cmp::Ordering::Greater => {
+			std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
 				if self.pending_blocks.len() >= WINDOW_SIZE {
 					debug!(
 						height = entry.height,
 						pending = self.pending_blocks.len(),
-						"pending full, discarding out-of-order block"
+						"pending full, discarding block"
 					);
 					self.schedule_redownload(entry.height);
 					return;
 				}
 				self.pending_blocks
-					.insert(entry.height, (hash, block, raw_bytes.to_vec()));
-				debug!(
-					block = %hash,
-					height = entry.height,
-					next_connect = self.next_connect_height,
-					pending = self.pending_blocks.len(),
-					"block buffered for ordered connection"
-				);
+					.insert(entry.height, (hash, block));
 			}
-			std::cmp::Ordering::Less => {
-				// Already connected, just store the raw data
-				self.store_block_data(&hash, raw_bytes, entry.height);
-			}
+			std::cmp::Ordering::Less => {}
 		}
 	}
 
@@ -890,7 +923,7 @@ impl BlockDownloadManager {
 	///
 	/// Unlike peer-received blocks, mined blocks skip validation (the miner
 	/// assembled them) and don't need to be in `in_flight`. The header is
-	/// inserted into the header store first since `connect_and_store` and
+	/// inserted into the header store first since `drain_pending` and
 	/// `try_announce_tip` expect it to be there
 	fn handle_mined_block(&mut self, mined: MinedBlock) {
 		// Insert header so difficulty lookups and block announcements work
@@ -907,26 +940,16 @@ impl BlockDownloadManager {
 		}
 		self.node_manager.refresh_chain_cache();
 
+		self.store_block_data(&mined.hash, &mined.raw_bytes, mined.height);
+
 		match mined.height.cmp(&self.next_connect_height) {
-			std::cmp::Ordering::Equal => {
-				if self.connect_and_store(mined.hash, &mined.block, &mined.raw_bytes, mined.height) {
-					self.drain_pending();
-					self.try_announce_tip();
-				}
-			}
-			std::cmp::Ordering::Greater => {
+			std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
 				self.pending_blocks
-					.insert(mined.height, (mined.hash, mined.block, mined.raw_bytes));
-				debug!(
-					height = mined.height,
-					next_connect = self.next_connect_height,
-					"mined block buffered for ordered connection"
-				);
+					.insert(mined.height, (mined.hash, mined.block));
+				self.drain_pending();
+				self.try_announce_tip();
 			}
-			std::cmp::Ordering::Less => {
-				// Stale mined block (tip moved while we were grinding)
-				self.store_block_data(&mined.hash, &mined.raw_bytes, mined.height);
-			}
+			std::cmp::Ordering::Less => {}
 		}
 	}
 
@@ -948,81 +971,72 @@ impl BlockDownloadManager {
 		}
 	}
 
-	/// Connects a block to the chainstate and stores it to disk
+	/// Drains buffered pending blocks, deferring small batches during IBD
 	///
-	/// On connect failure the block is discarded and returns `false`.
-	/// On success the raw data is written to the block store, progress
-	/// counters are updated, and returns `true`
-	fn connect_and_store(&mut self, hash: Hash256, block: &Block, raw_bytes: &[u8], height: u32) -> bool {
-		if let Err(e) = self.chainstate.connect_block(block, height, &hash) {
-			warn!(
-				block = %hash,
-				height,
-				error = %e,
-				"failed to connect block to chainstate, discarding"
-			);
-			return false;
-		}
-
-		// Record block connection for TUI display
-		#[allow(clippy::cast_possible_truncation)] // transaction count won't exceed u32
-		self.node_manager
-			.record_block_connected(block.transactions.len() as u32);
-
-		// Remove confirmed/conflicting transactions from the mempool
-		if let Ok(mut pool) = self.mempool.try_write() {
-			pool.remove_block_txs(block);
-		}
-
-		self.store_block_data(&hash, raw_bytes, height);
-		// Advance to the next height after successful connection
-		self.next_connect_height = height.saturating_add(1);
-		self.last_gap_peer = None;
-		let _ = self.tip_height_tx.send(height);
-		self.notify_wallet(crate::wallet::WalletNotification::BlockConnected {
-			block: Box::new(block.clone()),
-			height,
-		});
-		true
+	/// While blocks are still in flight, waits until at least
+	/// `PER_PEER_LIMIT` consecutive blocks are ready, converting many
+	/// single-block redb commits into fewer large-batch commits
+	fn drain_pending(&mut self) {
+		self.drain_pending_inner(false);
 	}
 
-	/// Drains buffered pending blocks that are now consecutive
+	/// Unconditionally drains all consecutive pending blocks
 	///
-	/// Peeks at each entry before removing it. The block is only removed
-	/// from `pending_blocks` after `connect_block` succeeds, so a connect
-	/// failure leaves the data intact for retry next iteration rather
-	/// than requiring a re-download from peers
-	fn drain_pending(&mut self) {
-		while self.pending_blocks.contains_key(&self.next_connect_height) {
-			let height = self.next_connect_height;
+	/// Used by the timer branch to flush deferred blocks that never
+	/// reached the batch threshold
+	fn drain_pending_force(&mut self) {
+		self.drain_pending_inner(true);
+	}
 
-			// Borrow hash and block ref without removing the entry.
-			// contains_key was checked by the while condition above
-			#[allow(clippy::indexing_slicing)]
-			let hash_copy = {
-				let (hash, _, _) = &self.pending_blocks[&height];
-				*hash
-			};
-			#[allow(clippy::indexing_slicing)]
-			let block_ref = &self.pending_blocks[&height].1;
+	/// Inner drain logic shared by `drain_pending` and `drain_pending_force`
+	fn drain_pending_inner(&mut self, force: bool) {
+		let drain_start = Instant::now();
 
-			if let Err(e) = self.chainstate.connect_block(block_ref, height, &hash_copy) {
-				warn!(
-					block = %hash_copy,
-					height,
-					error = %e,
-					"failed to connect pending block, will retry next iteration"
-				);
-				return;
-			}
+		// Collect a consecutive run of blocks for batch connection
+		let mut batch_heights: Vec<u32> = Vec::new();
+		let mut h = self.next_connect_height;
+		while self.pending_blocks.contains_key(&h) {
+			batch_heights.push(h);
+			h = h.saturating_add(1);
+		}
 
-			// Connect succeeded -- remove and do bookkeeping.
-			// NOTE: post-connect steps must stay in sync with connect_and_store
-			let Some((hash, block, raw_bytes)) = self.pending_blocks.remove(&height) else {
-				// Logically unreachable: contains_key was checked by the while
-				// condition and nothing between the check and here removes it
-				error!(height, "pending block vanished after contains_key check");
-				return;
+		if batch_heights.is_empty() {
+			return;
+		}
+
+		// During IBD, defer small batches while more blocks are expected.
+		// This turns many drained=1 commits into fewer large-batch commits.
+		// Always drain immediately when nothing is in flight (no more blocks coming)
+		if !force && batch_heights.len() < PER_PEER_LIMIT && !self.in_flight.is_empty() {
+			return;
+		}
+
+		// Build the slice of (block, height, hash) refs for connect_blocks
+		let batch_refs: Vec<(&Block, u32, &Hash256)> = batch_heights
+			.iter()
+			.map(|height| {
+				#[allow(clippy::indexing_slicing)] // height was collected from contains_key above
+				let (hash, block) = &self.pending_blocks[height];
+				(block, *height, hash)
+			})
+			.collect();
+
+		if let Err(e) = self.chainstate.connect_blocks(&batch_refs) {
+			warn!(
+				height = self.next_connect_height,
+				batch_size = batch_refs.len(),
+				error = %e,
+				"failed to connect block batch, will retry next iteration"
+			);
+			return;
+		}
+
+		// Batch connected -- do per-block bookkeeping
+		#[allow(clippy::cast_possible_truncation)] // batch size fits u32
+		let drained = batch_heights.len() as u32;
+		for height in &batch_heights {
+			let Some((_hash, block)) = self.pending_blocks.remove(height) else {
+				continue;
 			};
 
 			#[allow(clippy::cast_possible_truncation)] // transaction count won't exceed u32
@@ -1033,14 +1047,28 @@ impl BlockDownloadManager {
 				pool.remove_block_txs(&block);
 			}
 
-			self.store_block_data(&hash, &raw_bytes, height);
 			self.next_connect_height = height.saturating_add(1);
 			self.last_gap_peer = None;
-			let _ = self.tip_height_tx.send(height);
+			let _ = self.tip_height_tx.send(*height);
 			self.notify_wallet(crate::wallet::WalletNotification::BlockConnected {
 				block: Box::new(block),
-				height,
+				height: *height,
 			});
+		}
+
+		let elapsed = drain_start.elapsed();
+		let ms = elapsed.as_millis();
+		if ms > 100 {
+			#[allow(clippy::float_arithmetic)] // stats logging
+			let bps = f64::from(drained) / elapsed.as_secs_f64();
+			info!(
+				drained,
+				elapsed_ms = ms,
+				blocks_per_sec = format_args!("{bps:.1}"),
+				tip = self.next_connect_height.saturating_sub(1),
+				remaining_pending = self.pending_blocks.len(),
+				"drain_pending"
+			);
 		}
 
 		self.peak_pending = self.peak_pending.max(self.pending_blocks.len());
@@ -1067,7 +1095,7 @@ impl BlockDownloadManager {
 	///
 	/// Skips the flat file write if the block is already in the store
 	fn store_block_data(&mut self, hash: &Hash256, raw_bytes: &[u8], height: u32) {
-		if self.block_store.has_block(hash) {
+		if self.is_block_stored(hash) {
 			debug!(block = %hash, height, "block already stored, skipping");
 			return;
 		}
@@ -1082,6 +1110,7 @@ impl BlockDownloadManager {
 			return;
 		}
 
+		self.stored_hashes.insert(*hash);
 		self.blocks_since_flush = self.blocks_since_flush.saturating_add(1);
 
 		// Batch flush: fsync + redb commit every FLUSH_INTERVAL blocks
@@ -1115,25 +1144,36 @@ impl BlockDownloadManager {
 		debug!(block = %hash, height, "block stored");
 	}
 
-	/// Flushes the block store, undo store, and chainstate db, then resets the counter
+	/// Flushes the block store and undo files, then resets the counter
+	///
+	/// During IBD the chainstate uses `Durability::None` so its WAL grows
+	/// large. Flushing it (durable commit that compacts the WAL) is very
+	/// expensive with a large UTXO set and would stall the download loop.
+	/// The chainstate is flushed only at IBD completion and shutdown via
+	/// `flush_chainstate`
 	fn flush_store(&mut self) {
-		let start = Instant::now();
 		if let Err(e) = self.block_store.flush() {
 			warn!(error = %e, "failed to flush block store");
+		} else {
+			// Flush succeeded -- hashes are now in the redb index,
+			// so `has_block()` will find them. Clear to bound memory
+			self.stored_hashes.clear();
 		}
 		if let Err(e) = self.chainstate.fsync_undo() {
 			warn!(error = %e, "failed to fsync undo store");
 		}
+		self.blocks_since_flush = 0;
+	}
+
+	/// Flushes the chainstate database for crash safety
+	///
+	/// Expensive during IBD because it compacts the WAL accumulated from
+	/// many `Durability::None` commits. Called at IBD completion, shutdown,
+	/// and during normal (non-IBD) operation
+	fn flush_chainstate(&self) {
 		if let Err(e) = self.chainstate.flush_db() {
 			warn!(error = %e, "failed to flush chainstate db");
 		}
-		let elapsed = start.elapsed();
-		debug!(
-			blocks = self.blocks_since_flush,
-			elapsed_ms = elapsed.as_millis(),
-			"block store flushed"
-		);
-		self.blocks_since_flush = 0;
 	}
 
 	/// Expires all in-flight requests for a disconnected peer and resets

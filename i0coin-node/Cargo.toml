@@ -12,6 +12,7 @@ i0coin-core = { path = "../i0coin-core" }
 anyhow = "1.0.102"
 clap = { version = "4.5.60", features = ["derive"] }
 dirs = "6"
+memory-stats = "1.2"
 ratatui = "0.30.0"
 tokio = { version = "1.49.0", features = ["full"] }
 tracing = "0.1.44"

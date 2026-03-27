@@ -330,8 +330,13 @@ impl BlockStore {
 		table.len().context("failed to count block_index entries")
 	}
 
-	/// Checks if a block is already stored in the index
+	/// Checks if a block is already stored (flushed index or pending buffer)
 	pub fn has_block(&self, hash: &Hash256) -> bool {
+		// Check pending buffer first (cheap, in-memory)
+		let hash_bytes = *hash.as_bytes();
+		if self.pending.lock().iter().any(|e| e.hash == hash_bytes) {
+			return true;
+		}
 		self.get_location(hash).is_some()
 	}
 

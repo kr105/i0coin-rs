@@ -249,7 +249,7 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 	}
 
 	// Set up block download channels
-	let (block_tx, block_rx) = tokio::sync::mpsc::channel(128);
+	let (block_tx, block_rx) = tokio::sync::mpsc::channel(512);
 	node_manager.set_block_sender(block_tx);
 
 	let (mined_tx, mined_rx) = tokio::sync::mpsc::channel(4);
