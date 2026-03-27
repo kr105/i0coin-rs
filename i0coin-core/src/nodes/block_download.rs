@@ -38,6 +38,9 @@ const IDLE_POLL: Duration = Duration::from_secs(1);
 /// Flush block store to disk every N stored blocks
 const FLUSH_INTERVAL: u32 = 1000;
 
+/// Flush chainstate to disk every N stored blocks during IBD
+const CHAINSTATE_FLUSH_INTERVAL: u32 = 5_000;
+
 /// Log block download progress every N stored blocks
 const PROGRESS_LOG_INTERVAL: u32 = 500;
 
@@ -94,6 +97,8 @@ pub struct BlockDownloadManager {
 	pub last_gap_peer: Option<IpAddr>,
 	/// Blocks stored since last flush
 	blocks_since_flush: u32,
+	/// Blocks connected since last chainstate flush
+	blocks_since_cs_flush: u32,
 	/// Blocks stored since last progress log
 	blocks_since_progress_log: u32,
 	/// Channel to announce newly connected tip blocks for relay to peers
@@ -189,6 +194,7 @@ impl BlockDownloadManager {
 			next_connect_height,
 			last_gap_peer: None,
 			blocks_since_flush: 0,
+			blocks_since_cs_flush: 0,
 			blocks_since_progress_log: 0,
 			block_announce_tx,
 			tip_height_tx,
@@ -1054,6 +1060,13 @@ impl BlockDownloadManager {
 				block: Box::new(block),
 				height: *height,
 			});
+		}
+
+		// Periodically compact the chainstate WAL during IBD
+		self.blocks_since_cs_flush = self.blocks_since_cs_flush.saturating_add(drained);
+		if self.chainstate.is_ibd() && self.blocks_since_cs_flush >= CHAINSTATE_FLUSH_INTERVAL {
+			self.flush_chainstate();
+			self.blocks_since_cs_flush = 0;
 		}
 
 		let elapsed = drain_start.elapsed();
