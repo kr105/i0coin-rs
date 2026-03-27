@@ -31,6 +31,9 @@ const TAB_NAMES: [&str; TAB_COUNT] = ["Overview", "Mempool", "Peers", "Logs", "M
 /// Interval between stats-driven redraws when no log events arrive
 const STATS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Spinner frames for loading animation
+const SPINNER: &[char] = &['|', '/', '-', '\\'];
+
 /// Mutable state tracked across TUI redraws for rate calculations
 struct TuiState {
 	/// Chain height at the previous redraw
@@ -47,6 +50,8 @@ struct TuiState {
 	mempool_recent: Vec<RecentTxEntry>,
 	/// Active subtab in the wallet tab
 	wallet_sub_tab: tab_wallet::WalletSubTab,
+	/// Spinner frame counter
+	spinner_tick: usize,
 }
 
 /// Initializes and runs the TUI application
@@ -95,10 +100,11 @@ fn run(
 		mempool_stats: MempoolStats::default(),
 		mempool_recent: Vec::new(),
 		wallet_sub_tab: tab_wallet::WalletSubTab::Utxos,
+		spinner_tick: 0,
 	};
 
 	// Initial draw so the screen isn't blank
-	terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+	terminal.draw(|f| draw(f, node_manager, &log_buffer, &mut tui_state, miner, wallet))?;
 
 	loop {
 		let mut needs_redraw = false;
@@ -112,8 +118,10 @@ fn run(
 			needs_redraw = true;
 		}
 
-		// Periodic redraw for node stats changes
-		if last_draw.elapsed() >= STATS_REFRESH_INTERVAL {
+		// Periodic redraw: faster during loading for spinner animation
+		let loading = !node_manager.loading_status().is_empty();
+		let refresh = if loading { Duration::from_millis(200) } else { STATS_REFRESH_INTERVAL };
+		if last_draw.elapsed() >= refresh {
 			needs_redraw = true;
 		}
 
@@ -138,7 +146,7 @@ fn run(
 				tui_state.prev_time = std::time::Instant::now();
 			}
 
-			terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+			terminal.draw(|f| draw(f, node_manager, &log_buffer, &mut tui_state, miner, wallet))?;
 			last_draw = std::time::Instant::now();
 		}
 
@@ -156,22 +164,22 @@ fn run(
 					{
 						tui_state.active_tab = (tui_state.active_tab + 1) % TAB_COUNT;
 					}
-					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &mut tui_state, miner, wallet))?;
 					last_draw = std::time::Instant::now();
 				}
 				KeyCode::Char('m') if tui_state.active_tab == 4 => {
 					miner.toggle();
-					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &mut tui_state, miner, wallet))?;
 					last_draw = std::time::Instant::now();
 				}
 				KeyCode::Char('1') if tui_state.active_tab == 5 => {
 					tui_state.wallet_sub_tab = tab_wallet::WalletSubTab::Utxos;
-					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &mut tui_state, miner, wallet))?;
 					last_draw = std::time::Instant::now();
 				}
 				KeyCode::Char('2') if tui_state.active_tab == 5 => {
 					tui_state.wallet_sub_tab = tab_wallet::WalletSubTab::Transactions;
-					terminal.draw(|f| draw(f, node_manager, &log_buffer, &tui_state, miner, wallet))?;
+					terminal.draw(|f| draw(f, node_manager, &log_buffer, &mut tui_state, miner, wallet))?;
 					last_draw = std::time::Instant::now();
 				}
 				_ => {}
@@ -186,10 +194,23 @@ fn draw(
 	frame: &mut Frame,
 	node_manager: &NodeManager,
 	log_buffer: &VecDeque<TuiLogEntry>,
-	tui_state: &TuiState,
+	tui_state: &mut TuiState,
 	miner: &MinerHandle,
 	wallet: &Wallet,
 ) {
+	// Show loading screen during startup
+	let loading = node_manager.loading_status();
+	if !loading.is_empty() {
+		tui_state.spinner_tick = tui_state.spinner_tick.wrapping_add(1);
+		#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // SPINNER is non-empty, modulo prevents OOB
+		let spinner = SPINNER[tui_state.spinner_tick % SPINNER.len()];
+		let text = Line::from(vec![
+			Span::styled(format!(" {spinner} "), Style::default().fg(Color::Cyan)),
+			Span::styled(loading, Style::default().fg(Color::White)),
+		]);
+		frame.render_widget(Paragraph::new(text), frame.area());
+		return;
+	}
 	let main_chunks = Layout::default()
 		.direction(Direction::Vertical)
 		.constraints([

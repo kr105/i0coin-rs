@@ -115,6 +115,8 @@ pub struct BlockDownloadManager {
 	stored_count: u32,
 	/// When the download manager was created (for IBD timing)
 	ibd_start: Instant,
+	/// Snapshot for rolling bps calculation
+	bps_snapshot: (Instant, u32),
 	/// Peak `pending_blocks` size observed
 	peak_pending: usize,
 	/// Whether IBD completion has been logged
@@ -205,6 +207,7 @@ impl BlockDownloadManager {
 			stored_hashes: HashSet::new(),
 			stored_count,
 			ibd_start: Instant::now(),
+			bps_snapshot: (Instant::now(), stored_count),
 			peak_pending: 0,
 			ibd_complete_logged: false,
 			last_checkpoint_height,
@@ -1145,15 +1148,24 @@ impl BlockDownloadManager {
 		self.blocks_since_progress_log = self.blocks_since_progress_log.saturating_add(1);
 		if self.blocks_since_progress_log >= PROGRESS_LOG_INTERVAL {
 			let chain_height = self.node_manager.chain_height();
-			let elapsed = self.ibd_start.elapsed();
-			#[allow(clippy::float_arithmetic)] // stats logging, division for blocks/sec
-			let bps = f64::from(self.stored_count) / elapsed.as_secs_f64();
+			let now = Instant::now();
+			let (snap_time, snap_count) = self.bps_snapshot;
+			let dt = now.duration_since(snap_time).as_secs_f64();
+			#[allow(clippy::float_arithmetic)] // stats logging
+			let bps = if dt > 0.0 {
+				f64::from(self.stored_count.saturating_sub(snap_count)) / dt
+			} else {
+				0.0
+			};
+			// Reset snapshot every 10 seconds
+			if dt >= 10.0 {
+				self.bps_snapshot = (now, self.stored_count);
+			}
 			info!(
 				stored = self.stored_count,
 				chain_height,
 				in_flight = self.in_flight.len(),
 				pending = self.pending_blocks.len(),
-				elapsed_secs = elapsed.as_secs(),
 				blocks_per_sec = format_args!("{bps:.1}"),
 				"block download progress"
 			);

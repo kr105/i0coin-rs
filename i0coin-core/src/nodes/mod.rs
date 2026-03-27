@@ -575,6 +575,10 @@ pub struct NodeManager {
 
 	/// Channel sender for forwarding wallet notifications during reorgs
 	wallet_sender: parking_lot::Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>>,
+
+	/// Startup loading status message displayed by the TUI.
+	/// Empty string means loading is complete
+	loading_status: parking_lot::Mutex<String>,
 }
 
 impl NodeManager {
@@ -623,6 +627,7 @@ impl NodeManager {
 			last_block_time: parking_lot::Mutex::new(None),
 			last_block_tx_count: AtomicU32::new(0),
 			wallet_sender: parking_lot::Mutex::new(None),
+			loading_status: parking_lot::Mutex::new(String::new()),
 		}
 	}
 
@@ -639,6 +644,16 @@ impl NodeManager {
 	/// Attaches the reorg notification channel for the download manager
 	pub fn set_reorg_sender(&self, sender: ReorgSender) {
 		*self.reorg_sender.lock() = Some(sender);
+	}
+
+	/// Sets the startup loading status displayed by the TUI
+	pub fn set_loading_status(&self, status: impl Into<String>) {
+		*self.loading_status.lock() = status.into();
+	}
+
+	/// Returns the current loading status, or empty if loading is complete
+	pub fn loading_status(&self) -> String {
+		self.loading_status.lock().clone()
 	}
 
 	/// Attaches the wallet notification channel for reorg-time block notifications

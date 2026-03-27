@@ -162,6 +162,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	// Load headers from backend (slow: reads + hashes all stored headers)
 	// Runs on the blocking pool so the TUI can redraw concurrently.
 	// Only the final HashMap swap briefly acquires the write lock
+	node_manager.set_loading_status("Loading headers...");
 	info!("loading header database...");
 	let header_backend = open_header_backend(&args.datadir);
 	if let Some(backend) = header_backend {
@@ -175,11 +176,13 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	info!("header database ready");
 
 	// Open block store for raw block data
+	node_manager.set_loading_status("Loading block index...");
 	info!("opening block store...");
 	let block_store = Arc::new(BlockStore::open(&args.datadir).context("failed to open block store")?);
 
 	// Open chainstate database for UTXO set management
 	// Script verification is skipped for blocks at or below the last checkpoint height
+	node_manager.set_loading_status("Loading chainstate...");
 	info!("opening chainstate database...");
 	let chainstate = Arc::new(
 		ChainState::open(&args.datadir, params.last_checkpoint_height(), Arc::clone(&profile))
@@ -357,6 +360,8 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 
 	// Share wallet notification sender with NodeManager for reorg-time notifications
 	node_manager.set_wallet_sender(wallet_tx.clone());
+
+	node_manager.set_loading_status("");
 
 	// Load bans first so banned IPs get rejected when loading peers
 	if let Some(ban_db) = storage::load_file::<storage::bans::BanDb>(&args.datadir.join("banlist.dat")) {
