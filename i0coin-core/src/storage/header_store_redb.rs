@@ -52,7 +52,7 @@ pub struct RedbHeaderStore {
 impl RedbHeaderStore {
 	/// Opens (or creates) a header database at the given path
 	pub fn open(path: &Path) -> Result<Self> {
-		let db = super::open_or_recreate_db_with_cache(path, Some(32 * 1024 * 1024))?;
+		let db = super::open_or_recreate_db_with_cache(path, Some(128 * 1024 * 1024))?;
 
 		{
 			let txn = db.begin_write().context("failed to begin write txn for schema check")?;

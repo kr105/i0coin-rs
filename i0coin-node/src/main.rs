@@ -448,6 +448,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	let cs = Arc::clone(&chainstate);
 	let mp = Arc::clone(&mempool);
 	let dl_profile = Arc::clone(&profile);
+	let dl_last_cp = params.last_checkpoint_height();
 	let dl_shutdown = Arc::new(AtomicBool::new(false));
 	let dl_shutdown_flag = Arc::clone(&dl_shutdown);
 	let download_handle = tokio::spawn(async move {
@@ -468,6 +469,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					tip_watch_tx,
 					dl_profile,
 					Some(wallet_tx),
+					dl_last_cp,
 					dl_shutdown_flag,
 				)
 			}

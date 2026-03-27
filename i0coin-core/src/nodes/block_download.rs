@@ -42,7 +42,7 @@ const FLUSH_INTERVAL: u32 = 1000;
 const CHAINSTATE_FLUSH_INTERVAL: u32 = 5_000;
 
 /// Log block download progress every N stored blocks
-const PROGRESS_LOG_INTERVAL: u32 = 500;
+const PROGRESS_LOG_INTERVAL: u32 = 100;
 
 /// How many heights to fetch from the header store per batch during
 /// `fill_window` scanning. Larger means fewer `RwLock` acquires when
@@ -119,6 +119,8 @@ pub struct BlockDownloadManager {
 	peak_pending: usize,
 	/// Whether IBD completion has been logged
 	ibd_complete_logged: bool,
+	/// Blocks at or below this height skip contextual validation (MTP, BIP34)
+	last_checkpoint_height: u32,
 	/// Shutdown flag checked in sync-heavy loops
 	shutdown: Arc<AtomicBool>,
 }
@@ -152,6 +154,7 @@ impl BlockDownloadManager {
 		tip_height_tx: watch::Sender<u32>,
 		profile: Arc<ConsensusProfile>,
 		wallet_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>,
+		last_checkpoint_height: u32,
 		shutdown: Arc<AtomicBool>,
 	) -> Self {
 		let stored_count = match block_store.indexed_count() {
@@ -204,6 +207,7 @@ impl BlockDownloadManager {
 			ibd_start: Instant::now(),
 			peak_pending: 0,
 			ibd_complete_logged: false,
+			last_checkpoint_height,
 			shutdown,
 		}
 	}
@@ -852,8 +856,11 @@ impl BlockDownloadManager {
 			return;
 		}
 
-		// Contextual validation (timestamp, BIP34, subsidy)
-		if entry.height > 0 {
+		// Contextual validation (timestamp, BIP34, subsidy).
+		// Skip for blocks at or below the last checkpoint -- they are
+		// already trusted by PoW and the MTP lookups are expensive
+		// during IBD due to header cache contention
+		if entry.height > 0 && entry.height > self.last_checkpoint_height {
 			let mtp = {
 				let headers = self.node_manager.header_store.read();
 				#[allow(clippy::arithmetic_side_effects)] // entry.height > 0 checked above

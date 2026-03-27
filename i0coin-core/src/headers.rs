@@ -730,36 +730,46 @@ impl HeaderStore {
 		Ok(added)
 	}
 
-	/// Validates, persists to disk, and commits headers to in-memory state
+	/// Validates and commits headers to in-memory state
 	///
-	/// Persistence and active chain update happen atomically in a single
-	/// redb transaction so a crash cannot leave `ACTIVE_CHAIN` referencing
-	/// headers that are missing from the HEADERS table
-	pub fn validate_and_commit(&mut self, headers: &[BlockHeader]) -> Result<()> {
+	/// Returns the batch data needed for persistence. The caller must
+	/// call `persist_and_activate_batch` outside the write lock to avoid
+	/// blocking readers during disk I/O
+	pub fn validate_and_commit(
+		&mut self,
+		headers: &[BlockHeader],
+	) -> Result<Vec<(Hash256, BlockHeader, u32, U256)>> {
 		let validated = self.validate_batch(headers)?;
 
 		if validated.is_empty() {
-			return Ok(());
+			return Ok(Vec::new());
 		}
 
-		// Persist headers and active chain atomically before updating memory.
-		// If the process dies after disk write but before memory update, the
-		// next startup reloads from disk and memory is rebuilt correctly
-		if let Some(ref be) = self.backend {
-			let persist_batch: Vec<(Hash256, BlockHeader, u32, U256)> = validated
-				.iter()
-				.map(|&(hash, header, height, chainwork)| (hash, header.clone(), height, chainwork))
-				.collect();
-			let active_entries: Vec<(u32, Hash256)> =
-				validated.iter().map(|&(hash, _, height, _)| (height, hash)).collect();
-			be.persist_and_activate(&persist_batch, &active_entries)
-				.context("failed to persist headers and active chain")?;
-		}
+		let batch: Vec<(Hash256, BlockHeader, u32, U256)> = validated
+			.iter()
+			.map(|&(hash, header, height, chainwork)| (hash, header.clone(), height, chainwork))
+			.collect();
 
 		for (hash, header, height, chainwork) in &validated {
 			self.commit_to_memory(*hash, header, *height, *chainwork);
 		}
 
+		Ok(batch)
+	}
+
+	/// Persists headers and active chain entries atomically
+	///
+	/// Only requires `&self` so it can be called with a read lock,
+	/// allowing other readers to proceed concurrently. Uses a single
+	/// redb transaction so a crash cannot leave `ACTIVE_CHAIN`
+	/// referencing headers missing from the HEADERS table
+	pub fn persist_and_activate_batch(&self, batch: &[(Hash256, BlockHeader, u32, U256)]) -> Result<()> {
+		if let Some(ref be) = self.backend {
+			let active_entries: Vec<(u32, Hash256)> =
+				batch.iter().map(|(hash, _, height, _)| (*height, *hash)).collect();
+			be.persist_and_activate(batch, &active_entries)
+				.context("failed to persist headers and active chain")?;
+		}
 		Ok(())
 	}
 

@@ -77,6 +77,7 @@ async fn manager_starts_at_height_one() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 	// With no headers beyond genesis and no in-flight, it should be caught up
@@ -100,6 +101,7 @@ async fn timeout_scan_removes_stale_entries() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -142,6 +144,7 @@ async fn timeout_scan_resets_to_min_stale_height() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -193,6 +196,7 @@ async fn timeout_scan_ignores_fresh_entries() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -232,6 +236,7 @@ async fn is_caught_up_false_with_in_flight() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -266,6 +271,7 @@ async fn peer_disconnect_expires_in_flight_blocks() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -325,6 +331,7 @@ async fn peer_disconnect_no_in_flight_is_noop() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -353,6 +360,7 @@ async fn handle_reorg_resets_download_state() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -405,6 +413,7 @@ async fn no_announcement_when_not_caught_up() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -445,6 +454,7 @@ async fn announcement_when_caught_up() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -474,6 +484,7 @@ async fn timeout_scan_uses_gap_timeout_for_gap_block() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -524,6 +535,7 @@ async fn timeout_scan_sets_last_gap_peer() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 
@@ -561,6 +573,7 @@ async fn next_height_capped_relative_to_connect_height() {
 		twtx,
 		Arc::new(ConsensusProfile::v1()),
 		None,
+		0,
 		Arc::new(AtomicBool::new(false)),
 	);
 

@@ -346,6 +346,7 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 	let cs = Arc::clone(&chainstate);
 	let mp = Arc::clone(&mempool);
 	let dl_profile = Arc::clone(&profile);
+	let dl_last_cp = params.last_checkpoint_height();
 	let dl_shutdown = Arc::new(AtomicBool::new(false));
 	let dl_shutdown_flag = Arc::clone(&dl_shutdown);
 	handles.push(tokio::spawn(async move {
@@ -366,6 +367,7 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 					tip_watch_tx,
 					dl_profile,
 					Some(wallet_tx),
+					dl_last_cp,
 					dl_shutdown_flag,
 				)
 			}
