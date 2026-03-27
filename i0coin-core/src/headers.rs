@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
+use lru::LruCache;
+use parking_lot::Mutex;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
@@ -23,6 +27,21 @@ const MAX_FORK_HEADERS: usize = 10_000;
 
 /// Forks older than this many blocks behind the active tip are purged
 const MAX_FORK_AGE: u32 = 1_000;
+
+/// Number of headers kept in the LRU cache when a backend is present
+const HEADER_LRU_CAPACITY: usize = 5_000;
+
+/// Pre-computed `NonZeroUsize` for the LRU capacity, avoids repeated construction
+const HEADER_LRU_CAP: NonZeroUsize = {
+	// SAFETY: HEADER_LRU_CAPACITY is 5000, always non-zero
+	match NonZeroUsize::new(HEADER_LRU_CAPACITY) {
+		Some(v) => v,
+		None => unreachable!(),
+	}
+};
+
+/// Loaded header chain state: (`tip_height`, `tip_hash`, `tips`, `best_known_tip`, `invalid_tips`)
+type LoadedChainState = (u32, Hash256, HashSet<Hash256>, (Hash256, U256), HashSet<Hash256>);
 
 /// A block header stored alongside its height and cumulative chainwork
 #[derive(Debug, Clone)]
@@ -46,27 +65,30 @@ pub enum AcceptResult {
 	AlreadyKnown,
 }
 
-/// In-memory block header tree with dual indexing for O(1) lookup by hash or height
+/// LRU-cached block header store backed by an optional disk backend
 ///
-/// Headers are stored in a `HashMap` keyed by block hash. The `active_chain` Vec
-/// maps heights to hashes for the currently-best chain. Fork headers are tracked
-/// via the `tips` set and `best_known_tip` cache
+/// Headers are stored primarily on disk via the `HeaderStoreBackend`. An LRU
+/// cache keeps recently-accessed headers in memory for fast lookups. The active
+/// chain (height-to-hash mapping) is maintained in the backend; `tip_height`
+/// and `tip_hash` track the current chain tip in memory
 pub struct HeaderStore {
-	by_hash: HashMap<Hash256, StoredHeader>,
-	active_chain: Vec<Hash256>,
-	active_set: HashSet<Hash256>,
+	cache: Mutex<LruCache<Hash256, StoredHeader>>,
+	tip_height: u32,
+	tip_hash: Hash256,
 	tips: HashSet<Hash256>,
 	best_known_tip: (Hash256, U256),
 	invalid_tips: HashSet<Hash256>,
 	backend: Option<Arc<dyn HeaderStoreBackend>>,
 	params: ConsensusParams,
 	profile: Arc<ConsensusProfile>,
+	cache_hits: AtomicU64,
+	cache_misses: AtomicU64,
 }
 
 impl ChainLookup for HeaderStore {
 	fn header_at(&self, height: u32) -> Option<(u32, u32)> {
-		let hash = self.active_chain.get(height as usize)?;
-		let stored = self.by_hash.get(hash)?;
+		let hash = self.active_hash_at(height)?;
+		let stored = self.lookup(&hash)?;
 		Some((stored.header.timestamp(), stored.header.bits()))
 	}
 }
@@ -116,8 +138,8 @@ impl ForkLookup<'_> {
 	fn build(store: &HeaderStore, start: Hash256) -> ForkLookup<'_> {
 		let mut fork_headers = HashMap::new();
 		let mut current = start;
-		while let Some(stored) = store.by_hash.get(&current) {
-			if store.active_set.contains(&current) {
+		while let Some(stored) = store.lookup(&current) {
+			if store.active_hash_at(stored.height) == Some(current) {
 				break;
 			}
 			fork_headers.insert(stored.height, (stored.header.timestamp(), stored.header.bits()));
@@ -143,8 +165,8 @@ impl ChainLookup for ForkLookup<'_> {
 impl HeaderStore {
 	/// Creates a new header store initialized with the genesis block at height 0
 	///
-	/// The `HashMap` is pre-allocated for 500,000 entries to reduce rehashing
-	/// during initial block download. No persistence backend is used
+	/// The LRU cache is unbounded (no backend), so nothing gets evicted.
+	/// No persistence backend is used
 	pub fn new(genesis_header: BlockHeader, params: ConsensusParams, profile: Arc<ConsensusProfile>) -> Self {
 		Self::with_backend(genesis_header, params, profile, None)
 	}
@@ -165,20 +187,42 @@ impl HeaderStore {
 
 		if let Some(ref be) = backend {
 			match Self::try_load_from_backend(be.as_ref(), genesis_hash) {
-				Ok(Some((by_hash, active_chain, active_set, tips, best_known_tip, invalid_tips))) => {
-					#[allow(clippy::arithmetic_side_effects)] // active_chain is non-empty (has genesis)
-					let tip_height = active_chain.len() - 1;
-					info!(count = by_hash.len(), tip_height, "loaded headers from disk");
+				Ok(Some((tip_height, tip_hash, tips, best_known_tip, invalid_tips))) => {
+					info!(tip_height, tip_hash = %tip_hash, "loaded headers from disk");
+
+					// Pre-populate LRU with recent headers
+					let cache_cap = HEADER_LRU_CAP;
+					let mut cache = LruCache::new(cache_cap);
+					// HEADER_LRU_CAPACITY is a small constant (5000), well within u32
+					#[allow(clippy::cast_possible_truncation)]
+					let start = tip_height.saturating_sub(HEADER_LRU_CAPACITY as u32);
+					for h in start..=tip_height {
+						if let Ok(Some(hash)) = be.load_active_hash(h)
+							&& let Ok(Some((header, height, chainwork))) = be.load_one(&hash)
+						{
+							cache.put(
+								hash,
+								StoredHeader {
+									header,
+									height,
+									chainwork,
+								},
+							);
+						}
+					}
+
 					return Self {
-						by_hash,
-						active_chain,
-						active_set,
+						cache: Mutex::new(cache),
+						tip_height,
+						tip_hash,
 						tips,
 						best_known_tip,
 						invalid_tips,
 						backend,
 						params,
 						profile,
+						cache_hits: AtomicU64::new(0),
+						cache_misses: AtomicU64::new(0),
 					};
 				}
 				Ok(None) => {
@@ -186,6 +230,10 @@ impl HeaderStore {
 					let genesis_chainwork = work_from_bits(genesis_header.bits());
 					if let Err(e) = be.persist_header(&genesis_hash, &genesis_header, 0, genesis_chainwork) {
 						error!(error = %e, "failed to persist genesis header, disabling backend");
+						return Self::make_fresh(genesis_header, genesis_hash, params, profile, None);
+					}
+					if let Err(e) = be.set_active_hash(0, &genesis_hash) {
+						error!(error = %e, "failed to persist genesis active hash, disabling backend");
 						return Self::make_fresh(genesis_header, genesis_hash, params, profile, None);
 					}
 				}
@@ -199,109 +247,68 @@ impl HeaderStore {
 		Self::make_fresh(genesis_header, genesis_hash, params, profile, backend)
 	}
 
-	/// Attempts to load headers from the backend, validating genesis and chain continuity
+	/// Attempts to load header chain info from the backend
 	///
-	/// Returns `Ok(Some(...))` on successful load, `Ok(None)` if the database
-	/// was empty (or was cleared due to genesis mismatch), and `Err` on
-	/// unrecoverable failure
-	#[allow(clippy::type_complexity)] // internal return type, alias would obscure intent
+	/// Returns `Ok(Some(...))` on successful load with (`tip_height`, `tip_hash`,
+	/// `tips`, `best_known_tip`, `invalid_tips`). Returns `Ok(None)` if empty or
+	/// cleared due to genesis mismatch, and `Err` on failure
 	pub(crate) fn try_load_from_backend(
 		be: &dyn HeaderStoreBackend,
 		genesis_hash: Hash256,
-	) -> Result<
-		Option<(
-			HashMap<Hash256, StoredHeader>,
-			Vec<Hash256>,
-			HashSet<Hash256>,
-			HashSet<Hash256>,
-			(Hash256, U256),
-			HashSet<Hash256>,
-		)>,
-	> {
+	) -> Result<Option<LoadedChainState>> {
 		// Load invalid tips
 		let invalid_tips: HashSet<Hash256> = be.load_invalid_tips()?.into_iter().collect();
 
-		let raw = be.load_all()?;
-
-		if raw.is_empty() {
+		let chain_len = be.active_chain_len()?;
+		if chain_len == 0 {
 			return Ok(None);
 		}
 
-		// Build by_hash from loaded data
-		let mut by_hash = HashMap::with_capacity(500_000.max(raw.len()));
-		for (hash, mut header, height, chainwork) in raw {
-			header.strip_auxpow();
-			by_hash.insert(
-				hash,
-				StoredHeader {
-					header,
-					height,
-					chainwork,
-				},
-			);
-		}
-
-		// Verify genesis exists
-		if !by_hash.contains_key(&genesis_hash) {
-			error!("genesis mismatch in header database, clearing and starting fresh");
-			be.clear()?;
-			return Ok(None);
-		}
-
-		// Identify tips (headers not referenced as prev_hash by anyone)
-		let referenced: HashSet<Hash256> = by_hash.values().map(|s| s.header.prev_hash()).collect();
-		let tips: HashSet<Hash256> = by_hash
-			.keys()
-			.filter(|h| !referenced.contains(h) && !invalid_tips.contains(h))
-			.copied()
-			.collect();
-
-		// Find best tip by chainwork
-		let best_known_tip = tips
-			.iter()
-			.filter_map(|t| by_hash.get(t).map(|s| (*t, s.chainwork)))
-			.max_by_key(|(_, cw)| *cw)
-			.unwrap_or((genesis_hash, U256::zero()));
-
-		// Build active_chain by walking from best tip to genesis
-		let mut active_chain = Vec::new();
-		let mut current = best_known_tip.0;
-		loop {
-			active_chain.push(current);
-			let stored = by_hash.get(&current).context("broken chain during load")?;
-			if stored.height == 0 {
-				break;
+		// Verify genesis matches
+		let stored_genesis = be.load_active_hash(0)?;
+		match stored_genesis {
+			Some(h) if h == genesis_hash => {}
+			Some(_) => {
+				error!("genesis mismatch in header database, clearing and starting fresh");
+				be.clear()?;
+				return Ok(None);
 			}
-			current = stored.header.prev_hash();
-		}
-		active_chain.reverse();
-
-		// Verify heights are sequential in the active chain
-		for (i, hash) in active_chain.iter().enumerate() {
-			#[allow(clippy::indexing_slicing)] // hash came from active_chain which came from by_hash
-			let stored = &by_hash[hash];
-			#[allow(clippy::cast_possible_truncation)] // i bounded by chain length
-			if stored.height != i as u32 {
-				error!(
-					expected = i,
-					got = stored.height,
-					"active chain height mismatch, clearing and starting fresh"
-				);
+			None => {
+				error!("active chain has entries but no genesis, clearing");
 				be.clear()?;
 				return Ok(None);
 			}
 		}
 
-		let active_set: HashSet<Hash256> = active_chain.iter().copied().collect();
+		// Get tip info
+		#[allow(clippy::arithmetic_side_effects)] // chain_len > 0 checked above
+		let tip_height = chain_len - 1;
+		let tip_hash = be
+			.load_active_hash(tip_height)?
+			.context("active chain missing tip entry")?;
 
-		Ok(Some((
-			by_hash,
-			active_chain,
-			active_set,
-			tips,
-			best_known_tip,
-			invalid_tips,
-		)))
+		// Load tip header to get chainwork
+		let (_, _, tip_chainwork) = be.load_one(&tip_hash)?.context("tip header not found in backend")?;
+
+		// Identify tips from all headers -- headers not referenced as prev_hash by anyone
+		// For now, just load all headers to compute tips. This is the reload path
+		// and only happens once at startup
+		let raw = be.load_all()?;
+		let referenced: HashSet<Hash256> = raw.iter().map(|(_, h, _, _)| h.prev_hash()).collect();
+		let tips: HashSet<Hash256> = raw
+			.iter()
+			.filter(|(h, _, _, _)| !referenced.contains(h) && !invalid_tips.contains(h))
+			.map(|(h, _, _, _)| *h)
+			.collect();
+
+		// Find best tip by chainwork
+		let best_known_tip = tips
+			.iter()
+			.filter_map(|t| raw.iter().find(|(h, _, _, _)| h == t).map(|(_, _, _, cw)| (*t, *cw)))
+			.max_by_key(|(_, cw)| *cw)
+			.unwrap_or((tip_hash, tip_chainwork));
+
+		Ok(Some((tip_height, tip_hash, tips, best_known_tip, invalid_tips)))
 	}
 
 	/// Creates a fresh in-memory store with only the genesis header
@@ -313,8 +320,14 @@ impl HeaderStore {
 		backend: Option<Arc<dyn HeaderStoreBackend>>,
 	) -> Self {
 		let genesis_chainwork = work_from_bits(genesis_header.bits());
-		let mut by_hash = HashMap::with_capacity(500_000);
-		by_hash.insert(
+
+		// Without backend, use unbounded cache so tests work without eviction
+		let mut cache = if backend.is_some() {
+			LruCache::new(HEADER_LRU_CAP)
+		} else {
+			LruCache::unbounded()
+		};
+		cache.put(
 			genesis_hash,
 			StoredHeader {
 				header: genesis_header,
@@ -323,22 +336,28 @@ impl HeaderStore {
 			},
 		);
 
-		let mut active_set = HashSet::new();
-		active_set.insert(genesis_hash);
+		// Persist genesis to active chain if backend exists
+		if let Some(ref be) = backend
+			&& let Err(e) = be.set_active_hash(0, &genesis_hash)
+		{
+			error!(error = %e, "failed to persist genesis active hash");
+		}
 
 		let mut tips = HashSet::new();
 		tips.insert(genesis_hash);
 
 		Self {
-			by_hash,
-			active_chain: vec![genesis_hash],
-			active_set,
+			cache: Mutex::new(cache),
+			tip_height: 0,
+			tip_hash: genesis_hash,
 			tips,
 			best_known_tip: (genesis_hash, genesis_chainwork),
 			invalid_tips: HashSet::new(),
 			backend,
 			params,
 			profile,
+			cache_hits: AtomicU64::new(0),
+			cache_misses: AtomicU64::new(0),
 		}
 	}
 
@@ -346,29 +365,39 @@ impl HeaderStore {
 	///
 	/// Called after [`try_load_from_backend`] has done the heavy lifting
 	/// outside of any lock. This method only does a fast pointer swap
-	#[allow(clippy::type_complexity)] // matches try_load_from_backend return type
 	pub(crate) fn apply_backend_load(
 		&mut self,
-		result: Result<
-			Option<(
-				HashMap<Hash256, StoredHeader>,
-				Vec<Hash256>,
-				HashSet<Hash256>,
-				HashSet<Hash256>,
-				(Hash256, U256),
-				HashSet<Hash256>,
-			)>,
-		>,
+		result: Result<Option<LoadedChainState>>,
 		backend: Arc<dyn HeaderStoreBackend>,
 	) {
 		match result {
-			Ok(Some((by_hash, active_chain, active_set, tips, best_known_tip, invalid_tips))) => {
-				#[allow(clippy::arithmetic_side_effects)] // active_chain is non-empty (has genesis)
-				let tip_height = active_chain.len() - 1;
-				info!(count = by_hash.len(), tip_height, "loaded headers from disk");
-				self.by_hash = by_hash;
-				self.active_chain = active_chain;
-				self.active_set = active_set;
+			Ok(Some((tip_height, tip_hash, tips, best_known_tip, invalid_tips))) => {
+				info!(tip_height, tip_hash = %tip_hash, "loaded headers from disk");
+
+				// Pre-populate LRU cache with recent headers
+				let cap = HEADER_LRU_CAP;
+				let mut cache = LruCache::new(cap);
+				// HEADER_LRU_CAPACITY is a small constant (5000), well within u32
+				#[allow(clippy::cast_possible_truncation)]
+				let start = tip_height.saturating_sub(HEADER_LRU_CAPACITY as u32);
+				for h in start..=tip_height {
+					if let Ok(Some(hash)) = backend.load_active_hash(h)
+						&& let Ok(Some((header, height, chainwork))) = backend.load_one(&hash)
+					{
+						cache.put(
+							hash,
+							StoredHeader {
+								header,
+								height,
+								chainwork,
+							},
+						);
+					}
+				}
+
+				self.cache = Mutex::new(cache);
+				self.tip_height = tip_height;
+				self.tip_hash = tip_hash;
 				self.tips = tips;
 				self.best_known_tip = best_known_tip;
 				self.invalid_tips = invalid_tips;
@@ -377,18 +406,95 @@ impl HeaderStore {
 			Ok(None) => {
 				// Empty database or cleared after genesis mismatch, persist our genesis
 				let genesis_hash = self.genesis();
-				#[allow(clippy::indexing_slicing)] // genesis is always present
-				let genesis_header = &self.by_hash[&genesis_hash].header;
-				let genesis_chainwork = work_from_bits(genesis_header.bits());
-				if let Err(e) = backend.persist_header(&genesis_hash, genesis_header, 0, genesis_chainwork) {
-					error!(error = %e, "failed to persist genesis header, disabling backend");
-					return;
+				let genesis_stored = self.lookup(&genesis_hash);
+				if let Some(ref stored) = genesis_stored {
+					let genesis_chainwork = work_from_bits(stored.header.bits());
+					if let Err(e) = backend.persist_header(&genesis_hash, &stored.header, 0, genesis_chainwork) {
+						error!(error = %e, "failed to persist genesis header, disabling backend");
+						return;
+					}
+					if let Err(e) = backend.set_active_hash(0, &genesis_hash) {
+						error!(error = %e, "failed to persist genesis active hash, disabling backend");
+						return;
+					}
 				}
+				// Replace unbounded cache with bounded one now that we have a backend
+				let cap = HEADER_LRU_CAP;
+				let mut new_cache = LruCache::new(cap);
+				if let Some(stored) = genesis_stored {
+					new_cache.put(genesis_hash, stored);
+				}
+				self.cache = Mutex::new(new_cache);
 				self.backend = Some(backend);
 			}
 			Err(e) => {
 				error!(error = %e, "failed to load headers from backend, disabling backend");
 			}
+		}
+	}
+
+	/// Looks up a header by hash, checking LRU cache first then backend
+	fn lookup(&self, hash: &Hash256) -> Option<StoredHeader> {
+		let mut cache = self.cache.lock();
+		if let Some(stored) = cache.get(hash) {
+			self.cache_hits.fetch_add(1, Ordering::Relaxed);
+			return Some(stored.clone());
+		}
+		drop(cache);
+		self.cache_misses.fetch_add(1, Ordering::Relaxed);
+		let be = self.backend.as_ref()?;
+		match be.load_one(hash) {
+			Ok(Some((header, height, chainwork))) => {
+				let stored = StoredHeader {
+					header,
+					height,
+					chainwork,
+				};
+				self.cache.lock().put(*hash, stored.clone());
+				Some(stored)
+			}
+			Ok(None) => None,
+			Err(e) => {
+				error!(error = %e, hash = %hash, "failed to load header from backend");
+				None
+			}
+		}
+	}
+
+	/// Looks up the hash at a given height on the active chain
+	///
+	/// In production (with backend), reads from the `ACTIVE_CHAIN` table.
+	/// Without a backend (tests only), falls back to walking `prev_hash`
+	/// links through the cache. The fallback returns `None` if any link
+	/// has been evicted from the LRU -- this is acceptable because tests
+	/// use an unbounded cache, and production always has a backend
+	fn active_hash_at(&self, height: u32) -> Option<Hash256> {
+		if height > self.tip_height {
+			return None;
+		}
+		// Try backend first
+		if let Some(ref be) = self.backend {
+			match be.load_active_hash(height) {
+				Ok(Some(hash)) => return Some(hash),
+				Ok(None) => {} // Fall through to cache walk
+				Err(e) => {
+					error!(error = %e, height, "failed to load active chain hash from backend");
+				}
+			}
+		}
+		// Fallback: walk backward from tip via prev_hash (tests only)
+		let mut current = self.tip_hash;
+		loop {
+			let cache = self.cache.lock();
+			let stored = cache.peek(&current)?.clone();
+			drop(cache);
+			if stored.height == height {
+				return Some(current);
+			}
+			if stored.height == 0 {
+				return None;
+			}
+			current = stored.header.prev_hash();
 		}
 	}
 
@@ -403,7 +509,7 @@ impl HeaderStore {
 		tip_height: u32,
 	) -> Result<u32> {
 		if header.prev_hash() != tip_hash {
-			if self.by_hash.contains_key(&header.prev_hash()) {
+			if self.lookup(&header.prev_hash()).is_some() {
 				warn!(
 					block_hash = %hash,
 					prev_hash = %header.prev_hash(),
@@ -431,7 +537,7 @@ impl HeaderStore {
 	fn validate_header(&self, header: &BlockHeader) -> Result<(Hash256, u32)> {
 		let hash = header.block_hash();
 
-		if self.by_hash.contains_key(&hash) {
+		if self.lookup(&hash).is_some() {
 			warn!(block_hash = %hash, "rejecting duplicate header");
 			bail!("duplicate header {hash}");
 		}
@@ -508,7 +614,7 @@ impl HeaderStore {
 		Ok(())
 	}
 
-	/// Inserts a validated header into the in-memory maps (active chain extension only)
+	/// Inserts a validated header into the cache and updates active chain state
 	fn commit_to_memory(&mut self, hash: Hash256, header: &BlockHeader, height: u32, chainwork: U256) {
 		// Update tips: the new header's parent is no longer a tip since it has a child
 		self.tips.remove(&header.prev_hash());
@@ -517,7 +623,7 @@ impl HeaderStore {
 		let mut stripped = header.clone();
 		stripped.strip_auxpow();
 
-		self.by_hash.insert(
+		self.cache.lock().put(
 			hash,
 			StoredHeader {
 				header: stripped,
@@ -525,8 +631,9 @@ impl HeaderStore {
 				chainwork,
 			},
 		);
-		self.active_chain.push(hash);
-		self.active_set.insert(hash);
+
+		self.tip_height = height;
+		self.tip_hash = hash;
 
 		if chainwork > self.best_known_tip.1 {
 			self.best_known_tip = (hash, chainwork);
@@ -567,11 +674,7 @@ impl HeaderStore {
 		self.validate_pow_and_checkpoint(hash, header, height)?;
 
 		// Compute chainwork
-		let parent_chainwork = self
-			.active_chain
-			.last()
-			.and_then(|h| self.by_hash.get(h))
-			.map_or_else(U256::zero, |s| s.chainwork);
+		let parent_chainwork = self.lookup(&self.tip_hash).map_or_else(U256::zero, |s| s.chainwork);
 		#[allow(clippy::arithmetic_side_effects)] // chainwork addition cannot overflow U256 in practice
 		let chainwork = parent_chainwork + work_from_bits(header.bits());
 
@@ -579,6 +682,8 @@ impl HeaderStore {
 		if let Some(ref be) = self.backend {
 			be.persist_header(&hash, header, height, chainwork)
 				.with_context(|| format!("failed to persist header at height {height}"))?;
+			be.set_active_hash(height, &hash)
+				.with_context(|| format!("failed to persist active chain at height {height}"))?;
 		}
 
 		self.commit_to_memory(hash, header, height, chainwork);
@@ -608,6 +713,12 @@ impl HeaderStore {
 				.map(|&(hash, header, height, chainwork)| (hash, header.clone(), height, chainwork))
 				.collect();
 			be.persist_headers(&batch).context("failed to persist header batch")?;
+
+			// Batch-write the active chain entries in a single transaction
+			let active_entries: Vec<(u32, Hash256)> =
+				validated.iter().map(|&(hash, _, height, _)| (height, hash)).collect();
+			be.set_active_hashes(&active_entries)
+				.context("failed to persist active chain batch")?;
 		}
 
 		#[allow(clippy::cast_possible_truncation)] // validated.len() <= headers.len() <= u32::MAX
@@ -636,8 +747,17 @@ impl HeaderStore {
 			.iter()
 			.map(|&(hash, header, height, chainwork)| (hash, header.clone(), height, chainwork))
 			.collect();
-		for (hash, header, height, chainwork) in validated {
-			self.commit_to_memory(hash, header, height, chainwork);
+		for (hash, header, height, chainwork) in &validated {
+			self.commit_to_memory(*hash, header, *height, *chainwork);
+		}
+
+		// Batch-write active chain entries
+		if let Some(ref be) = self.backend {
+			let active_entries: Vec<(u32, Hash256)> =
+				validated.iter().map(|&(hash, _, height, _)| (height, hash)).collect();
+			if let Err(e) = be.set_active_hashes(&active_entries) {
+				error!(error = %e, "failed to persist active chain batch in validate_and_commit");
+			}
 		}
 
 		Ok(batch)
@@ -680,7 +800,7 @@ impl HeaderStore {
 		let mut shadow_tip = self.tip();
 		for header in headers {
 			let hash = header.block_hash();
-			if self.by_hash.contains_key(&hash) {
+			if self.lookup(&hash).is_some() {
 				trace!(block_hash = %hash, "skipping duplicate header in batch");
 				continue;
 			}
@@ -732,7 +852,7 @@ impl HeaderStore {
 
 			// Compute cumulative chainwork
 			let prev_hash = header.prev_hash();
-			let parent_chainwork = self.by_hash.get(&prev_hash).map_or_else(
+			let parent_chainwork = self.lookup(&prev_hash).map_or_else(
 				|| {
 					// Parent is in the pending batch (not yet committed)
 					validated
@@ -799,82 +919,86 @@ impl HeaderStore {
 	}
 
 	/// Looks up a stored header by its block hash
-	pub fn get(&self, hash: &Hash256) -> Option<&StoredHeader> {
-		self.by_hash.get(hash)
+	pub fn get(&self, hash: &Hash256) -> Option<StoredHeader> {
+		self.lookup(hash)
 	}
 
 	/// Returns the block hash at the given height on the active chain, if it exists
 	pub fn hash_at_height(&self, height: u32) -> Option<Hash256> {
-		let idx = height as usize;
-		self.active_chain.get(idx).copied()
+		if height > self.tip_height {
+			return None;
+		}
+		self.active_hash_at(height)
 	}
 
 	/// Returns block hashes for a range of heights in a single call
 	///
-	/// Avoids per-height `RwLock` acquisition by extracting a batch of
-	/// (height, hash) pairs while holding the lock once. Heights beyond
-	/// the current tip are silently skipped
+	/// Avoids per-height lock acquisition by extracting a batch of
+	/// (height, hash) pairs. Heights beyond the current tip are silently skipped
 	pub fn hashes_in_range(&self, start: u32, end: u32) -> Vec<(u32, Hash256)> {
-		let start_idx = start as usize;
-		let end_idx = (end as usize).min(self.active_chain.len());
-		if start_idx >= end_idx {
+		let capped_end = end.min(self.tip_height.saturating_add(1));
+		if start >= capped_end {
 			return Vec::new();
 		}
-		// start_idx..end_idx is bounded by active_chain.len() via the min() above
-		#[allow(clippy::indexing_slicing)]
-		let slice = &self.active_chain[start_idx..end_idx];
-		slice
-			.iter()
-			.enumerate()
-			.map(|(i, &hash)| {
-				// i bounded by slice len which fits in u32 (chain heights are u32)
-				#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
-				let height = start + i as u32;
-				(height, hash)
-			})
-			.collect()
+
+		self.backend.as_ref().map_or_else(
+			|| {
+				// No backend (tests): linear scan of cache entries by height
+				let cache = self.cache.lock();
+				let mut result = Vec::new();
+				for h in start..capped_end {
+					if let Some((hash, _)) = cache.iter().find(|(_, stored)| stored.height == h) {
+						result.push((h, *hash));
+					}
+				}
+				result
+			},
+			|be| match be.load_active_hashes_range(start, capped_end) {
+				Ok(result) => result,
+				Err(e) => {
+					error!(error = %e, start, end = capped_end, "failed to load active hashes range");
+					Vec::new()
+				}
+			},
+		)
 	}
 
 	/// Returns the compact target (nBits) of the current chain tip
 	pub fn tip_bits(&self) -> u32 {
-		let (tip_hash, _) = self.tip();
-		// tip hash always exists in by_hash
-		#[allow(clippy::indexing_slicing)] // tip hash is always present
-		self.by_hash[&tip_hash].header.bits()
+		self.lookup(&self.tip_hash).map_or(0, |s| s.header.bits())
 	}
 
 	/// Returns the current active chain tip as (hash, height)
-	pub fn tip(&self) -> (Hash256, u32) {
-		let height = self.height();
-
-		// active_chain always has at least the genesis entry
-		#[allow(clippy::indexing_slicing)] // active_chain is never empty (genesis is always present)
-		let hash = self.active_chain[height as usize];
-
-		(hash, height)
+	pub const fn tip(&self) -> (Hash256, u32) {
+		(self.tip_hash, self.tip_height)
 	}
 
 	/// Returns the height of the current active chain tip
-	pub fn height(&self) -> u32 {
-		debug_assert!(
-			!self.active_chain.is_empty(),
-			"active_chain must always contain at least the genesis entry"
-		);
-		// Safe because active_chain always contains at least the genesis entry
-		#[allow(clippy::arithmetic_side_effects)] // active_chain is never empty
-		let h = self.active_chain.len() - 1;
-
-		#[allow(clippy::cast_possible_truncation)] // chain height will never exceed u32::MAX
-		let h = h as u32;
-		h
+	pub const fn height(&self) -> u32 {
+		self.tip_height
 	}
 
 	/// Returns the genesis block hash
+	///
+	/// The store is always initialized with genesis, so this always succeeds.
+	/// If genesis is somehow missing (corrupted state), logs an error and
+	/// returns `tip_hash` as a best-effort fallback rather than panicking
 	pub fn genesis(&self) -> Hash256 {
-		// active_chain always has at least the genesis entry at index 0
-		#[allow(clippy::indexing_slicing)] // active_chain is never empty (genesis is always present)
-		let hash = self.active_chain[0];
-		hash
+		if let Some(hash) = self.active_hash_at(0) {
+			return hash;
+		}
+		// Fallback: scan cache for height 0 (test-only without backend)
+		let result = self
+			.cache
+			.lock()
+			.iter()
+			.find(|(_, stored)| stored.height == 0)
+			.map(|(hash, _)| *hash);
+		if let Some(hash) = result {
+			return hash;
+		}
+		error!("genesis header missing from header store, this should never happen");
+		self.tip_hash
 	}
 
 	/// Builds a block locator vector from tip back to genesis
@@ -882,16 +1006,16 @@ impl HeaderStore {
 	/// The first 10 hashes step back by 1, then the step doubles each iteration.
 	/// Genesis is always the last entry. The result is capped at `MAX_LOCATOR_HASHES`
 	pub fn build_locator(&self) -> Vec<Hash256> {
-		let tip_height = self.height();
+		let tip_height = self.tip_height;
 		let mut locator = Vec::new();
 		let mut height = tip_height;
 		let mut step: u32 = 1;
 		let mut consecutive = 0u32;
 
 		loop {
-			// active_chain is indexed by height; height is always within bounds here
-			#[allow(clippy::indexing_slicing)] // height is bounded by tip_height which is active_chain.len()-1
-			locator.push(self.active_chain[height as usize]);
+			if let Some(hash) = self.active_hash_at(height) {
+				locator.push(hash);
+			}
 
 			if locator.len() >= MAX_LOCATOR_HASHES {
 				break;
@@ -916,8 +1040,7 @@ impl HeaderStore {
 		}
 
 		// Always include genesis if not already present
-		#[allow(clippy::indexing_slicing)] // active_chain is never empty
-		let genesis = self.active_chain[0];
+		let genesis = self.genesis();
 		if locator.last().copied() != Some(genesis) && locator.len() < MAX_LOCATOR_HASHES {
 			locator.push(genesis);
 		}
@@ -932,7 +1055,7 @@ impl HeaderStore {
 	/// header is included in the result). Returns an empty vec if `start_height`
 	/// is already at or beyond the tip
 	pub fn get_headers_after(&self, start_height: u32, max_count: usize, stop_hash: Hash256) -> Vec<BlockHeader> {
-		let tip_height = self.height();
+		let tip_height = self.tip_height;
 		if start_height >= tip_height {
 			return Vec::new();
 		}
@@ -943,11 +1066,9 @@ impl HeaderStore {
 		let mut h = start_height + 1;
 
 		while h <= tip_height && headers.len() < max_count {
-			// h is bounded by tip_height which is active_chain.len()-1
-			#[allow(clippy::indexing_slicing)] // h <= tip_height, always a valid index
-			let hash = self.active_chain[h as usize];
-
-			if let Some(stored) = self.by_hash.get(&hash) {
+			if let Some(hash) = self.active_hash_at(h)
+				&& let Some(stored) = self.lookup(&hash)
+			{
 				headers.push(stored.header.clone());
 				if stop_hash != Hash256::ZERO && hash == stop_hash {
 					break;
@@ -977,7 +1098,7 @@ impl HeaderStore {
 		let hash = header.block_hash();
 
 		// Already known?
-		if self.by_hash.contains_key(&hash) {
+		if self.lookup(&hash).is_some() {
 			return Ok(AcceptResult::AlreadyKnown);
 		}
 
@@ -988,8 +1109,7 @@ impl HeaderStore {
 
 		// Get parent
 		let parent = self
-			.by_hash
-			.get(&header.prev_hash())
+			.lookup(&header.prev_hash())
 			.context("orphan header: unknown prev_hash")?;
 		let height = parent.height.checked_add(1).context("chain height overflow")?;
 		#[allow(clippy::arithmetic_side_effects)] // chainwork addition cannot overflow U256 in practice
@@ -1052,19 +1172,23 @@ impl HeaderStore {
 			height,
 			chainwork,
 		};
-		self.by_hash.insert(hash, stored);
+		self.cache.lock().put(hash, stored);
 
 		// Check if this creates a better chain
 		if chainwork > self.best_known_tip.1 {
 			self.best_known_tip = (hash, chainwork);
 			// Is this NOT extending the active chain?
-			let active_tip = self.active_chain.last();
-			if active_tip != Some(&prev_hash) {
+			if self.tip_hash != prev_hash {
 				return Ok(AcceptResult::NeedReorg);
 			}
-			// Extends active chain directly -- just append
-			self.active_chain.push(hash);
-			self.active_set.insert(hash);
+			// Extends active chain directly -- just update tip and active chain
+			if let Some(ref be) = self.backend
+				&& let Err(e) = be.set_active_hash(height, &hash)
+			{
+				error!(error = %e, height, "failed to persist active chain hash for accepted header");
+			}
+			self.tip_height = height;
+			self.tip_hash = hash;
 		}
 
 		Ok(AcceptResult::Accepted)
@@ -1074,12 +1198,12 @@ impl HeaderStore {
 	pub fn find_fork_point(&self, hash_a: Hash256, hash_b: Hash256) -> Result<Hash256> {
 		let mut a = hash_a;
 		let mut b = hash_b;
-		let mut height_a = self.by_hash.get(&a).context("hash_a not found")?.height;
-		let mut height_b = self.by_hash.get(&b).context("hash_b not found")?.height;
+		let mut height_a = self.lookup(&a).context("hash_a not found")?.height;
+		let mut height_b = self.lookup(&b).context("hash_b not found")?.height;
 
 		// Equalize heights
 		while height_a > height_b {
-			let stored = self.by_hash.get(&a).context("broken chain")?;
+			let stored = self.lookup(&a).context("broken chain")?;
 			a = stored.header.prev_hash();
 			#[allow(clippy::arithmetic_side_effects)] // height_a > height_b, so decrement is safe
 			{
@@ -1087,7 +1211,7 @@ impl HeaderStore {
 			}
 		}
 		while height_b > height_a {
-			let stored = self.by_hash.get(&b).context("broken chain")?;
+			let stored = self.lookup(&b).context("broken chain")?;
 			b = stored.header.prev_hash();
 			#[allow(clippy::arithmetic_side_effects)] // height_b > height_a, so decrement is safe
 			{
@@ -1101,8 +1225,8 @@ impl HeaderStore {
 			if steps > height_a {
 				bail!("find_fork_point exceeded depth {steps} without convergence (corrupt chain data?)");
 			}
-			let sa = self.by_hash.get(&a).context("broken chain")?;
-			let sb = self.by_hash.get(&b).context("broken chain")?;
+			let sa = self.lookup(&a).context("broken chain")?;
+			let sb = self.lookup(&b).context("broken chain")?;
 			a = sa.header.prev_hash();
 			b = sb.header.prev_hash();
 			steps = steps.saturating_add(1);
@@ -1117,7 +1241,7 @@ impl HeaderStore {
 		let mut path = Vec::new();
 		let mut current = to;
 		while current != from {
-			let stored = self.by_hash.get(&current).context("broken chain in get_path")?;
+			let stored = self.lookup(&current).context("broken chain in get_path")?;
 			path.push((current, stored.height));
 			current = stored.header.prev_hash();
 		}
@@ -1125,24 +1249,39 @@ impl HeaderStore {
 		Ok(path)
 	}
 
-	/// Switches the active chain to a new tip by rebuilding `active_chain` and `active_set`
+	/// Switches the active chain to a new tip
+	///
+	/// Finds the fork point between the current active tip and the new tip,
+	/// then rebuilds the active chain from the fork point forward
 	pub fn switch_active_chain(&mut self, new_tip: Hash256) -> Result<()> {
-		let old_tip = *self.active_chain.last().context("empty active chain")?;
+		let old_tip = self.tip_hash;
 
-		// Rebuild active_chain by walking back from new_tip
-		let mut chain = Vec::new();
+		let fork_point = self.find_fork_point(old_tip, new_tip)?;
+		let fork_stored = self.lookup(&fork_point).context("fork point not found")?;
+		let fork_height = fork_stored.height;
+
+		// Walk from new_tip back to fork point, collect new segment
+		let mut new_segment = Vec::new();
 		let mut current = new_tip;
-		loop {
-			chain.push(current);
-			let stored = self.by_hash.get(&current).context("broken chain")?;
-			if stored.height == 0 {
-				break; // genesis
-			}
+		while current != fork_point {
+			let stored = self.lookup(&current).context("broken chain during reorg")?;
+			new_segment.push((stored.height, current));
 			current = stored.header.prev_hash();
 		}
-		chain.reverse();
-		self.active_set = chain.iter().copied().collect();
-		self.active_chain = chain;
+		new_segment.reverse();
+
+		// Truncate active chain at fork_height + 1, then write new segment
+		if let Some(ref be) = self.backend {
+			#[allow(clippy::arithmetic_side_effects)] // fork_height < tip, so +1 is safe
+			be.truncate_active_chain(fork_height + 1)?;
+			be.set_active_hashes(&new_segment)?;
+		}
+
+		// Update tip
+		if let Some(&(last_height, last_hash)) = new_segment.last() {
+			self.tip_height = last_height;
+			self.tip_hash = last_hash;
+		}
 
 		// Update tips: old active tip becomes fork tip, new tip is now active
 		self.tips.insert(old_tip);
@@ -1189,7 +1328,7 @@ impl HeaderStore {
 	/// Returns the best known tip as (hash, height, chainwork)
 	pub fn best_tip(&self) -> (Hash256, u32, U256) {
 		let (hash, chainwork) = self.best_known_tip;
-		let height = self.by_hash.get(&hash).map_or(0, |s| s.height);
+		let height = self.lookup(&hash).map_or(0, |s| s.height);
 		(hash, height, chainwork)
 	}
 
@@ -1204,34 +1343,58 @@ impl HeaderStore {
 	/// under old consensus rules. Headers at or below `height` are kept.
 	/// No-op if `height` is at or above the current tip
 	pub fn truncate_to_height(&mut self, height: u32) {
-		#[allow(clippy::cast_possible_truncation)] // active_chain length fits u32
-		let current = self.active_chain.len().saturating_sub(1) as u32;
-		if height >= current {
+		if height >= self.tip_height {
 			return;
 		}
 
-		// Remove headers above the target height
-		#[allow(clippy::arithmetic_side_effects)] // height < current, so height + 1 <= current
-		let removed: Vec<Hash256> = self.active_chain.drain((height as usize + 1)..).collect();
-		for hash in &removed {
-			self.active_set.remove(hash);
-			self.by_hash.remove(hash);
+		let old_height = self.tip_height;
+
+		// Collect hashes to remove by walking backward from tip before we pop anything
+		let mut to_remove = Vec::new();
+		let mut new_tip_hash = self.tip_hash;
+		{
+			let mut current = self.tip_hash;
+			loop {
+				let cache = self.cache.lock();
+				let stored = match cache.peek(&current) {
+					Some(s) => s.clone(),
+					None => break,
+				};
+				drop(cache);
+				if stored.height <= height {
+					new_tip_hash = current;
+					break;
+				}
+				to_remove.push(current);
+				if stored.height == 0 {
+					break;
+				}
+				current = stored.header.prev_hash();
+			}
+		}
+
+		// Pop removed headers from cache
+		for hash in &to_remove {
+			self.cache.lock().pop(hash);
 			self.tips.remove(hash);
 		}
 
-		// The new tip is now a tip
-		if let Some(&new_tip) = self.active_chain.last() {
-			self.tips.insert(new_tip);
+		// Truncate backend
+		if let Some(ref be) = self.backend {
+			#[allow(clippy::arithmetic_side_effects)] // height < old_height, so +1 is safe
+			if let Err(e) = be.truncate_active_chain(height + 1) {
+				error!(error = %e, height, "failed to truncate active chain in backend");
+			}
 		}
+
+		// Update tip
+		self.tip_hash = new_tip_hash;
+		self.tip_height = height;
+		self.tips.insert(new_tip_hash);
 
 		self.recompute_best_tip();
 
-		info!(
-			old_height = current,
-			new_height = height,
-			removed = removed.len(),
-			"truncated header store"
-		);
+		info!(old_height, new_height = height, "truncated header store");
 	}
 
 	/// Purges fork headers that are too old or too numerous
@@ -1241,8 +1404,7 @@ impl HeaderStore {
 			.tips
 			.iter()
 			.filter(|tip| {
-				self.by_hash
-					.get(tip)
+				self.lookup(tip)
 					.is_some_and(|s| active_tip_height.saturating_sub(s.height) > MAX_FORK_AGE)
 			})
 			.copied()
@@ -1251,17 +1413,18 @@ impl HeaderStore {
 			self.remove_fork(*tip);
 		}
 
-		// Count-based: if too many non-active headers, purge oldest
-		let non_active_count = self.by_hash.len().saturating_sub(self.active_chain.len());
-		if non_active_count > MAX_FORK_HEADERS {
+		// Count-based: if too many fork tips remain, purge oldest first.
+		// With LRU-backed storage we can't cheaply count non-active headers,
+		// so we use tip count as the pressure signal
+		if self.tips.len() > MAX_FORK_HEADERS {
 			let mut fork_tips: Vec<(Hash256, u32)> = self
 				.tips
 				.iter()
-				.filter_map(|tip| self.by_hash.get(tip).map(|s| (*tip, s.height)))
+				.filter_map(|tip| self.lookup(tip).map(|s| (*tip, s.height)))
 				.collect();
 			fork_tips.sort_unstable_by_key(|(_, h)| *h);
 			for (tip, _) in fork_tips {
-				if self.by_hash.len().saturating_sub(self.active_chain.len()) <= MAX_FORK_HEADERS {
+				if self.tips.len() <= MAX_FORK_HEADERS {
 					break;
 				}
 				self.remove_fork(tip);
@@ -1275,7 +1438,7 @@ impl HeaderStore {
 	fn descends_from(&self, tip: Hash256, ancestor: Hash256) -> bool {
 		let mut current = tip;
 		while current != ancestor {
-			match self.by_hash.get(&current) {
+			match self.lookup(&current) {
 				Some(stored) if stored.height > 0 => current = stored.header.prev_hash(),
 				_ => return false,
 			}
@@ -1286,12 +1449,12 @@ impl HeaderStore {
 	/// Recomputes `best_known_tip` from the active chain tip and all valid tips
 	fn recompute_best_tip(&mut self) {
 		// Active chain tip is always a candidate
-		let active_tip = self.active_chain.last().copied().unwrap_or(Hash256::ZERO);
-		let active_work = self.by_hash.get(&active_tip).map_or_else(U256::zero, |s| s.chainwork);
+		let active_tip = self.tip_hash;
+		let active_work = self.lookup(&active_tip).map_or_else(U256::zero, |s| s.chainwork);
 		let mut best = (active_tip, active_work);
 
 		for &tip in &self.tips {
-			if let Some(stored) = self.by_hash.get(&tip)
+			if let Some(stored) = self.lookup(&tip)
 				&& stored.chainwork > best.1
 			{
 				best = (tip, stored.chainwork);
@@ -1305,22 +1468,41 @@ impl HeaderStore {
 	fn remove_fork(&mut self, tip: Hash256) {
 		self.tips.remove(&tip);
 		let mut current = tip;
-		loop {
+		while let Some(stored) = self.lookup(&current) {
 			// Don't remove active chain members
-			if self.active_set.contains(&current) {
+			if self.active_hash_at(stored.height) == Some(current) {
 				break;
 			}
-			let prev = match self.by_hash.get(&current) {
-				Some(s) => s.header.prev_hash(),
-				None => break,
-			};
-			self.by_hash.remove(&current);
-			// Stop if prev still has other children in the tree (shared ancestor)
-			let has_remaining_child = self.by_hash.values().any(|s| s.header.prev_hash() == prev);
+			let prev = stored.header.prev_hash();
+			// Pop current and check for remaining children in a single lock
+			let mut cache = self.cache.lock();
+			cache.pop(&current);
+			let has_remaining_child = cache.iter().any(|(_, s)| s.header.prev_hash() == prev);
+			drop(cache);
 			if has_remaining_child {
 				break;
 			}
 			current = prev;
+		}
+	}
+
+	/// Logs LRU cache hit/miss statistics
+	pub fn log_cache_stats(&self) {
+		let hits = self.cache_hits.load(Ordering::Relaxed);
+		let misses = self.cache_misses.load(Ordering::Relaxed);
+		let total = hits.saturating_add(misses);
+		if total > 0 {
+			// Stats logging only, precision loss and float math are acceptable
+			#[allow(clippy::cast_precision_loss, clippy::float_arithmetic)]
+			let hit_rate = (hits as f64) / (total as f64) * 100.0;
+			info!(
+				hits,
+				misses,
+				total,
+				hit_rate = format_args!("{hit_rate:.1}%"),
+				cache_size = self.cache.lock().len(),
+				"header cache stats"
+			);
 		}
 	}
 }

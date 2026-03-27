@@ -310,6 +310,34 @@ impl HeaderStoreBackend for FailingBackend {
 	fn clear(&self) -> Result<()> {
 		Ok(())
 	}
+
+	fn load_one(&self, _hash: &Hash256) -> Result<Option<(BlockHeader, u32, U256)>> {
+		Ok(None)
+	}
+
+	fn load_active_hash(&self, _height: u32) -> Result<Option<Hash256>> {
+		Ok(None)
+	}
+
+	fn load_active_hashes_range(&self, _start: u32, _end: u32) -> Result<Vec<(u32, Hash256)>> {
+		Ok(Vec::new())
+	}
+
+	fn set_active_hash(&self, _height: u32, _hash: &Hash256) -> Result<()> {
+		Ok(())
+	}
+
+	fn set_active_hashes(&self, _entries: &[(u32, Hash256)]) -> Result<()> {
+		Ok(())
+	}
+
+	fn truncate_active_chain(&self, _new_len: u32) -> Result<()> {
+		Ok(())
+	}
+
+	fn active_chain_len(&self) -> Result<u32> {
+		Ok(0)
+	}
 }
 
 #[test]
@@ -449,4 +477,129 @@ fn redb_clear_wipes_all_data() {
 
 	backend.clear().unwrap();
 	assert_eq!(backend.count().unwrap(), 0);
+}
+
+// -- HeaderStoreBackend new method tests --
+
+#[test]
+fn test_load_one_returns_persisted_header() {
+	let dir = tempfile::tempdir().unwrap();
+	let backend = open_at(&dir.path().join("headers.redb"));
+
+	let h1 = make_header(genesis_hash(), 100);
+	let h1_hash = h1.block_hash();
+	let chainwork = i0coin_core::consensus::U256::from(12345u64);
+
+	backend.persist_header(&h1_hash, &h1, 1, chainwork).unwrap();
+
+	let result = backend.load_one(&h1_hash).unwrap();
+	assert!(result.is_some());
+	let (loaded_header, loaded_height, loaded_chainwork) = result.unwrap();
+	assert_eq!(loaded_header, h1);
+	assert_eq!(loaded_height, 1);
+	assert_eq!(loaded_chainwork, chainwork);
+}
+
+#[test]
+fn test_load_one_returns_none_for_unknown_hash() {
+	let dir = tempfile::tempdir().unwrap();
+	let backend = open_at(&dir.path().join("headers.redb"));
+
+	let unknown_hash = Hash256::from_bytes([0xde; 32]);
+	let result = backend.load_one(&unknown_hash).unwrap();
+	assert!(result.is_none());
+}
+
+#[test]
+fn test_active_chain_set_and_load() {
+	let dir = tempfile::tempdir().unwrap();
+	let backend = open_at(&dir.path().join("headers.redb"));
+
+	let gh = genesis_hash();
+	let h1 = make_header(gh, 100);
+	let h1_hash = h1.block_hash();
+
+	backend.set_active_hash(0, &gh).unwrap();
+	backend.set_active_hash(1, &h1_hash).unwrap();
+
+	assert_eq!(backend.load_active_hash(0).unwrap(), Some(gh));
+	assert_eq!(backend.load_active_hash(1).unwrap(), Some(h1_hash));
+	assert_eq!(backend.load_active_hash(2).unwrap(), None);
+	assert_eq!(backend.active_chain_len().unwrap(), 2);
+}
+
+#[test]
+fn test_active_chain_batch_set() {
+	let dir = tempfile::tempdir().unwrap();
+	let backend = open_at(&dir.path().join("headers.redb"));
+
+	let hashes: Vec<Hash256> = (0u8..5).map(|i| Hash256::from_bytes([i; 32])).collect();
+	let entries: Vec<(u32, Hash256)> = hashes.iter().copied().enumerate().map(|(i, h)| (i as u32, h)).collect();
+
+	backend.set_active_hashes(&entries).unwrap();
+
+	for (i, expected_hash) in hashes.iter().enumerate() {
+		assert_eq!(
+			backend.load_active_hash(i as u32).unwrap(),
+			Some(*expected_hash),
+			"mismatch at height {i}"
+		);
+	}
+	assert_eq!(backend.active_chain_len().unwrap(), 5);
+}
+
+#[test]
+fn test_active_chain_range() {
+	let dir = tempfile::tempdir().unwrap();
+	let backend = open_at(&dir.path().join("headers.redb"));
+
+	let hashes: Vec<Hash256> = (0u8..10).map(|i| Hash256::from_bytes([i; 32])).collect();
+	let entries: Vec<(u32, Hash256)> = hashes.iter().copied().enumerate().map(|(i, h)| (i as u32, h)).collect();
+	backend.set_active_hashes(&entries).unwrap();
+
+	// Range 3..7 returns heights 3,4,5,6
+	let range = backend.load_active_hashes_range(3, 7).unwrap();
+	assert_eq!(range.len(), 4);
+	let range_heights: Vec<u32> = range.iter().map(|(h, _)| *h).collect();
+	assert_eq!(range_heights, vec![3, 4, 5, 6]);
+	for (height, hash) in &range {
+		assert_eq!(*hash, hashes[*height as usize]);
+	}
+
+	// Range 8..20 returns only heights 8,9 (only those that exist)
+	let tail = backend.load_active_hashes_range(8, 20).unwrap();
+	assert_eq!(tail.len(), 2);
+	let tail_heights: Vec<u32> = tail.iter().map(|(h, _)| *h).collect();
+	assert_eq!(tail_heights, vec![8, 9]);
+}
+
+#[test]
+fn test_active_chain_truncate() {
+	let dir = tempfile::tempdir().unwrap();
+	let backend = open_at(&dir.path().join("headers.redb"));
+
+	let entries: Vec<(u32, Hash256)> = (0u8..5).map(|i| (u32::from(i), Hash256::from_bytes([i; 32]))).collect();
+	backend.set_active_hashes(&entries).unwrap();
+	assert_eq!(backend.active_chain_len().unwrap(), 5);
+
+	backend.truncate_active_chain(3).unwrap();
+
+	assert_eq!(backend.active_chain_len().unwrap(), 3);
+	assert!(backend.load_active_hash(2).unwrap().is_some());
+	assert_eq!(backend.load_active_hash(3).unwrap(), None);
+	assert_eq!(backend.load_active_hash(4).unwrap(), None);
+}
+
+#[test]
+fn test_clear_also_clears_active_chain() {
+	let dir = tempfile::tempdir().unwrap();
+	let backend = open_at(&dir.path().join("headers.redb"));
+
+	let entries: Vec<(u32, Hash256)> = (0u8..5).map(|i| (u32::from(i), Hash256::from_bytes([i; 32]))).collect();
+	backend.set_active_hashes(&entries).unwrap();
+	assert_eq!(backend.active_chain_len().unwrap(), 5);
+
+	backend.clear().unwrap();
+
+	assert_eq!(backend.active_chain_len().unwrap(), 0);
 }

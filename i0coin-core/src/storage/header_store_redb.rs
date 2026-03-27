@@ -32,6 +32,12 @@ const HEADERS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("headers
 /// Table storing invalid tip hashes (hash -> empty value)
 const INVALID_TIPS: TableDefinition<&[u8; 32], ()> = TableDefinition::new("invalid_tips");
 
+/// Table mapping height (u32) to block hash on the active chain
+///
+/// Used to reconstruct the active chain without loading all headers into RAM.
+/// Only active-chain entries are stored; fork headers are not indexed by height
+const ACTIVE_CHAIN: TableDefinition<u32, &[u8; 32]> = TableDefinition::new("active_chain");
+
 /// Sanity cap for header count to prevent memory exhaustion from corrupted databases
 const MAX_LOADABLE_HEADERS: u64 = 10_000_000;
 
@@ -46,7 +52,7 @@ pub struct RedbHeaderStore {
 impl RedbHeaderStore {
 	/// Opens (or creates) a header database at the given path
 	pub fn open(path: &Path) -> Result<Self> {
-		let db = super::open_or_recreate_db(path)?;
+		let db = super::open_or_recreate_db_with_cache(path, Some(32 * 1024 * 1024))?;
 
 		{
 			let txn = db.begin_write().context("failed to begin write txn for schema check")?;
@@ -55,6 +61,9 @@ impl RedbHeaderStore {
 				let _t = txn
 					.open_table(INVALID_TIPS)
 					.context("failed to open invalid_tips table")?;
+				let _t = txn
+					.open_table(ACTIVE_CHAIN)
+					.context("failed to open active_chain table")?;
 			}
 			txn.commit().context("failed to commit table creation")?;
 		}
@@ -235,11 +244,137 @@ impl HeaderStoreBackend for RedbHeaderStore {
 		if let Err(e) = txn.delete_table(INVALID_TIPS) {
 			tracing::warn!(error = %e, "failed to delete invalid_tips table during clear (may not exist)");
 		}
+		if let Err(e) = txn.delete_table(ACTIVE_CHAIN) {
+			tracing::warn!(error = %e, "failed to delete active_chain table during clear (may not exist)");
+		}
 		txn.open_table(HEADERS)
 			.context("failed to recreate headers table after clear")?;
 		txn.open_table(INVALID_TIPS)
 			.context("failed to recreate invalid_tips table after clear")?;
+		txn.open_table(ACTIVE_CHAIN)
+			.context("failed to recreate active_chain table after clear")?;
 		txn.commit().context("failed to commit clear")?;
 		Ok(())
+	}
+
+	fn load_one(&self, hash: &Hash256) -> Result<Option<(BlockHeader, u32, U256)>> {
+		let txn = self.db.begin_read().context("failed to begin read txn for load_one")?;
+		let table = txn.open_table(HEADERS).context("failed to open headers table")?;
+		let guard = table.get(hash.as_bytes()).context("failed to get header by hash")?;
+		match guard {
+			Some(value) => {
+				let buf: &[u8] = value.value();
+				let (_hash, header, height, chainwork) = decode_entry(hash.as_bytes(), buf)?;
+				Ok(Some((header, height, chainwork)))
+			}
+			None => Ok(None),
+		}
+	}
+
+	fn load_active_hash(&self, height: u32) -> Result<Option<Hash256>> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for load_active_hash")?;
+		let table = txn
+			.open_table(ACTIVE_CHAIN)
+			.context("failed to open active_chain table")?;
+		let guard = table.get(height).context("failed to get active chain hash")?;
+		Ok(guard.map(|v| Hash256::from_bytes(*v.value())))
+	}
+
+	fn load_active_hashes_range(&self, start: u32, end: u32) -> Result<Vec<(u32, Hash256)>> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for load_active_hashes_range")?;
+		let table = txn
+			.open_table(ACTIVE_CHAIN)
+			.context("failed to open active_chain table")?;
+		let iter = table.range(start..end).context("failed to range scan active_chain")?;
+		let mut result = Vec::new();
+		for entry in iter {
+			let (key, value) = entry.context("failed to read active_chain entry")?;
+			result.push((key.value(), Hash256::from_bytes(*value.value())));
+		}
+		Ok(result)
+	}
+
+	fn set_active_hash(&self, height: u32, hash: &Hash256) -> Result<()> {
+		let txn = self
+			.db
+			.begin_write()
+			.context("failed to begin write txn for set_active_hash")?;
+		{
+			let mut table = txn
+				.open_table(ACTIVE_CHAIN)
+				.context("failed to open active_chain table")?;
+			table
+				.insert(height, hash.as_bytes())
+				.context("failed to insert active chain hash")?;
+		}
+		txn.commit().context("failed to commit set_active_hash")?;
+		Ok(())
+	}
+
+	fn set_active_hashes(&self, entries: &[(u32, Hash256)]) -> Result<()> {
+		if entries.is_empty() {
+			return Ok(());
+		}
+		let txn = self
+			.db
+			.begin_write()
+			.context("failed to begin write txn for set_active_hashes")?;
+		{
+			let mut table = txn
+				.open_table(ACTIVE_CHAIN)
+				.context("failed to open active_chain table")?;
+			for (height, hash) in entries {
+				table
+					.insert(*height, hash.as_bytes())
+					.context("failed to insert active chain hash in batch")?;
+			}
+		}
+		txn.commit().context("failed to commit set_active_hashes")?;
+		Ok(())
+	}
+
+	fn truncate_active_chain(&self, new_len: u32) -> Result<()> {
+		let txn = self
+			.db
+			.begin_write()
+			.context("failed to begin write txn for truncate_active_chain")?;
+		{
+			let mut table = txn
+				.open_table(ACTIVE_CHAIN)
+				.context("failed to open active_chain table")?;
+			// Collect keys to remove first, then remove them
+			let keys: Vec<u32> = table
+				.range(new_len..)
+				.context("failed to range scan for truncation")?
+				.map(|entry| entry.map(|(k, _)| k.value()))
+				.collect::<std::result::Result<Vec<_>, _>>()
+				.context("failed to read entries during truncation")?;
+			for key in keys {
+				table
+					.remove(key)
+					.context("failed to remove active chain entry during truncation")?;
+			}
+		}
+		txn.commit().context("failed to commit truncate_active_chain")?;
+		Ok(())
+	}
+
+	fn active_chain_len(&self) -> Result<u32> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for active_chain_len")?;
+		let table = txn
+			.open_table(ACTIVE_CHAIN)
+			.context("failed to open active_chain table")?;
+		let len = table.len().context("failed to get active_chain length")?;
+		#[allow(clippy::cast_possible_truncation)] // active chain length will never exceed u32::MAX
+		Ok(len as u32)
 	}
 }

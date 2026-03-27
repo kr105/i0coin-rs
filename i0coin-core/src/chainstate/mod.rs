@@ -115,8 +115,8 @@ impl ChainState {
 	#[allow(clippy::missing_panics_doc)] // unwrap is after a length check, can't panic
 	pub fn open(datadir: &Path, script_verify_height: u32, profile: Arc<ConsensusProfile>) -> Result<Self> {
 		let db_path = datadir.join("chainstate.redb");
-		// 256 MiB cache for the UTXO B-tree -- biggest win during IBD
-		let db = crate::storage::open_or_recreate_db_with_cache(&db_path, Some(256 * 1024 * 1024))?;
+		// 64 MiB cache for the UTXO B-tree -- biggest win during IBD
+		let db = crate::storage::open_or_recreate_db_with_cache(&db_path, Some(64 * 1024 * 1024))?;
 
 		// Ensure all tables exist
 		let txn = db

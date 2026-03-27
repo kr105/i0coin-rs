@@ -2021,6 +2021,7 @@ dependencies = [
  "dashmap",
  "dirs",
  "k256",
+ "lru",
  "parking_lot",
  "rand 0.10.0",
  "rayon",

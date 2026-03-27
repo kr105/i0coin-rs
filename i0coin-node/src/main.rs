@@ -339,7 +339,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	}
 
 	// Create channel for forwarding received blocks to the download manager
-	let (block_tx, block_rx) = tokio::sync::mpsc::channel(512);
+	let (block_tx, block_rx) = tokio::sync::mpsc::channel(128);
 	node_manager.set_block_sender(block_tx);
 
 	// Create channel for locally mined blocks to flow into the download manager

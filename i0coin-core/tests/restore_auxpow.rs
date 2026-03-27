@@ -6,7 +6,7 @@
 use i0coin_core::auxpow::AuxPow;
 use i0coin_core::nodes::restore_auxpow_from_blocks;
 use i0coin_core::storage::block_store::BlockStore;
-use i0coin_core::types::block::{BlockHeader, V1Header, V2Header, HeaderCore};
+use i0coin_core::types::block::{BlockHeader, HeaderCore, V1Header, V2Header};
 use i0coin_core::types::hash::Hash256;
 use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
@@ -87,9 +87,7 @@ fn skips_non_auxpow_headers() {
 	let dir = tempfile::tempdir().unwrap();
 	let store = BlockStore::open(dir.path()).unwrap();
 
-	let mut headers = vec![
-		BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_000, 0x1d00_ffff, 1),
-	];
+	let mut headers = vec![BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_000, 0x1d00_ffff, 1)];
 	restore_auxpow_from_blocks(&store, &mut headers);
 
 	assert!(headers[0].auxpow().is_none());

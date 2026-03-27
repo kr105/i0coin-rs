@@ -21,7 +21,7 @@ use crate::types::block::Block;
 use crate::types::hash::Hash256;
 
 /// Maximum blocks in flight across all peers
-const WINDOW_SIZE: usize = 512;
+const WINDOW_SIZE: usize = 128;
 
 /// Maximum blocks in flight per individual peer
 const PER_PEER_LIMIT: usize = 48;
@@ -65,7 +65,6 @@ const PENDING_PRESSURE: usize = WINDOW_SIZE / 2;
 /// and writes raw block data to flat files on disk.
 ///
 /// Performance design:
-/// - In-memory `HashSet` tracks stored blocks (no redb reads in hot path)
 /// - Batch header lookups via `hashes_in_range` (one `RwLock` acquire per fill)
 /// - Refill threshold prevents micro-batches (waits for 25% window free)
 pub struct BlockDownloadManager {
@@ -87,8 +86,6 @@ pub struct BlockDownloadManager {
 	pub in_flight: HashMap<Hash256, InFlightEntry>,
 	/// Next chain height to request
 	pub next_height: u32,
-	/// In-memory set of all stored block hashes (avoids redb reads)
-	stored_hashes: HashSet<Hash256>,
 	/// Blocks waiting to be connected in order, keyed by height
 	pub pending_blocks: BTreeMap<u32, (Hash256, Block, Vec<u8>)>,
 	/// Next height that needs to be connected to the chainstate
@@ -105,6 +102,14 @@ pub struct BlockDownloadManager {
 	tip_height_tx: watch::Sender<u32>,
 	/// Channel to notify the wallet of block connect/disconnect events
 	wallet_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>,
+	/// Cached count of stored blocks (avoids per-block redb reads)
+	stored_count: u32,
+	/// When the download manager was created (for IBD timing)
+	ibd_start: Instant,
+	/// Peak `pending_blocks` size observed
+	peak_pending: usize,
+	/// Whether IBD completion has been logged
+	ibd_complete_logged: bool,
 	/// Shutdown flag checked in sync-heavy loops
 	shutdown: Arc<AtomicBool>,
 }
@@ -122,11 +127,6 @@ pub struct InFlightEntry {
 impl BlockDownloadManager {
 	/// Creates a new download manager starting from height 1
 	///
-	/// Loads all existing block hashes from the store index into memory
-	/// so that `fill_window` can skip stored blocks with O(1) `HashSet`
-	/// lookups instead of per-height redb read transactions.
-	/// Genesis block (height 0) is skipped since it has no meaningful
-	/// transactions to download.
 	/// Initializes `next_connect_height` from the chainstate tip so
 	/// already-connected blocks are not re-processed
 	#[allow(clippy::too_many_arguments)] // constructor receives pre-built channels and shared state, no benefit from a builder
@@ -145,24 +145,25 @@ impl BlockDownloadManager {
 		wallet_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::wallet::WalletNotification>>,
 		shutdown: Arc<AtomicBool>,
 	) -> Self {
-		let stored_hashes = match block_store.all_indexed_hashes() {
-			Ok(hashes) => hashes,
+		let stored_count = match block_store.indexed_count() {
+			Ok(count) => {
+				#[allow(clippy::cast_possible_truncation)] // block count fits u32
+				let c = count as u32;
+				c
+			}
 			Err(e) => {
-				warn!(error = %e, "failed to load block index hashes, will re-download stored blocks");
-				HashSet::new()
+				warn!(error = %e, "failed to count indexed blocks, assuming 0");
+				0
 			}
 		};
-
-		// Initialize cached block height so the TUI shows progress immediately
-		#[allow(clippy::cast_possible_truncation)] // stored blocks won't exceed u32
-		node_manager.set_block_height(stored_hashes.len() as u32);
+		node_manager.set_block_height(stored_count);
 
 		// Start connecting from one past the chainstate tip (tip=0 means empty, start at 1)
 		let cs_height = chainstate.tip_height();
 		let next_connect_height = cs_height.saturating_add(1);
 
 		info!(
-			stored_blocks = stored_hashes.len(),
+			stored_blocks = stored_count,
 			chainstate_tip_height = cs_height,
 			next_connect_height,
 			"BlockDownloadManager initialized"
@@ -180,7 +181,6 @@ impl BlockDownloadManager {
 			reorg_rx,
 			in_flight: HashMap::new(),
 			next_height: next_connect_height,
-			stored_hashes,
 			pending_blocks: BTreeMap::new(),
 			next_connect_height,
 			last_gap_peer: None,
@@ -189,6 +189,10 @@ impl BlockDownloadManager {
 			block_announce_tx,
 			tip_height_tx,
 			wallet_tx,
+			stored_count,
+			ibd_start: Instant::now(),
+			peak_pending: 0,
+			ibd_complete_logged: false,
 			shutdown,
 		}
 	}
@@ -218,7 +222,7 @@ impl BlockDownloadManager {
 			}
 
 			for (height, hash) in &height_hashes {
-				if !self.stored_hashes.contains(hash) {
+				if !self.block_store.has_block(hash) {
 					break 'outer;
 				}
 
@@ -452,7 +456,7 @@ impl BlockDownloadManager {
 				made_progress = true;
 
 				// Skip blocks we already have, are in flight, or are pending connection
-				if self.stored_hashes.contains(hash)
+				if self.block_store.has_block(hash)
 					|| self.in_flight.contains_key(hash)
 					|| self.pending_blocks.contains_key(height)
 				{
@@ -634,7 +638,7 @@ impl BlockDownloadManager {
 
 		// Skip if already in flight, stored, or pending
 		if self.in_flight.contains_key(&gap_hash)
-			|| self.stored_hashes.contains(&gap_hash)
+			|| self.block_store.has_block(&gap_hash)
 			|| self.pending_blocks.contains_key(&self.next_connect_height)
 		{
 			return;
@@ -1038,14 +1042,32 @@ impl BlockDownloadManager {
 				height,
 			});
 		}
+
+		self.peak_pending = self.peak_pending.max(self.pending_blocks.len());
+
+		if !self.ibd_complete_logged {
+			let header_tip = self.node_manager.chain_height();
+			if self.next_connect_height >= header_tip && header_tip > 0 {
+				let elapsed = self.ibd_start.elapsed();
+				#[allow(clippy::float_arithmetic)] // stats logging, division for blocks/sec
+				let bps = f64::from(self.next_connect_height) / elapsed.as_secs_f64();
+				info!(
+					blocks = self.next_connect_height,
+					elapsed_secs = elapsed.as_secs(),
+					blocks_per_sec = format_args!("{bps:.1}"),
+					peak_pending = self.peak_pending,
+					"initial block download complete"
+				);
+				self.ibd_complete_logged = true;
+			}
+		}
 	}
 
 	/// Stores raw block data and updates progress counters
 	///
 	/// Skips the flat file write if the block is already in the store
 	fn store_block_data(&mut self, hash: &Hash256, raw_bytes: &[u8], height: u32) {
-		if !self.stored_hashes.insert(*hash) {
-			// Already stored, nothing to do
+		if self.block_store.has_block(hash) {
 			debug!(block = %hash, height, "block already stored, skipping");
 			return;
 		}
@@ -1067,20 +1089,26 @@ impl BlockDownloadManager {
 			self.flush_store();
 		}
 
-		// Report actual stored count (not next_height which is the next height to request)
-		#[allow(clippy::cast_possible_truncation)] // stored blocks won't exceed u32
-		let stored_count = self.stored_hashes.len() as u32;
-		self.node_manager.set_block_height(stored_count);
+		// Report actual stored count (cached, no redb read per block)
+		self.stored_count = self.stored_count.saturating_add(1);
+		self.node_manager.set_block_height(self.stored_count);
 
 		self.blocks_since_progress_log = self.blocks_since_progress_log.saturating_add(1);
 		if self.blocks_since_progress_log >= PROGRESS_LOG_INTERVAL {
 			let chain_height = self.node_manager.chain_height();
+			let elapsed = self.ibd_start.elapsed();
+			#[allow(clippy::float_arithmetic)] // stats logging, division for blocks/sec
+			let bps = f64::from(self.stored_count) / elapsed.as_secs_f64();
 			info!(
-				stored = stored_count,
+				stored = self.stored_count,
 				chain_height,
 				in_flight = self.in_flight.len(),
+				pending = self.pending_blocks.len(),
+				elapsed_secs = elapsed.as_secs(),
+				blocks_per_sec = format_args!("{bps:.1}"),
 				"block download progress"
 			);
+			self.node_manager.header_store.read().log_cache_stats();
 			self.blocks_since_progress_log = 0;
 		}
 
@@ -1089,6 +1117,7 @@ impl BlockDownloadManager {
 
 	/// Flushes the block store, undo store, and chainstate db, then resets the counter
 	fn flush_store(&mut self) {
+		let start = Instant::now();
 		if let Err(e) = self.block_store.flush() {
 			warn!(error = %e, "failed to flush block store");
 		}
@@ -1098,6 +1127,12 @@ impl BlockDownloadManager {
 		if let Err(e) = self.chainstate.flush_db() {
 			warn!(error = %e, "failed to flush chainstate db");
 		}
+		let elapsed = start.elapsed();
+		debug!(
+			blocks = self.blocks_since_flush,
+			elapsed_ms = elapsed.as_millis(),
+			"block store flushed"
+		);
 		self.blocks_since_flush = 0;
 	}
 

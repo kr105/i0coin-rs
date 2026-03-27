@@ -116,7 +116,7 @@ const REACHABILITY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ADDR_KNOWN: usize = 5000;
 
 /// Maximum entries in a peer's `inv_known` set before clearing
-const MAX_INV_KNOWN: usize = 50_000;
+const MAX_INV_KNOWN: usize = 5_000;
 
 /// Maximum timeout strikes before a peer is excluded from download requests
 pub const MAX_TIMEOUT_STRIKES: u8 = 5;
