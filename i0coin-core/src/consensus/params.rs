@@ -6,6 +6,10 @@
 //! versions. Individual difficulty algorithms and validation rules reference
 //! these parameters
 
+use crate::types::block::{Block, BlockHeader};
+use crate::types::hash::Hash256;
+use crate::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
+
 use super::U256;
 
 /// Height at which `AuxPoW` (merge mining) activates
@@ -88,5 +92,80 @@ impl ConsensusParams {
 			.iter()
 			.find(|&&(h, _)| h == height)
 			.map(|&(_, hash)| hash)
+	}
+}
+
+/// Builds the i0coin genesis block
+///
+/// Reproduces the output of `CreateGenesisBlock()` from chainparams.cpp:
+///   timestamp: "15/Ago/2011 - Diario El Dia - Obama cae al 39% en la aprobacion ciudadana"
+///   pubkey:    04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61de...
+///   time:      1313457620
+///   nonce:     2831549010
+///   bits:      0x1d00ffff
+///   version:   1
+///   reward:    48 i0c
+pub fn genesis_block() -> Block {
+	const COIN: i64 = 100_000_000;
+	const GENESIS_REWARD: i64 = 48 * COIN;
+	const GENESIS_TIMESTAMP: u32 = 1_313_457_620;
+	const GENESIS_NONCE: u32 = 2_831_549_010;
+	const GENESIS_BITS: u32 = 0x1d00_ffff;
+
+	// scriptSig: OP_PUSH4(0x1d00ffff) OP_PUSH1(4) OP_PUSH(timestamp_string)
+	let timestamp = b"15/Ago/2011 - Diario El Dia - Obama cae al 39% en la aprobaci\xf3n ciudadana";
+	let mut script_sig = Vec::new();
+	script_sig.push(4); // push 4 bytes
+	script_sig.extend_from_slice(&486_604_799u32.to_le_bytes()); // nBits as LE
+	script_sig.push(1); // push 1 byte
+	script_sig.push(4); // CScriptNum(4)
+	#[allow(clippy::cast_possible_truncation)] // timestamp length < 256
+	{
+		script_sig.push(timestamp.len() as u8);
+	}
+	script_sig.extend_from_slice(timestamp);
+
+	// scriptPubKey: OP_PUSH65(pubkey) OP_CHECKSIG
+	let pubkey = [
+		0x04, 0x67, 0x8a, 0xfd, 0xb0, 0xfe, 0x55, 0x48, 0x27, 0x19, 0x67, 0xf1, 0xa6, 0x71, 0x30, 0xb7, 0x10, 0x5c,
+		0xd6, 0xa8, 0x28, 0xe0, 0x39, 0x09, 0xa6, 0x79, 0x62, 0xe0, 0xea, 0x1f, 0x61, 0xde, 0xb6, 0x49, 0xf6, 0xbc,
+		0x3f, 0x4c, 0xef, 0x38, 0xc4, 0xf3, 0x55, 0x04, 0xe5, 0x1e, 0xc1, 0x12, 0xde, 0x5c, 0x38, 0x4d, 0xf7, 0xba,
+		0x0b, 0x8d, 0x57, 0x8a, 0x4c, 0x70, 0x2b, 0x6b, 0xf1, 0x1d, 0x5f,
+	];
+	let mut script_pubkey = Vec::new();
+	#[allow(clippy::cast_possible_truncation)] // pubkey length < 256
+	{
+		script_pubkey.push(pubkey.len() as u8);
+	}
+	script_pubkey.extend_from_slice(&pubkey);
+	script_pubkey.push(0xac); // OP_CHECKSIG
+
+	let coinbase = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: GENESIS_REWARD,
+			output_type: 0,
+			script_pubkey,
+		}],
+		0,
+	);
+
+	let merkle_root = coinbase.txid();
+
+	Block {
+		header: BlockHeader::v1(
+			1,
+			Hash256::ZERO,
+			merkle_root,
+			GENESIS_TIMESTAMP,
+			GENESIS_BITS,
+			GENESIS_NONCE,
+		),
+		transactions: vec![coinbase],
 	}
 }

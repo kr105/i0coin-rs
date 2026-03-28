@@ -361,11 +361,8 @@ fn handle_getblock<'a>(
 
 		// Verbosity 0: return raw hex
 		if verbosity == 0 {
-			let raw = state.block_store.load_block(&hash).map_err(|e| {
-				error!(hash = %hash_str, error = %e, "failed to load block");
-				RpcError::new(error::INVALID_PARAMETER, format!("block {hash_str} not found"))
-			})?;
-			return Ok(Value::String(hex_encode(&raw)));
+			let block = load_block(state, &hash)?;
+			return Ok(Value::String(hex_encode(&block.to_bytes())));
 		}
 
 		block_to_json(state, &hash, verbosity >= 2)
@@ -439,16 +436,26 @@ fn handle_getblockbatch<'a>(
 ///
 /// Shared between `getblock` (verbosity >= 1) and `getblockbatch`
 #[allow(clippy::float_arithmetic, clippy::significant_drop_tightening)] // difficulty is a float; stored borrows header_store so they share a scope
-fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<Value, RpcError> {
+/// Loads a block from the store, falling back to the genesis block if
+/// the hash matches. The genesis block is not stored in flat files
+fn load_block(state: &RpcState, hash: &Hash256) -> Result<crate::types::block::Block, RpcError> {
+	let genesis = crate::consensus::params::genesis_block();
+	if genesis.header.block_hash() == *hash {
+		return Ok(genesis);
+	}
+
 	let raw = state.block_store.load_block(hash).map_err(|e| {
 		error!(block = %hash, error = %e, "failed to load block");
 		RpcError::new(error::INTERNAL_ERROR, format!("block {hash} not found"))
 	})?;
-
-	let block = crate::types::block::Block::from_bytes(&raw).map_err(|e| {
+	crate::types::block::Block::from_bytes(&raw).map_err(|e| {
 		error!(block = %hash, error = %e, "failed to deserialize block");
 		RpcError::new(error::INTERNAL_ERROR, "failed to deserialize block")
-	})?;
+	})
+}
+
+fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<Value, RpcError> {
+	let block = load_block(state, hash)?;
 
 	let (height, chainwork, confirmations, next_hash) = {
 		let header_store = state.node_manager.header_store.read();
@@ -486,7 +493,7 @@ fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<V
 	let mut result = json!({
 		"hash": hash.to_string(),
 		"confirmations": confirmations,
-		"size": raw.len(),
+		"size": block.to_bytes().len(),
 		"height": height,
 		"version": block.header.version(),
 		"merkleroot": block.header.merkle_root().to_string(),
