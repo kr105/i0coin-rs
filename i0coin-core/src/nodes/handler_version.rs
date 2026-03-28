@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use super::{BanReason, ConnectionType, MAX_USER_AGENT_DISPLAY, NodeManager, NodeState, ban_expires_at};
 use crate::network::{NetworkAddress, SharedTcpWriter, SharedTcpWriterExt, message_version::MessageVersion};
@@ -114,6 +114,12 @@ pub(super) async fn handle_version(
 		node.relay = version.relay;
 		node.pending_external_ip = Some(version.addr_recv.address);
 	}
+
+	debug!(
+		peer = %address,
+		addr_recv = %version.addr_recv.address,
+		"peer reports our address"
+	);
 
 	// Verack sent after all locks released
 	tcp_writer
