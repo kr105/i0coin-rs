@@ -123,6 +123,8 @@ pub struct BlockDownloadManager {
 	ibd_complete_logged: bool,
 	/// Blocks at or below this height skip contextual validation (MTP, BIP34)
 	last_checkpoint_height: u32,
+	/// Last tip hash sent to the block relay channel
+	last_announced: Option<Hash256>,
 	/// Shutdown flag checked in sync-heavy loops
 	shutdown: Arc<AtomicBool>,
 }
@@ -211,6 +213,7 @@ impl BlockDownloadManager {
 			peak_pending: 0,
 			ibd_complete_logged: false,
 			last_checkpoint_height,
+			last_announced: None,
 			shutdown,
 		}
 	}
@@ -439,7 +442,7 @@ impl BlockDownloadManager {
 	/// Looks up the tip hash at `next_connect_height - 1` from the header
 	/// store. Only sends if `is_caught_up()` returns true. Called after
 	/// `drain_pending` in the Equal branch of `handle_received_block`
-	pub fn try_announce_tip(&self) {
+	pub fn try_announce_tip(&mut self) {
 		if !self.is_caught_up() {
 			return;
 		}
@@ -452,6 +455,11 @@ impl BlockDownloadManager {
 			return;
 		};
 
+		if self.last_announced == Some(hash) {
+			return;
+		}
+
+		self.last_announced = Some(hash);
 		if self.block_announce_tx.send(hash).is_err() {
 			debug!(block = %hash, "block announcement channel has no receivers");
 		}
