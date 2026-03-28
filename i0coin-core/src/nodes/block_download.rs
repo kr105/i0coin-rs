@@ -90,7 +90,7 @@ pub struct BlockDownloadManager {
 	/// Next chain height to request
 	pub next_height: u32,
 	/// Blocks waiting to be connected in order, keyed by height
-	pub pending_blocks: BTreeMap<u32, (Hash256, Block)>,
+	pub pending_blocks: BTreeMap<u32, (Hash256, Block, Vec<u8>)>,
 	/// Next height that needs to be connected to the chainstate
 	pub next_connect_height: u32,
 	/// Last peer that failed to deliver the gap block (for rotation)
@@ -913,10 +913,7 @@ impl BlockDownloadManager {
 			}
 		}
 
-		// Store raw bytes to disk immediately, before buffering the parsed block
-		self.store_block_data(&hash, &raw_bytes, entry.height);
-
-		// Buffer parsed block for batch connection in drain_pending
+		// Buffer block for batch connection in drain_pending
 		match entry.height.cmp(&self.next_connect_height) {
 			std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
 				if self.pending_blocks.len() >= WINDOW_SIZE {
@@ -929,9 +926,11 @@ impl BlockDownloadManager {
 					return;
 				}
 				self.pending_blocks
-					.insert(entry.height, (hash, block));
+					.insert(entry.height, (hash, block, raw_bytes));
 			}
-			std::cmp::Ordering::Less => {}
+			std::cmp::Ordering::Less => {
+				self.store_block_data(&hash, &raw_bytes, entry.height);
+			}
 		}
 	}
 
@@ -956,16 +955,16 @@ impl BlockDownloadManager {
 		}
 		self.node_manager.refresh_chain_cache();
 
-		self.store_block_data(&mined.hash, &mined.raw_bytes, mined.height);
-
 		match mined.height.cmp(&self.next_connect_height) {
 			std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
 				self.pending_blocks
-					.insert(mined.height, (mined.hash, mined.block));
+					.insert(mined.height, (mined.hash, mined.block, mined.raw_bytes));
 				self.drain_pending();
 				self.try_announce_tip();
 			}
-			std::cmp::Ordering::Less => {}
+			std::cmp::Ordering::Less => {
+				self.store_block_data(&mined.hash, &mined.raw_bytes, mined.height);
+			}
 		}
 	}
 
@@ -1032,7 +1031,7 @@ impl BlockDownloadManager {
 			.iter()
 			.map(|height| {
 				#[allow(clippy::indexing_slicing)] // height was collected from contains_key above
-				let (hash, block) = &self.pending_blocks[height];
+				let (hash, block, _) = &self.pending_blocks[height];
 				(block, *height, hash)
 			})
 			.collect();
@@ -1051,7 +1050,7 @@ impl BlockDownloadManager {
 		#[allow(clippy::cast_possible_truncation)] // batch size fits u32
 		let drained = batch_heights.len() as u32;
 		for height in &batch_heights {
-			let Some((_hash, block)) = self.pending_blocks.remove(height) else {
+			let Some((hash, block, raw_bytes)) = self.pending_blocks.remove(height) else {
 				continue;
 			};
 
@@ -1063,6 +1062,7 @@ impl BlockDownloadManager {
 				pool.remove_block_txs(&block);
 			}
 
+			self.store_block_data(&hash, &raw_bytes, *height);
 			self.next_connect_height = height.saturating_add(1);
 			self.last_gap_peer = None;
 			let _ = self.tip_height_tx.send(*height);
