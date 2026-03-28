@@ -2008,6 +2008,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "i0coin-consensus"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "byteorder",
+ "k256",
+ "ripemd",
+ "sha1",
+ "sha2",
+ "tracing",
+ "uint",
+]
+
+[[package]]
 name = "i0coin-core"
 version = "0.1.0"
 dependencies = [
@@ -2020,6 +2035,7 @@ dependencies = [
  "byteorder",
  "dashmap",
  "dirs",
+ "i0coin-consensus",
  "k256",
  "lru",
  "parking_lot",
@@ -2031,7 +2047,6 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_json",
- "sha1",
  "sha2",
  "siphasher 1.0.2",
  "subtle",
@@ -2039,7 +2054,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "uint",
  "zeroize",
 ]
 

@@ -309,6 +309,8 @@ fn draw(
 			let current_height = node_manager.block_height();
 			let info = wallet.get_info(current_height).unwrap_or(WalletInfo {
 				balance: 0,
+				unconfirmed_balance: 0,
+				immature_balance: 0,
 				total_keys: 0,
 				watch_only_keys: 0,
 				tx_count: 0,

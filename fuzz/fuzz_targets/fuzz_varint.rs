@@ -4,7 +4,7 @@ use std::io::Cursor;
 
 use libfuzzer_sys::fuzz_target;
 
-use i0coin_core::network::{decode_varint, write_varint};
+use i0coin_core::codec::{decode_varint, write_varint};
 
 fuzz_target!(|data: &[u8]| {
     // Test decoding arbitrary bytes -- must never panic

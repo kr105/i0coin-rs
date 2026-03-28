@@ -7,6 +7,7 @@ use std::pin::Pin;
 
 use serde_json::{Value, json};
 
+use super::blockchain::hex_encode;
 use super::{RpcCommand, satoshi_to_coin, satoshi_to_coin_signed};
 use crate::address::Address;
 use crate::rpc::RpcState;
@@ -243,6 +244,7 @@ fn handle_listunspent<'a>(
 				"txid": txid.to_string(),
 				"vout": vout,
 				"address": addr_str,
+				"scriptPubKey": hex_encode(&utxo.tx_out.script_pubkey),
 				"amount": satoshi_to_coin(amount),
 				"confirmations": confirmations,
 				"spendable": spendable,
@@ -309,6 +311,15 @@ fn handle_listtransactions<'a>(
 		for (height, wallet_tx) in &all_txs {
 			// Bitcoin convention: a tx mined in the tip block has 1 confirmation
 			let confirmations = tip_height.saturating_sub(*height).saturating_add(1);
+
+			// Look up block hash for this height
+			let blockhash = state
+				.node_manager
+				.header_store
+				.read()
+				.hash_at_height(*height)
+				.map(|h| h.to_string());
+
 			for entry in &wallet_tx.entries {
 				let addr = Address {
 					version: match entry.output_type {
@@ -331,15 +342,31 @@ fn handle_listtransactions<'a>(
 					entry.value
 				};
 
-				entries.push(json!({
+				// Extract vout index from the 36-byte outpoint (last 4 bytes)
+				let vout = entry
+					.outpoint
+					.get(32..36)
+					.and_then(|b| b.try_into().ok())
+					.map_or(0, u32::from_le_bytes);
+
+				let mut tx_entry = json!({
 					"address": addr_str,
 					"category": category,
 					"amount": satoshi_to_coin_signed(amount),
+					"vout": vout,
 					"confirmations": confirmations,
 					"txid": wallet_tx.txid.to_string(),
 					"time": wallet_tx.timestamp,
+					"blocktime": wallet_tx.timestamp,
 					"blockheight": height,
-				}));
+				});
+
+				#[allow(clippy::indexing_slicing)] // serde_json string-key indexing auto-inserts
+				if let Some(ref bh) = blockhash {
+					tx_entry["blockhash"] = Value::String(bh.clone());
+				}
+
+				entries.push(tx_entry);
 			}
 		}
 
@@ -394,6 +421,8 @@ fn handle_getwalletinfo<'a>(
 
 		Ok(json!({
 			"balance": balance,
+			"unconfirmed_balance": satoshi_to_coin(info.unconfirmed_balance),
+			"immature_balance": satoshi_to_coin(info.immature_balance),
 			"txcount": info.tx_count,
 			"keypoolsize": info.total_keys,
 			"watchonly_keys": info.watch_only_keys,
@@ -430,6 +459,13 @@ fn handle_validateaddress<'a>(
 			result["ismine"] = json!(validation.is_mine);
 			result["iswatchonly"] = json!(validation.is_watch_only);
 			result["isscript"] = json!(false);
+
+			// Derive scriptPubKey from the address
+			if let Ok(addr) = Address::decode(address)
+				&& let Ok((script, _output_type)) = addr.to_script_pubkey()
+			{
+				result["scriptPubKey"] = Value::String(hex_encode(&script));
+			}
 		}
 
 		Ok(result)

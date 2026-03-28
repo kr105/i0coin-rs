@@ -33,6 +33,17 @@ i0coin-rs is an independent full node implementation that doesn't share code wit
 - Transaction creation and signing (wallet is read-only)
 - Private key encryption
 
+## Workspace structure
+
+The project is organized as a Cargo workspace with isolated crates:
+
+| Crate | Purpose |
+|-------|---------|
+| **i0coin-consensus** | Pure consensus logic: types, script engine, difficulty, validation, auxpow. Zero IO dependencies (no tokio, no filesystem, no network). This isolation guarantees consensus code cannot accidentally depend on infrastructure concerns |
+| **i0coin-core** | Node infrastructure: networking, storage, chainstate, mempool, RPC, wallet. Depends on `i0coin-consensus` and re-exports its modules for convenience |
+| **i0coin-node** | Binary entry point for the full node |
+| **i0coin-wallet** | Tauri-based GUI wallet (WIP) |
+
 ## Architecture
 
 ```

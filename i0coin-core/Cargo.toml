@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.102"
+i0coin-consensus = { path = "../i0coin-consensus" }
 blake3 = "1"
 bitflags = "2.11.0"
 byteorder = "1.5.0"
@@ -16,11 +17,9 @@ sha2 = "0.10.9"
 k256 = { version = "0.13", features = ["ecdsa", "schnorr"] }
 lru = "0.16"
 ripemd = "0.1"
-sha1 = "0.10"
 parking_lot = "0.12"
 rayon = "1.10"
 redb = "3"
-uint = "0.10.0"
 siphasher = "1.0"
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,18 @@
+[package]
+name = "i0coin-consensus"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.102"
+blake3 = "1"
+byteorder = "1.5.0"
+k256 = { version = "0.13", features = ["ecdsa", "schnorr"] }
+ripemd = "0.1"
+sha1 = "0.10"
+sha2 = "0.10.9"
+tracing = "0.1.44"
+uint = "0.10.0"
+
+[lints]
+workspace = true

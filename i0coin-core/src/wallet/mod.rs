@@ -38,6 +38,10 @@ pub enum WalletNotification {
 pub struct WalletInfo {
 	/// Total confirmed balance in base units (always non-negative)
 	pub balance: u64,
+	/// Unconfirmed balance (0-conf UTXOs) in base units
+	pub unconfirmed_balance: u64,
+	/// Immature coinbase balance (< 100 confirmations) in base units
+	pub immature_balance: u64,
 	/// Number of keys with secret material
 	pub total_keys: u64,
 	/// Number of watch-only keys (address imports without secret)
@@ -247,6 +251,7 @@ impl Wallet {
 	/// Returns a summary of the wallet state
 	pub fn get_info(&self, current_height: u32) -> Result<WalletInfo> {
 		let balance = self.get_balance(1, current_height)?;
+		let (unconfirmed_balance, immature_balance) = self.get_extra_balances(current_height)?;
 		let total_keys = self.key_store.count()?;
 		let watch_only_keys = self.key_store.watch_only_count()?;
 		let tx_count = self.tracker_store.tx_count()?;
@@ -254,11 +259,36 @@ impl Wallet {
 
 		Ok(WalletInfo {
 			balance,
+			unconfirmed_balance,
+			immature_balance,
 			total_keys,
 			watch_only_keys,
 			tx_count,
 			scanning,
 		})
+	}
+
+	/// Computes unconfirmed and immature coinbase balances
+	///
+	/// Unconfirmed: UTXOs with 0 confirmations (not yet in a block).
+	/// Immature: coinbase UTXOs with 1-99 confirmations (not yet mature)
+	fn get_extra_balances(&self, current_height: u32) -> Result<(u64, u64)> {
+		let unspent = self.tracker_store.list_unspent().context("listing unspent UTXOs for extra balances")?;
+		let mut unconfirmed: u64 = 0;
+		let mut immature: u64 = 0;
+
+		for (_outpoint, utxo) in &unspent {
+			let confirmations = current_height.saturating_sub(utxo.height).saturating_add(1);
+			let value = u64::try_from(utxo.tx_out.value).context("negative UTXO value in wallet")?;
+
+			if confirmations < 1 {
+				unconfirmed = unconfirmed.checked_add(value).context("unconfirmed balance overflow")?;
+			} else if utxo.is_coinbase && confirmations < 100 {
+				immature = immature.checked_add(value).context("immature balance overflow")?;
+			}
+		}
+
+		Ok((unconfirmed, immature))
 	}
 
 	/// Processes a wallet notification (block connected or disconnected)

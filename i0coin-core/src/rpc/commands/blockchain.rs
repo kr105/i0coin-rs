@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use tracing::error;
 
 use super::{RpcCommand, RpcState};
+use crate::consensus::compute_median_time_past;
 use crate::consensus::v1::difficulty::compact_to_difficulty;
 use crate::rpc::error::{self, RpcError};
-use crate::script::standard;
+use crate::script_standard;
 use crate::types::hash::Hash256;
 
 /// Returns all blockchain RPC commands
@@ -166,18 +167,26 @@ fn handle_getblockchaininfo<'a>(
 		let header_store = state.node_manager.header_store.read();
 		let (best_hash, headers_height, chainwork) = header_store.best_tip();
 		let tip_bits = header_store.tip_bits();
+		let mediantime = compute_median_time_past(&*header_store, blocks);
 		drop(header_store);
 
 		let difficulty = compact_to_difficulty(tip_bits);
 
-		Ok(json!({
+		let mut result = json!({
 			"chain": "main",
 			"blocks": blocks,
 			"headers": headers_height,
 			"bestblockhash": best_hash.to_string(),
 			"difficulty": difficulty,
 			"chainwork": chainwork_hex(&chainwork),
-		}))
+		});
+
+		#[allow(clippy::indexing_slicing)] // serde_json string-key indexing auto-inserts
+		if let Some(mtp) = mediantime {
+			result["mediantime"] = json!(mtp);
+		}
+
+		Ok(result)
 	})
 }
 
@@ -298,6 +307,7 @@ fn handle_getblockheader<'a>(
 		// Get next block hash if not at tip
 		#[allow(clippy::arithmetic_side_effects)] // height + 1 checked via saturating_add
 		let next_hash = header_store.hash_at_height(height.saturating_add(1));
+		let mediantime = compute_median_time_past(&*header_store, height);
 
 		let prev_hash_str = if header.prev_hash() == Hash256::ZERO {
 			None
@@ -314,6 +324,7 @@ fn handle_getblockheader<'a>(
 			"version": header.version(),
 			"merkleroot": header.merkle_root().to_string(),
 			"time": header.timestamp(),
+			"mediantime": mediantime,
 			"bits": format!("{:08x}", header.bits()),
 			"nonce": header.nonce(),
 			"difficulty": difficulty,
@@ -362,7 +373,7 @@ fn handle_getblock<'a>(
 
 		// Verbosity 0: return raw hex
 		if verbosity == 0 {
-			let block = load_block(state, &hash)?;
+			let (block, _size) = load_block(state, &hash)?;
 			return Ok(Value::String(hex_encode(&block.to_bytes())));
 		}
 
@@ -433,32 +444,36 @@ fn handle_getblockbatch<'a>(
 	})
 }
 
-/// Serializes a block identified by hash into its JSON representation
-///
-/// Shared between `getblock` (verbosity >= 1) and `getblockbatch`
-#[allow(clippy::float_arithmetic, clippy::significant_drop_tightening)] // difficulty is a float; stored borrows header_store so they share a scope
 /// Loads a block from the store, falling back to the genesis block if
-/// the hash matches. The genesis block is not stored in flat files
-fn load_block(state: &RpcState, hash: &Hash256) -> Result<crate::types::block::Block, RpcError> {
+/// the hash matches. The genesis block is not stored in flat files.
+/// Returns the block and its serialized byte size
+fn load_block(state: &RpcState, hash: &Hash256) -> Result<(crate::types::block::Block, usize), RpcError> {
 	let genesis = crate::consensus::params::genesis_block();
 	if genesis.header.block_hash() == *hash {
-		return Ok(genesis);
+		let size = genesis.to_bytes().len();
+		return Ok((genesis, size));
 	}
 
 	let raw = state.block_store.load_block(hash).map_err(|e| {
 		error!(block = %hash, error = %e, "failed to load block");
 		RpcError::new(error::INTERNAL_ERROR, format!("block {hash} not found"))
 	})?;
-	crate::types::block::Block::from_bytes(&raw).map_err(|e| {
+	let size = raw.len();
+	let block = crate::types::block::Block::from_bytes(&raw).map_err(|e| {
 		error!(block = %hash, error = %e, "failed to deserialize block");
 		RpcError::new(error::INTERNAL_ERROR, "failed to deserialize block")
-	})
+	})?;
+	Ok((block, size))
 }
 
+/// Serializes a block identified by hash into its JSON representation
+///
+/// Shared between `getblock` (verbosity >= 1) and `getblockbatch`
+#[allow(clippy::float_arithmetic, clippy::significant_drop_tightening)] // difficulty is a float; stored borrows header_store so they share a scope
 fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<Value, RpcError> {
-	let block = load_block(state, hash)?;
+	let (block, block_size) = load_block(state, hash)?;
 
-	let (height, chainwork, confirmations, next_hash) = {
+	let (height, chainwork, confirmations, next_hash, mediantime) = {
 		let header_store = state.node_manager.header_store.read();
 		let stored = header_store.get(hash).ok_or_else(|| {
 			RpcError::new(
@@ -476,8 +491,9 @@ fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<V
 		};
 
 		let next = header_store.hash_at_height(stored.height.saturating_add(1));
+		let mtp = compute_median_time_past(&*header_store, stored.height);
 		drop(header_store);
-		(stored.height, stored.chainwork, conf, next)
+		(stored.height, stored.chainwork, conf, next, mtp)
 	};
 
 	let prev_hash = (block.header.prev_hash() != Hash256::ZERO).then(|| block.header.prev_hash().to_string());
@@ -495,12 +511,13 @@ fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<V
 	let mut result = json!({
 		"hash": hash.to_string(),
 		"confirmations": confirmations,
-		"size": block.to_bytes().len(),
+		"size": block_size,
 		"height": height,
 		"version": block.header.version(),
 		"merkleroot": block.header.merkle_root().to_string(),
 		"tx": tx_value,
 		"time": block.header.timestamp(),
+		"mediantime": mediantime,
 		"bits": format!("{:08x}", block.header.bits()),
 		"nonce": block.header.nonce(),
 		"difficulty": compact_to_difficulty(block.header.bits()),
@@ -523,6 +540,8 @@ fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<V
 
 /// Formats a transaction as a verbose JSON object for `getblock` verbosity 2
 fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Value {
+	let tx_bytes = tx.to_bytes();
+
 	let vin: Vec<Value> = tx
 		.vin()
 		.iter()
@@ -560,6 +579,8 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 
 	json!({
 		"txid": tx.txid().to_string(),
+		"size": tx_bytes.len(),
+		"hex": hex_encode(&tx_bytes),
 		"version": tx.version(),
 		"vin": vin,
 		"vout": vout,
@@ -573,9 +594,9 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 // json!() produces an Object; string-key indexing on serde_json::Value::Object
 // returns &mut Value (never panics for string keys, inserts if absent)
 #[allow(clippy::indexing_slicing)]
-fn script_pubkey_to_json(script: &[u8], output_type: u8) -> Value {
-	let classification = standard::classify(script, output_type);
-	let asm = standard::script_to_asm(script);
+pub(super) fn script_pubkey_to_json(script: &[u8], output_type: u8) -> Value {
+	let classification = script_standard::classify(script, output_type);
+	let asm = script_standard::script_to_asm(script);
 
 	let mut obj = json!({
 		"asm": asm,

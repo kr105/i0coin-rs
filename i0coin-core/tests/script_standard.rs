@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use i0coin_core::script::standard::{self, ScriptType};
+use i0coin_core::script_standard::{self, ScriptType};
 
 // === V1 classification tests ===
 
@@ -8,7 +8,7 @@ use i0coin_core::script::standard::{self, ScriptType};
 fn classify_v1_p2pkh() {
 	// OP_DUP OP_HASH160 PUSH20 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
 	let script = hex("76a91489abcdefabbaabbaabbaabbaabbaabbaabbaabba88ac");
-	let result = standard::classify(&script, 0);
+	let result = script_standard::classify(&script, 0);
 	assert_eq!(result.script_type, ScriptType::PubKeyHash);
 	assert_eq!(result.req_sigs, 1);
 	assert_eq!(result.addresses.len(), 1);
@@ -23,7 +23,7 @@ fn classify_v1_p2pkh() {
 fn classify_v1_p2sh() {
 	// OP_HASH160 PUSH20 <20 bytes> OP_EQUAL
 	let script = hex("a91489abcdefabbaabbaabbaabbaabbaabbaabbaabba87");
-	let result = standard::classify(&script, 0);
+	let result = script_standard::classify(&script, 0);
 	assert_eq!(result.script_type, ScriptType::ScriptHash);
 	assert_eq!(result.req_sigs, 1);
 	assert_eq!(result.addresses.len(), 1);
@@ -43,7 +43,7 @@ fn classify_p2pk_compressed() {
 	script.push(0xac); // OP_CHECKSIG
 	assert_eq!(script.len(), 35);
 
-	let result = standard::classify(&script, 0);
+	let result = script_standard::classify(&script, 0);
 	assert_eq!(result.script_type, ScriptType::PubKey);
 	assert_eq!(result.req_sigs, 1);
 	assert_eq!(result.addresses.len(), 1);
@@ -58,7 +58,7 @@ fn classify_p2pk_uncompressed() {
 	script.push(0xac); // OP_CHECKSIG
 	assert_eq!(script.len(), 67);
 
-	let result = standard::classify(&script, 0);
+	let result = script_standard::classify(&script, 0);
 	assert_eq!(result.script_type, ScriptType::PubKey);
 	assert_eq!(result.req_sigs, 1);
 	assert_eq!(result.addresses.len(), 1);
@@ -68,7 +68,7 @@ fn classify_p2pk_uncompressed() {
 fn classify_nulldata() {
 	// OP_RETURN <data>
 	let script = hex("6a0461626364");
-	let result = standard::classify(&script, 0);
+	let result = script_standard::classify(&script, 0);
 	assert_eq!(result.script_type, ScriptType::NullData);
 	assert_eq!(result.req_sigs, 0);
 	assert!(result.addresses.is_empty());
@@ -77,7 +77,7 @@ fn classify_nulldata() {
 #[test]
 fn classify_nonstandard() {
 	let script = hex("0102030405");
-	let result = standard::classify(&script, 0);
+	let result = script_standard::classify(&script, 0);
 	assert_eq!(result.script_type, ScriptType::NonStandard);
 	assert_eq!(result.req_sigs, 0);
 	assert!(result.addresses.is_empty());
@@ -85,7 +85,7 @@ fn classify_nonstandard() {
 
 #[test]
 fn classify_empty() {
-	let result = standard::classify(&[], 0);
+	let result = script_standard::classify(&[], 0);
 	assert_eq!(result.script_type, ScriptType::NonStandard);
 }
 
@@ -105,7 +105,7 @@ fn classify_multisig_1of2() {
 	script.push(0x52); // OP_2
 	script.push(0xae); // OP_CHECKMULTISIG
 
-	let result = standard::classify(&script, 0);
+	let result = script_standard::classify(&script, 0);
 	assert_eq!(result.script_type, ScriptType::Multisig);
 	assert_eq!(result.req_sigs, 1);
 	assert_eq!(result.addresses.len(), 2);
@@ -122,7 +122,7 @@ fn classify_v2_p2pkh_ecdsa() {
 	script.push(0xac);
 	assert_eq!(script.len(), 37);
 
-	let result = standard::classify(&script, 0); // ECDSA
+	let result = script_standard::classify(&script, 0); // ECDSA
 	assert_eq!(result.script_type, ScriptType::PubKeyHash);
 	assert_eq!(result.req_sigs, 1);
 	assert_eq!(result.addresses.len(), 1);
@@ -142,7 +142,7 @@ fn classify_v2_p2pkh_schnorr() {
 	script.push(0x88);
 	script.push(0xac);
 
-	let result = standard::classify(&script, 1); // Schnorr
+	let result = script_standard::classify(&script, 1); // Schnorr
 	assert_eq!(result.script_type, ScriptType::PubKeyHash);
 	assert_eq!(result.addresses.len(), 1);
 	assert!(
@@ -160,7 +160,7 @@ fn classify_v2_p2sh_ecdsa() {
 	script.push(0x87);
 	assert_eq!(script.len(), 35);
 
-	let result = standard::classify(&script, 0); // ECDSA
+	let result = script_standard::classify(&script, 0); // ECDSA
 	assert_eq!(result.script_type, ScriptType::ScriptHash);
 	assert_eq!(result.req_sigs, 1);
 	assert_eq!(result.addresses.len(), 1);
@@ -177,7 +177,7 @@ fn classify_v2_p2sh_schnorr() {
 	script.extend_from_slice(&[0xdd; 32]);
 	script.push(0x87);
 
-	let result = standard::classify(&script, 1); // Schnorr
+	let result = script_standard::classify(&script, 1); // Schnorr
 	assert_eq!(result.script_type, ScriptType::ScriptHash);
 	assert_eq!(result.addresses.len(), 1);
 	assert!(result.addresses[0].starts_with("i0c1"));
@@ -190,8 +190,8 @@ fn v2_p2pkh_address_version_differs_by_output_type() {
 	script.push(0x88);
 	script.push(0xac);
 
-	let ecdsa = standard::classify(&script, 0);
-	let schnorr = standard::classify(&script, 1);
+	let ecdsa = script_standard::classify(&script, 0);
+	let schnorr = script_standard::classify(&script, 1);
 
 	// Same script, different output_type -> different address
 	assert_ne!(ecdsa.addresses[0], schnorr.addresses[0]);
@@ -202,7 +202,7 @@ fn v2_p2pkh_address_version_differs_by_output_type() {
 #[test]
 fn asm_p2pkh() {
 	let script = hex("76a91489abcdefabbaabbaabbaabbaabbaabbaabbaabba88ac");
-	let asm = standard::script_to_asm(&script);
+	let asm = script_standard::script_to_asm(&script);
 	assert_eq!(
 		asm,
 		"OP_DUP OP_HASH160 89abcdefabbaabbaabbaabbaabbaabbaabbaabba OP_EQUALVERIFY OP_CHECKSIG"
@@ -212,34 +212,34 @@ fn asm_p2pkh() {
 #[test]
 fn asm_nulldata() {
 	let script = hex("6a0461626364");
-	let asm = standard::script_to_asm(&script);
+	let asm = script_standard::script_to_asm(&script);
 	assert_eq!(asm, "OP_RETURN 61626364");
 }
 
 #[test]
 fn asm_op_numbers() {
 	let script = vec![0x00, 0x51, 0x60];
-	let asm = standard::script_to_asm(&script);
+	let asm = script_standard::script_to_asm(&script);
 	assert_eq!(asm, "0 1 16");
 }
 
 #[test]
 fn asm_op1negate() {
 	let script = vec![0x4f];
-	let asm = standard::script_to_asm(&script);
+	let asm = script_standard::script_to_asm(&script);
 	assert_eq!(asm, "-1");
 }
 
 #[test]
 fn asm_truncated_push_shows_error() {
 	let script = vec![0x05, 0xaa, 0xbb, 0xcc];
-	let asm = standard::script_to_asm(&script);
+	let asm = script_standard::script_to_asm(&script);
 	assert_eq!(asm, "[error]");
 }
 
 #[test]
 fn asm_empty_script() {
-	assert_eq!(standard::script_to_asm(&[]), "");
+	assert_eq!(script_standard::script_to_asm(&[]), "");
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn asm_v2_p2pkh() {
 	script.extend_from_slice(&[0xaa; 32]);
 	script.push(0x88);
 	script.push(0xac);
-	let asm = standard::script_to_asm(&script);
+	let asm = script_standard::script_to_asm(&script);
 	// 0xb3 = OP_NOP4 in Bitcoin Core naming (OP_BLAKE3 is v2-specific)
 	assert!(asm.starts_with("OP_DUP OP_NOP4"));
 	assert!(asm.ends_with("OP_EQUALVERIFY OP_CHECKSIG"));

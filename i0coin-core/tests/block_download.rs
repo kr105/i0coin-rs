@@ -441,7 +441,7 @@ async fn announcement_when_caught_up() {
 	let mut announce_rx = atx.subscribe();
 	let genesis_hash = nm.header_store.read().genesis();
 
-	let mgr = BlockDownloadManager::new(
+	let mut mgr = BlockDownloadManager::new(
 		nm,
 		bs,
 		rx,
