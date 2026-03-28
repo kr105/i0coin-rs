@@ -6,6 +6,7 @@ pub mod rules;
 pub mod schnorr;
 pub mod sighash_v2;
 pub mod signature;
+pub mod standard;
 pub mod verify;
 
 use std::fmt;

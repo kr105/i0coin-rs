@@ -11,6 +11,7 @@ use tracing::error;
 use super::{RpcCommand, RpcState};
 use crate::consensus::v1::difficulty::compact_to_difficulty;
 use crate::rpc::error::{self, RpcError};
+use crate::script::standard;
 use crate::types::hash::Hash256;
 
 /// Returns all blockchain RPC commands
@@ -475,6 +476,7 @@ fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<V
 		};
 
 		let next = header_store.hash_at_height(stored.height.saturating_add(1));
+		drop(header_store);
 		(stored.height, stored.chainwork, conf, next)
 	};
 
@@ -551,9 +553,7 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 			json!({
 				"value": super::satoshi_to_coin_signed(output.value),
 				"n": n,
-				"scriptPubKey": {
-					"hex": hex_encode(&output.script_pubkey),
-				},
+				"scriptPubKey": script_pubkey_to_json(&output.script_pubkey, output.output_type),
 			})
 		})
 		.collect();
@@ -565,4 +565,30 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 		"vout": vout,
 		"locktime": tx.locktime(),
 	})
+}
+
+/// Builds a scriptPubKey JSON object with type, asm, hex, and address fields
+///
+/// Matches Bitcoin Core's `ScriptPubKeyToJSON` output format
+// json!() produces an Object; string-key indexing on serde_json::Value::Object
+// returns &mut Value (never panics for string keys, inserts if absent)
+#[allow(clippy::indexing_slicing)]
+fn script_pubkey_to_json(script: &[u8], output_type: u8) -> Value {
+	let classification = standard::classify(script, output_type);
+	let asm = standard::script_to_asm(script);
+
+	let mut obj = json!({
+		"asm": asm,
+		"hex": hex_encode(script),
+		"type": classification.script_type.as_str(),
+	});
+
+	if classification.req_sigs > 0 {
+		obj["reqSigs"] = json!(classification.req_sigs);
+	}
+	if !classification.addresses.is_empty() {
+		obj["addresses"] = json!(classification.addresses);
+	}
+
+	obj
 }
