@@ -275,21 +275,11 @@ impl ChainState {
 		let mut last_height = 0u32;
 
 		{
-			let mut utxo_table = txn
-				.open_table(UTXO_SET)
-				.context("failed to open utxos table")?;
-			let mut undo_table = txn
-				.open_table(UNDO_INDEX)
-				.context("failed to open undo_index table")?;
+			let mut utxo_table = txn.open_table(UTXO_SET).context("failed to open utxos table")?;
+			let mut undo_table = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
 
 			for &(block, height, block_hash) in blocks {
-				let block_undo = self.process_block(
-					&mut utxo_table,
-					&mut undo_table,
-					block,
-					height,
-					block_hash,
-				)?;
+				let block_undo = self.process_block(&mut utxo_table, &mut undo_table, block, height, block_hash)?;
 
 				if !block_undo.tx_undos.is_empty() {
 					let loc = self

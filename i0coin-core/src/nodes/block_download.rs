@@ -925,8 +925,7 @@ impl BlockDownloadManager {
 					self.schedule_redownload(entry.height);
 					return;
 				}
-				self.pending_blocks
-					.insert(entry.height, (hash, block, raw_bytes));
+				self.pending_blocks.insert(entry.height, (hash, block, raw_bytes));
 			}
 			std::cmp::Ordering::Less => {
 				self.store_block_data(&hash, &raw_bytes, entry.height);

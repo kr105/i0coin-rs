@@ -120,7 +120,11 @@ fn run(
 
 		// Periodic redraw: faster during loading for spinner animation
 		let loading = !node_manager.loading_status().is_empty();
-		let refresh = if loading { Duration::from_millis(200) } else { STATS_REFRESH_INTERVAL };
+		let refresh = if loading {
+			Duration::from_millis(200)
+		} else {
+			STATS_REFRESH_INTERVAL
+		};
 		if last_draw.elapsed() >= refresh {
 			needs_redraw = true;
 		}
@@ -160,9 +164,15 @@ fn run(
 			match key.code {
 				KeyCode::Char('q') => break,
 				KeyCode::Tab => {
-					#[allow(clippy::arithmetic_side_effects)] // tab index wraps within small constant range
-					{
-						tui_state.active_tab = (tui_state.active_tab + 1) % TAB_COUNT;
+					let loading = !node_manager.loading_status().is_empty();
+					if loading {
+						// During loading, toggle between Overview (0) and Logs (3)
+						tui_state.active_tab = if tui_state.active_tab == 0 { 3 } else { 0 };
+					} else {
+						#[allow(clippy::arithmetic_side_effects)] // tab index wraps within small constant range
+						{
+							tui_state.active_tab = (tui_state.active_tab + 1) % TAB_COUNT;
+						}
 					}
 					terminal.draw(|f| draw(f, node_manager, &log_buffer, &mut tui_state, miner, wallet))?;
 					last_draw = std::time::Instant::now();
@@ -190,6 +200,7 @@ fn run(
 }
 
 /// Renders the tab bar, active tab content, and help bar
+#[allow(clippy::too_many_lines)] // tab dispatch with loading state, splitting would hurt readability
 fn draw(
 	frame: &mut Frame,
 	node_manager: &NodeManager,
@@ -198,19 +209,9 @@ fn draw(
 	miner: &MinerHandle,
 	wallet: &Wallet,
 ) {
-	// Show loading screen during startup
 	let loading = node_manager.loading_status();
-	if !loading.is_empty() {
-		tui_state.spinner_tick = tui_state.spinner_tick.wrapping_add(1);
-		#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // SPINNER is non-empty, modulo prevents OOB
-		let spinner = SPINNER[tui_state.spinner_tick % SPINNER.len()];
-		let text = Line::from(vec![
-			Span::styled(format!(" {spinner} "), Style::default().fg(Color::Cyan)),
-			Span::styled(loading, Style::default().fg(Color::White)),
-		]);
-		frame.render_widget(Paragraph::new(text), frame.area());
-		return;
-	}
+	let is_loading = !loading.is_empty();
+
 	let main_chunks = Layout::default()
 		.direction(Direction::Vertical)
 		.constraints([
@@ -220,9 +221,13 @@ fn draw(
 		])
 		.split(frame.area());
 
-	// Tab bar
+	// During loading, only Overview and Logs tabs are available
 	#[allow(clippy::indexing_slicing)] // layout produces exactly 3 elements
-	draw_tab_bar(frame, main_chunks[0], tui_state.active_tab);
+	if is_loading {
+		draw_loading_tab_bar(frame, main_chunks[0], tui_state.active_tab);
+	} else {
+		draw_tab_bar(frame, main_chunks[0], tui_state.active_tab);
+	}
 
 	let (stats, mut nodes) = node_manager.get_snapshot();
 	let chain_height = node_manager.chain_height();
@@ -233,31 +238,56 @@ fn draw(
 	#[allow(clippy::indexing_slicing)] // layout produces exactly 3 elements
 	match tui_state.active_tab {
 		0 => {
-			let last_block_secs = node_manager.last_block_elapsed().map(|d| d.as_secs());
-			let last_block_tx_count = node_manager.last_block_tx_count();
-			let difficulty_algo = if block_height >= node_manager.fork_height {
-				"ASERT"
+			if is_loading {
+				tui_state.spinner_tick = tui_state.spinner_tick.wrapping_add(1);
+				#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+				// SPINNER is non-empty, modulo prevents OOB
+				let spinner = SPINNER[tui_state.spinner_tick % SPINNER.len()];
+				let area = main_chunks[1];
+				let text = format!("{spinner} {loading}");
+				// Center vertically and horizontally
+				let v_pad = area.height.saturating_sub(1) / 2;
+				let centered = Layout::default()
+					.direction(Direction::Vertical)
+					.constraints([Constraint::Length(v_pad), Constraint::Length(1), Constraint::Min(0)])
+					.split(area);
+				#[allow(clippy::indexing_slicing)] // layout produces exactly 3 elements
+				let row = centered[1];
+				#[allow(clippy::cast_possible_truncation)] // text length fits u16
+				let h_pad = row.width.saturating_sub(text.len() as u16) / 2;
+				let line = Line::from(vec![
+					Span::raw(" ".repeat(h_pad as usize)),
+					Span::styled(format!("{spinner} "), Style::default().fg(Color::Cyan)),
+					Span::styled(loading, Style::default().fg(Color::White)),
+				]);
+				frame.render_widget(Paragraph::new(line), row);
 			} else {
-				i0coin_core::consensus::v1::difficulty::active_algorithm(block_height)
-			};
-			let data = tab_overview::OverviewData {
-				stats: &stats,
-				listen_port: node_manager.listen_port,
-				port_reachable: node_manager.is_port_reachable(),
-				chain_height,
-				tip_bits,
-				block_height,
-				mempool_stats: &tui_state.mempool_stats,
-				last_block_secs,
-				last_block_tx_count: if last_block_tx_count > 0 {
-					Some(last_block_tx_count as usize)
+				let last_block_secs = node_manager.last_block_elapsed().map(|d| d.as_secs());
+				let last_block_tx_count = node_manager.last_block_tx_count();
+				let difficulty_algo = if block_height >= node_manager.fork_height {
+					"ASERT"
 				} else {
-					None
-				},
-				difficulty_algo,
-				rss_mb: get_rss_mb(),
-			};
-			tab_overview::render(frame, main_chunks[1], &data);
+					i0coin_core::consensus::v1::difficulty::active_algorithm(block_height)
+				};
+				let data = tab_overview::OverviewData {
+					stats: &stats,
+					listen_port: node_manager.listen_port,
+					port_reachable: node_manager.is_port_reachable(),
+					chain_height,
+					tip_bits,
+					block_height,
+					mempool_stats: &tui_state.mempool_stats,
+					last_block_secs,
+					last_block_tx_count: if last_block_tx_count > 0 {
+						Some(last_block_tx_count as usize)
+					} else {
+						None
+					},
+					difficulty_algo,
+					rss_mb: get_rss_mb(),
+				};
+				tab_overview::render(frame, main_chunks[1], &data);
+			}
 		}
 		1 => {
 			tab_mempool::render(
@@ -322,6 +352,25 @@ fn draw_tab_bar(frame: &mut Frame, area: Rect, active_tab: usize) {
 		spans.push(Span::raw(" "));
 	}
 
+	frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// Renders a reduced tab bar during startup loading (Overview + Logs only)
+fn draw_loading_tab_bar(frame: &mut Frame, area: Rect, active_tab: usize) {
+	let tabs = [("Overview", 0), ("Logs", 3)];
+	let mut spans = Vec::new();
+	spans.push(Span::raw(" "));
+	for (name, idx) in &tabs {
+		if active_tab == *idx {
+			spans.push(Span::styled(
+				format!("[{name}]"),
+				Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+			));
+		} else {
+			spans.push(Span::styled(format!("[{name}]"), Style::default().fg(Color::DarkGray)));
+		}
+		spans.push(Span::raw(" "));
+	}
 	frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 

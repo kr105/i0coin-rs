@@ -290,23 +290,11 @@ impl HeaderStore {
 		// Load tip header to get chainwork
 		let (_, _, tip_chainwork) = be.load_one(&tip_hash)?.context("tip header not found in backend")?;
 
-		// Identify tips from all headers -- headers not referenced as prev_hash by anyone
-		// For now, just load all headers to compute tips. This is the reload path
-		// and only happens once at startup
-		let raw = be.load_all()?;
-		let referenced: HashSet<Hash256> = raw.iter().map(|(_, h, _, _)| h.prev_hash()).collect();
-		let tips: HashSet<Hash256> = raw
-			.iter()
-			.filter(|(h, _, _, _)| !referenced.contains(h) && !invalid_tips.contains(h))
-			.map(|(h, _, _, _)| *h)
-			.collect();
-
-		// Find best tip by chainwork
-		let best_known_tip = tips
-			.iter()
-			.filter_map(|t| raw.iter().find(|(h, _, _, _)| h == t).map(|(_, _, _, cw)| (*t, *cw)))
-			.max_by_key(|(_, cw)| *cw)
-			.unwrap_or((tip_hash, tip_chainwork));
+		// Start with just the active tip. Fork tips are re-discovered
+		// via accept_header when peers send headers on other chains
+		let mut tips = HashSet::new();
+		tips.insert(tip_hash);
+		let best_known_tip = (tip_hash, tip_chainwork);
 
 		Ok(Some((tip_height, tip_hash, tips, best_known_tip, invalid_tips)))
 	}
@@ -735,10 +723,7 @@ impl HeaderStore {
 	/// Returns the batch data needed for persistence. The caller must
 	/// call `persist_and_activate_batch` outside the write lock to avoid
 	/// blocking readers during disk I/O
-	pub fn validate_and_commit(
-		&mut self,
-		headers: &[BlockHeader],
-	) -> Result<Vec<(Hash256, BlockHeader, u32, U256)>> {
+	pub fn validate_and_commit(&mut self, headers: &[BlockHeader]) -> Result<Vec<(Hash256, BlockHeader, u32, U256)>> {
 		let validated = self.validate_batch(headers)?;
 
 		if validated.is_empty() {
