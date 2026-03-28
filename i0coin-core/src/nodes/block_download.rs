@@ -226,13 +226,17 @@ impl BlockDownloadManager {
 	/// of re-downloading those blocks from peers, reads them from the flat
 	/// files and connects them in order
 	fn catch_up_chainstate(&mut self) {
+		// Small batches to bound memory: each Block is loaded from disk
+		// and kept in RAM until connect_blocks commits the batch
+		const CATCHUP_BATCH: u32 = 128;
+
 		let chain_height = self.node_manager.chain_height();
 		let mut connected: u32 = 0;
 
 		'outer: while self.next_connect_height <= chain_height && !self.shutdown.load(Ordering::Relaxed) {
 			let range_end = self
 				.next_connect_height
-				.saturating_add(SCAN_BATCH_SIZE)
+				.saturating_add(CATCHUP_BATCH)
 				.min(chain_height.saturating_add(1));
 			let height_hashes = self
 				.node_manager
@@ -302,8 +306,16 @@ impl BlockDownloadManager {
 				connected = connected.saturating_add(batch.len() as u32);
 			}
 
+			self.node_manager
+				.set_block_height(self.next_connect_height.saturating_sub(1));
+
 			if connected.is_multiple_of(FLUSH_INTERVAL) {
 				self.flush_store();
+				info!(
+					connected,
+					tip = self.next_connect_height.saturating_sub(1),
+					"chainstate catch-up in progress"
+				);
 			}
 		}
 

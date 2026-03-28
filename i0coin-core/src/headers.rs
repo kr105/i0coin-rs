@@ -33,7 +33,7 @@ const HEADER_LRU_CAPACITY: usize = 100_000;
 
 /// Pre-computed `NonZeroUsize` for the LRU capacity, avoids repeated construction
 const HEADER_LRU_CAP: NonZeroUsize = {
-	// SAFETY: HEADER_LRU_CAPACITY is 5000, always non-zero
+	// SAFETY: HEADER_LRU_CAPACITY is 100000, always non-zero
 	match NonZeroUsize::new(HEADER_LRU_CAPACITY) {
 		Some(v) => v,
 		None => unreachable!(),
