@@ -430,7 +430,7 @@ fn fork_scenario_300_fast_blocks() {
 fn halflife_in_optimal_range() {
 	let asert = test_asert_params();
 	// jtoomim recommends 208-576 blocks for the halflife
-	#[allow(clippy::arithmetic_side_effects)]
+	#[allow(clippy::arithmetic_side_effects)] // target_spacing is a non-zero constant
 	let halflife_blocks = asert.halflife / asert.target_spacing;
 	assert!(halflife_blocks >= 208, "halflife too short: {halflife_blocks} blocks");
 	assert!(halflife_blocks <= 576, "halflife too long: {halflife_blocks} blocks");

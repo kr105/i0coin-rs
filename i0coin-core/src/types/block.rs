@@ -201,7 +201,7 @@ impl BlockHeader {
 	}
 
 	/// Creates a V2 header with the given fields (reserved is zeroed)
-	#[allow(clippy::too_many_arguments)]
+	#[allow(clippy::too_many_arguments)] // header fields are distinct and required, no builder needed
 	pub const fn v2(
 		version: i32,
 		prev_hash: Hash256,

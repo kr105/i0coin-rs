@@ -124,7 +124,7 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 
 	// BIP34: coinbase scriptSig must start with serialized block height
 	if height == BIP34_HEIGHT {
-		#[allow(clippy::indexing_slicing)]
+		#[allow(clippy::indexing_slicing)] // transactions non-empty (BIP34 height guarantees coinbase exists)
 		let coinbase = &block.transactions[0];
 		check_bip34_height(coinbase, height)?;
 	}
@@ -154,10 +154,10 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 
 /// Computes the serialized size of a block in bytes
 fn block_serialized_size(block: &Block) -> u64 {
-	#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
+	#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)] // tx_count bounded by available memory; truncation impossible on 64-bit
 	let tx_count = block.transactions.len() as u64;
 
-	#[allow(clippy::arithmetic_side_effects)]
+	#[allow(clippy::arithmetic_side_effects)] // sum of bounded sizes cannot overflow u64
 	let size = HEADER_SIZE as u64
 		+ varint_size(tx_count)
 		+ block
@@ -180,7 +180,7 @@ pub fn check_block(block: &Block) -> Result<()> {
 		bail!("block has no transactions");
 	}
 
-	#[allow(clippy::indexing_slicing)]
+	#[allow(clippy::indexing_slicing)] // transactions non-empty (checked by is_empty above)
 	if !block.transactions[0].is_coinbase() {
 		warn!("first transaction is not coinbase");
 		bail!("first transaction is not coinbase");
@@ -194,7 +194,7 @@ pub fn check_block(block: &Block) -> Result<()> {
 	}
 
 	let size = block_serialized_size(block);
-	#[allow(clippy::arithmetic_side_effects)]
+	#[allow(clippy::arithmetic_side_effects)] // size * WITNESS_SCALE_FACTOR cannot overflow: block fits in memory
 	let weight = size * WITNESS_SCALE_FACTOR;
 	if weight > MAX_BLOCK_WEIGHT {
 		warn!(weight, max = MAX_BLOCK_WEIGHT, "block exceeds maximum weight");
@@ -255,7 +255,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 	}
 
 	if tx.is_coinbase() {
-		#[allow(clippy::indexing_slicing)]
+		#[allow(clippy::indexing_slicing)] // is_coinbase() guarantees at least one input
 		let scriptsig_len = tx.vin()[0].script_sig.len();
 
 		if !(MIN_COINBASE_SCRIPTSIG..=MAX_COINBASE_SCRIPTSIG).contains(&scriptsig_len) {
@@ -281,7 +281,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 
 /// Validates BIP34 coinbase height encoding
 fn check_bip34_height(coinbase: &Transaction, expected_height: u32) -> Result<()> {
-	#[allow(clippy::indexing_slicing)]
+	#[allow(clippy::indexing_slicing)] // called only on coinbase transactions which always have at least one input
 	let script = &coinbase.vin()[0].script_sig;
 
 	let expected = encode_script_height(expected_height);
@@ -290,7 +290,7 @@ fn check_bip34_height(coinbase: &Transaction, expected_height: u32) -> Result<()
 		bail!("BIP34: coinbase scriptSig too short for height encoding");
 	}
 
-	#[allow(clippy::indexing_slicing)]
+	#[allow(clippy::indexing_slicing)] // script.len() >= expected.len() checked above
 	if script[..expected.len()] != expected[..] {
 		warn!(expected = expected_height, "BIP34 coinbase height mismatch");
 		bail!("BIP34: coinbase does not start with expected height encoding for {expected_height}");
@@ -300,6 +300,7 @@ fn check_bip34_height(coinbase: &Transaction, expected_height: u32) -> Result<()
 }
 
 /// Encodes a block height as a `CScript` push
+// Height values are small (max u32), all arithmetic is bounded
 #[allow(clippy::arithmetic_side_effects)]
 fn encode_script_height(height: u32) -> Vec<u8> {
 	if height == 0 {
@@ -307,14 +308,14 @@ fn encode_script_height(height: u32) -> Vec<u8> {
 	}
 
 	if height <= 16 {
-		#[allow(clippy::cast_possible_truncation)]
+		#[allow(clippy::cast_possible_truncation)] // height <= 16 fits in u8
 		return vec![0x50 + height as u8];
 	}
 
 	let mut data = Vec::with_capacity(5);
 	let mut val = height;
 	while val > 0 {
-		#[allow(clippy::cast_possible_truncation)]
+		#[allow(clippy::cast_possible_truncation)] // masking with 0xff guarantees the result fits in u8
 		data.push((val & 0xff) as u8);
 		val >>= 8;
 	}
@@ -325,7 +326,7 @@ fn encode_script_height(height: u32) -> Vec<u8> {
 		data.push(0x00);
 	}
 
-	#[allow(clippy::cast_possible_truncation)]
+	#[allow(clippy::cast_possible_truncation)] // height is at most 4 bytes in CScript encoding, len fits in u8
 	let len_byte = data.len() as u8;
 	let mut result = Vec::with_capacity(data.len() + 1);
 	result.push(len_byte);

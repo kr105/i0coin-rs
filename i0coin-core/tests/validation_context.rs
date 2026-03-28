@@ -38,7 +38,7 @@ fn encode_script_height(height: u32) -> Vec<u8> {
 	let mut n = height;
 	let mut data = Vec::new();
 	while n > 0 {
-		#[allow(clippy::cast_possible_truncation)]
+		#[allow(clippy::cast_possible_truncation)] // n & 0xff masks to 8 bits, fits in u8
 		data.push((n & 0xff) as u8);
 		n >>= 8;
 	}
@@ -47,7 +47,7 @@ fn encode_script_height(height: u32) -> Vec<u8> {
 		data.push(0x00);
 	}
 	let mut script = Vec::new();
-	#[allow(clippy::cast_possible_truncation)]
+	#[allow(clippy::cast_possible_truncation)] // height encoding is at most 4 bytes, len fits in u8
 	script.push(data.len() as u8); // push opcode = length
 	script.extend_from_slice(&data);
 	script
