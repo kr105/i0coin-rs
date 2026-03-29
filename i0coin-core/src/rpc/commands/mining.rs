@@ -92,11 +92,7 @@ fn handle_getmininginfo<'a>(
 /// Returns hashes per second as f64, or 0.0 if insufficient data.
 /// Uses the same algorithm as Bitcoin Core's `getnetworkhashps`
 #[allow(clippy::float_arithmetic, clippy::cast_precision_loss)] // float arithmetic needed for hashrate estimate
-fn estimate_network_hashps(
-	header_store: &crate::headers::HeaderStore,
-	tip_height: u32,
-	lookup: u32,
-) -> f64 {
+fn estimate_network_hashps(header_store: &crate::headers::HeaderStore, tip_height: u32, lookup: u32) -> f64 {
 	// 2^64 as f64 -- the multiplier between adjacent U256 limbs
 	const LIMB_SCALE: f64 = u64::MAX as f64 + 1.0;
 
@@ -106,12 +102,23 @@ fn estimate_network_hashps(
 
 	let start_height = tip_height.saturating_sub(lookup);
 
-	let Some(tip_hash) = header_store.hash_at_height(tip_height) else { return 0.0 };
-	let Some(start_hash) = header_store.hash_at_height(start_height) else { return 0.0 };
-	let Some(tip_header) = header_store.get(&tip_hash) else { return 0.0 };
-	let Some(start_header) = header_store.get(&start_hash) else { return 0.0 };
+	let Some(tip_hash) = header_store.hash_at_height(tip_height) else {
+		return 0.0;
+	};
+	let Some(start_hash) = header_store.hash_at_height(start_height) else {
+		return 0.0;
+	};
+	let Some(tip_header) = header_store.get(&tip_hash) else {
+		return 0.0;
+	};
+	let Some(start_header) = header_store.get(&start_hash) else {
+		return 0.0;
+	};
 
-	let time_diff = tip_header.header.timestamp().saturating_sub(start_header.header.timestamp());
+	let time_diff = tip_header
+		.header
+		.timestamp()
+		.saturating_sub(start_header.header.timestamp());
 	if time_diff == 0 {
 		return 0.0;
 	}
@@ -166,10 +173,7 @@ fn handle_getblocktemplate<'a>(
 
 		// Reject if we have no connected peers
 		if state.node_manager.connected_count() == 0 {
-			return Err(RpcError::new(
-				error::CLIENT_NOT_CONNECTED,
-				"i0coin is not connected!",
-			));
+			return Err(RpcError::new(error::CLIENT_NOT_CONNECTED, "i0coin is not connected!"));
 		}
 
 		// Reject during initial block download
@@ -445,7 +449,11 @@ fn handle_submitblock<'a>(
 			let header_store = state.node_manager.header_store.read();
 			if let Some(stored) = header_store.get(&hash) {
 				let on_active = header_store.hash_at_height(stored.height).is_some_and(|h| h == hash);
-				let status = if on_active { "duplicate" } else { "duplicate-inconclusive" };
+				let status = if on_active {
+					"duplicate"
+				} else {
+					"duplicate-inconclusive"
+				};
 				warn!(hash = %hash, status, "submitblock rejected");
 				return Ok(Value::String(status.into()));
 			}

@@ -65,7 +65,11 @@ pub struct ScriptClassification {
 #[allow(clippy::indexing_slicing)]
 pub fn classify(script: &[u8], output_type: u8) -> ScriptClassification {
 	// Clamp to known range so arithmetic on output_type is always safe
-	let output_type = if output_type <= 1 { output_type } else { return non_standard() };
+	let output_type = if output_type <= 1 {
+		output_type
+	} else {
+		return non_standard();
+	};
 	// === V1 patterns ===
 
 	// P2PKH v1: 76 a9 14 <20 bytes> 88 ac (25 bytes)

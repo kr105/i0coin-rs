@@ -19,8 +19,8 @@ use i0coin_core::nodes::NodeManager;
 use i0coin_core::nodes::block_download::BlockDownloadManager;
 use i0coin_core::storage::block_store::BlockStore;
 use i0coin_core::types::block::BlockHeader;
-use tokio::sync::Mutex;
 use i0coin_core::types::hash::Hash256;
+use tokio::sync::Mutex;
 
 /// Dummy genesis header for tests
 const fn test_genesis() -> BlockHeader {

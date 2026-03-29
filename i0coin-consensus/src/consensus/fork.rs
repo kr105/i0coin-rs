@@ -25,7 +25,7 @@ use crate::consensus::{
 	BlockRules, ChainLookup, ConsensusParams, DifficultyPolicy, PowValidator, ScriptConfig, SubsidyPolicy,
 };
 use crate::types::block::{Block, BlockHeader, HEADER_SIZE, V2_HEADER_SIZE};
-use crate::types::transaction::Transaction;
+use crate::types::transaction::{Transaction, TxOut};
 
 /// Fork-aware subsidy that switches from v1 halving to v2 tail emission
 pub struct ForkAwareSubsidy {
@@ -258,12 +258,15 @@ impl ScriptConfig for ForkAwareScriptConfig {
 		script_pubkey: &[u8],
 		tx: &Transaction,
 		input_idx: usize,
+		spent_outputs: &[TxOut],
 		height: u32,
 	) -> Result<(), crate::script::ScriptError> {
 		if height < self.fork_height {
-			self.v1.verify_script(script_sig, script_pubkey, tx, input_idx, height)
+			self.v1
+				.verify_script(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)
 		} else {
-			self.v2.verify_script(script_sig, script_pubkey, tx, input_idx, height)
+			self.v2
+				.verify_script(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)
 		}
 	}
 }

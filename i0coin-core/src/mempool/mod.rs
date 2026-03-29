@@ -23,7 +23,7 @@ pub use entry::MempoolEntry;
 use crate::chainstate::ChainState;
 use crate::consensus::ConsensusProfile;
 use crate::types::hash::Hash256;
-use crate::types::transaction::{OutPoint, Transaction};
+use crate::types::transaction::{OutPoint, Transaction, TxOut};
 
 /// Maximum mempool size in bytes (50 MB)
 const MAX_MEMPOOL_SIZE: usize = 50 * 1024 * 1024;
@@ -180,10 +180,11 @@ impl Mempool {
 			bail!("transaction {txid} already in mempool");
 		}
 
-		// Resolve inputs and calculate fee
+		// Resolve inputs: check for double-spends, collect spent TxOuts, calculate fee
 		let mut input_sum: i64 = 0;
+		let mut spent_tx_outs = Vec::with_capacity(tx.vin().len());
 
-		for input in tx.vin() {
+		for (i, input) in tx.vin().iter().enumerate() {
 			// Check for double-spend within mempool
 			if self.spends.contains_key(&input.prev_output) {
 				bail!(
@@ -193,11 +194,12 @@ impl Mempool {
 				);
 			}
 
-			// Resolve input value: first try chainstate, then mempool parents
-			let value = self.resolve_input_value(&input.prev_output, chainstate)?;
+			// Resolve spent TxOut: first try chainstate, then mempool parents
+			let tx_out = self.resolve_spent_output(i, &input.prev_output, chainstate)?;
 			input_sum = input_sum
-				.checked_add(value)
+				.checked_add(tx_out.value)
 				.ok_or_else(|| anyhow::anyhow!("input value overflow"))?;
+			spent_tx_outs.push(tx_out);
 		}
 
 		let output_sum: i64 = tx.vout().iter().map(|o| o.value).sum();
@@ -218,29 +220,18 @@ impl Mempool {
 		}
 
 		// Script verification: execute input scripts against the UTXOs they spend
+		let verify_height = chainstate.tip_height().saturating_add(1);
 		for (i, input) in tx.vin().iter().enumerate() {
-			let script_pubkey = if let Some(coin) = chainstate.get_utxo(&input.prev_output)? {
-				coin.tx_out.script_pubkey.clone()
-			} else if let Some(parent) = self.txs.get(&input.prev_output.txid) {
-				let idx = input.prev_output.index as usize;
-				let output = parent
-					.tx
-					.vout()
-					.get(idx)
-					.ok_or_else(|| anyhow::anyhow!("mempool parent has no output at index {idx}"))?;
-				output.script_pubkey.clone()
-			} else {
-				bail!("input {i} script_pubkey not found (shouldn't happen after resolution)");
-			};
-
+			#[allow(clippy::indexing_slicing)] // spent_tx_outs has exactly vin().len() entries
 			self.profile
 				.script_config
 				.verify_script(
 					&input.script_sig,
-					&script_pubkey,
+					&spent_tx_outs[i].script_pubkey,
 					&tx,
 					i,
-					chainstate.tip_height().saturating_add(1),
+					&spent_tx_outs,
+					verify_height,
 				)
 				.map_err(|e| anyhow::anyhow!("script verification failed for input {i}: {e:?}"))?;
 		}
@@ -276,20 +267,21 @@ impl Mempool {
 		Ok(txid)
 	}
 
-	/// Resolves the value of a transaction input
+	/// Resolves the full [`TxOut`] for a spent outpoint
 	///
-	/// First checks the chainstate UTXO set, then falls back to
-	/// outputs of transactions already in the mempool (tx chains)
-	fn resolve_input_value(&self, outpoint: &OutPoint, chainstate: &ChainState) -> Result<i64> {
+	/// Checks the chainstate UTXO set first, then falls back to mempool
+	/// parent transactions. Used during acceptance to collect spent outputs
+	/// for both fee calculation and script verification in a single pass
+	fn resolve_spent_output(&self, input_idx: usize, outpoint: &OutPoint, chainstate: &ChainState) -> Result<TxOut> {
 		// Try chainstate first
 		if let Some(coin) = chainstate.get_utxo(outpoint)? {
-			return Ok(coin.tx_out.value);
+			return Ok(coin.tx_out.clone());
 		}
 
 		// Try mempool parent
 		if let Some(parent) = self.txs.get(&outpoint.txid) {
 			if let Some(output) = parent.tx.vout().get(outpoint.index as usize) {
-				return Ok(output.value);
+				return Ok(output.clone());
 			}
 			bail!(
 				"mempool parent {} has no output at index {}",
@@ -299,7 +291,7 @@ impl Mempool {
 		}
 
 		bail!(
-			"input {}:{} not found in UTXO set or mempool",
+			"input {input_idx}: {}:{} not found in UTXO set or mempool",
 			outpoint.txid,
 			outpoint.index
 		);

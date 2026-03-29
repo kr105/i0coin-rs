@@ -413,6 +413,7 @@ impl ChainState {
 
 				if height > self.script_verify_height {
 					let txid_display = txid;
+					let spent_tx_outs: Vec<_> = tx_undo.spent_outputs.iter().map(|c| c.tx_out.clone()).collect();
 					tx_undo
 						.spent_outputs
 						.par_iter()
@@ -426,6 +427,7 @@ impl ChainState {
 									&coin.tx_out.script_pubkey,
 									tx,
 									input_idx,
+									&spent_tx_outs,
 									height,
 								)
 								.map_err(|e| {

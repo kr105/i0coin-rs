@@ -212,7 +212,7 @@ fn make_valid_auxpow(aux_block_hash: Hash256, _params: &ConsensusParams) -> AuxP
 		parent_block_hash: Hash256::ZERO,
 		coinbase_branch: vec![], // coinbase is the only tx
 		coinbase_index: 0,
-		chain_branch: vec![],    // solo merge mining
+		chain_branch: vec![], // solo merge mining
 		chain_index: 0,
 		parent_header,
 	}

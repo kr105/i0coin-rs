@@ -273,7 +273,10 @@ impl Wallet {
 	/// Unconfirmed: UTXOs with 0 confirmations (not yet in a block).
 	/// Immature: coinbase UTXOs with 1-99 confirmations (not yet mature)
 	fn get_extra_balances(&self, current_height: u32) -> Result<(u64, u64)> {
-		let unspent = self.tracker_store.list_unspent().context("listing unspent UTXOs for extra balances")?;
+		let unspent = self
+			.tracker_store
+			.list_unspent()
+			.context("listing unspent UTXOs for extra balances")?;
 		let mut unconfirmed: u64 = 0;
 		let mut immature: u64 = 0;
 

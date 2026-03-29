@@ -9,7 +9,7 @@ use crate::consensus::ScriptConfig;
 use crate::script::ScriptError;
 use crate::script::engine::OutputType;
 use crate::script::rules::V1Rules;
-use crate::types::transaction::Transaction;
+use crate::types::transaction::{Transaction, TxOut};
 
 /// V1 script configuration
 pub struct V1ScriptConfig;
@@ -21,6 +21,7 @@ impl ScriptConfig for V1ScriptConfig {
 		script_pubkey: &[u8],
 		tx: &Transaction,
 		input_idx: usize,
+		_spent_outputs: &[TxOut],
 		_height: u32,
 	) -> Result<(), ScriptError> {
 		crate::script::verify::verify_script::<V1Rules>(

@@ -102,6 +102,11 @@ pub trait BlockRules: Send + Sync {
 }
 
 /// Script execution configuration
+///
+/// Design decision: `spent_outputs` is the full slice (not just the entry
+/// for `input_idx`) because V2 sighash commits to all spent outputs.
+/// V1 ignores the parameter. Callers own parallelism -- no rayon in
+/// i0coin-consensus, keeping the consensus crate dependency-minimal
 pub trait ScriptConfig: Send + Sync {
 	/// Verify a script (scriptSig + scriptPubKey) for a transaction input
 	fn verify_script(
@@ -110,6 +115,7 @@ pub trait ScriptConfig: Send + Sync {
 		script_pubkey: &[u8],
 		tx: &crate::types::transaction::Transaction,
 		input_idx: usize,
+		spent_outputs: &[crate::types::transaction::TxOut],
 		height: u32,
 	) -> Result<(), crate::script::ScriptError>;
 }

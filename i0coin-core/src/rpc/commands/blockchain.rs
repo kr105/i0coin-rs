@@ -483,10 +483,7 @@ fn handle_getrawtransaction<'a>(
 			.and_then(Value::as_str)
 			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing or invalid txid parameter"))?;
 
-		let verbose = params
-			.get(1)
-			.and_then(Value::as_u64)
-			.unwrap_or(0);
+		let verbose = params.get(1).and_then(Value::as_u64).unwrap_or(0);
 
 		let txid = parse_hash(txid_str)?;
 
@@ -511,13 +508,10 @@ fn handle_getrawtransaction<'a>(
 		}
 
 		// Check tx index for confirmed transactions
-		let mut block_hash = state
-			.chainstate
-			.get_tx_block_hash(&txid)
-			.map_err(|e| {
-				error!(txid = %txid_str, error = %e, "tx_index lookup failed");
-				RpcError::new(error::INTERNAL_ERROR, "tx_index lookup failed")
-			})?;
+		let mut block_hash = state.chainstate.get_tx_block_hash(&txid).map_err(|e| {
+			error!(txid = %txid_str, error = %e, "tx_index lookup failed");
+			RpcError::new(error::INTERNAL_ERROR, "tx_index lookup failed")
+		})?;
 
 		// Slow fallback: if not in txindex, check if the UTXO set has an
 		// unspent output for this txid. If so, the coin's height tells us
@@ -542,14 +536,10 @@ fn handle_getrawtransaction<'a>(
 
 		// Load the block and find the transaction
 		let (block, _size) = load_block(state, &block_hash)?;
-		let tx = block
-			.transactions
-			.iter()
-			.find(|tx| tx.txid() == txid)
-			.ok_or_else(|| {
-				error!(txid = %txid_str, block = %block_hash, "tx in index but not in block");
-				RpcError::new(error::INTERNAL_ERROR, "transaction not found in block")
-			})?;
+		let tx = block.transactions.iter().find(|tx| tx.txid() == txid).ok_or_else(|| {
+			error!(txid = %txid_str, block = %block_hash, "tx in index but not in block");
+			RpcError::new(error::INTERNAL_ERROR, "transaction not found in block")
+		})?;
 
 		let tx_bytes = tx.to_bytes();
 
@@ -564,7 +554,9 @@ fn handle_getrawtransaction<'a>(
 		let header_store = state.node_manager.header_store.read();
 		let (confirmations, block_time) = if let Some(stored) = header_store.get(&block_hash) {
 			let tip_height = header_store.height();
-			let on_active = header_store.hash_at_height(stored.height).is_some_and(|h| h == block_hash);
+			let on_active = header_store
+				.hash_at_height(stored.height)
+				.is_some_and(|h| h == block_hash);
 			#[allow(clippy::arithmetic_side_effects)] // tip >= height when on active chain
 			let conf = if on_active {
 				i64::from(tip_height - stored.height) + 1

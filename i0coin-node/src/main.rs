@@ -53,10 +53,9 @@ async fn main() -> Result<()> {
 
 	// Configure rayon's global thread pool for parallel validation.
 	// Default: CPU cores - 1 (leaves one core free for networking, I/O, SSH)
-	let num_threads = args.threads.unwrap_or_else(|| {
-		std::thread::available_parallelism()
-			.map_or(1, |n| n.get().saturating_sub(1).max(1))
-	});
+	let num_threads = args
+		.threads
+		.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)));
 	rayon::ThreadPoolBuilder::new()
 		.num_threads(num_threads)
 		.build_global()

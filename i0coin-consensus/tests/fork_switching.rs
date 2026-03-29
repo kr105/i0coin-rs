@@ -192,16 +192,25 @@ fn script_config_dispatches_by_height() {
 		0,
 	);
 
+	let spent_outputs = vec![TxOut {
+		value: 100,
+		output_type: 0,
+		script_pubkey: vec![0x51],
+	}];
+
 	// Pre-fork: uses v1 rules
 	let result = profile
 		.script_config
-		.verify_script(&[], &[0x51], &tx, 0, FORK_HEIGHT - 1);
+		.verify_script(&[], &[0x51], &tx, 0, &spent_outputs, FORK_HEIGHT - 1);
 	// OP_1 with empty scriptSig succeeds (P2SH not triggered)
 	assert!(result.is_ok());
 
-	// Post-fork: uses v2 rules (currently returns Eval error until UTXO plumbing is done)
-	let result = profile.script_config.verify_script(&[], &[0x51], &tx, 0, FORK_HEIGHT);
-	assert!(result.is_err());
+	// Post-fork: V1 tx under V2Rules, legacy sighash, output_type from UTXO
+	let result = profile
+		.script_config
+		.verify_script(&[], &[0x51], &tx, 0, &spent_outputs, FORK_HEIGHT);
+	// OP_1 with empty scriptSig still succeeds (no sig to check)
+	assert!(result.is_ok());
 }
 
 #[test]

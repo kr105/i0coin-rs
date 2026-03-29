@@ -2,8 +2,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use i0coin_consensus::consensus::compact::{bits_u256, compact_to_target, target_to_compact};
 use i0coin_consensus::consensus::U256;
+use i0coin_consensus::consensus::compact::{bits_u256, compact_to_target, target_to_compact};
 
 #[test]
 fn genesis_bits_roundtrip() {
