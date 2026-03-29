@@ -15,6 +15,7 @@ use crate::consensus::v1::difficulty::compact_to_difficulty;
 use crate::rpc::error::{self, RpcError};
 use crate::script_standard;
 use crate::types::hash::Hash256;
+use crate::types::transaction::OutPoint;
 
 /// Returns all blockchain RPC commands
 pub fn commands() -> Vec<RpcCommand> {
@@ -66,6 +67,12 @@ pub fn commands() -> Vec<RpcCommand> {
 			name: "getblockbatch",
 			handler: handle_getblockbatch,
 			help: "getblockbatch startheight count ( verbose )\n\nReturns an array of blocks starting at startheight.\n\nArguments:\n1. startheight  (numeric, required) The starting block height\n2. count        (numeric, required) Number of blocks to return (max 1000)\n3. verbose      (boolean, optional, default=true) true includes decoded transactions\n\nResult:\n[  (array of block objects, same format as getblock with verbosity 1 or 2)  ]",
+		},
+		RpcCommand {
+			category: "rawtransactions",
+			name: "getrawtransaction",
+			handler: handle_getrawtransaction,
+			help: "getrawtransaction \"txid\" ( verbose )\n\nReturn the raw transaction data.\n\nIf verbose=0, returns a string that is serialized, hex-encoded data for 'txid'.\nIf verbose is non-zero, returns an Object with information about 'txid'.",
 		},
 	]
 }
@@ -457,6 +464,132 @@ fn handle_getblockbatch<'a>(
 			})
 			.collect::<Result<Vec<_>, _>>()
 			.map(Value::Array)
+	})
+}
+
+/// Handler for `getrawtransaction`
+///
+/// Looks up a transaction by txid. Checks the mempool first, then the
+/// tx index (confirmed transactions). If verbose is 0 (default), returns
+/// the raw hex. If verbose is non-zero, returns a JSON object with full
+/// transaction details
+fn handle_getrawtransaction<'a>(
+	state: &'a RpcState,
+	params: &'a [Value],
+) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
+	Box::pin(async move {
+		let txid_str = params
+			.first()
+			.and_then(Value::as_str)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing or invalid txid parameter"))?;
+
+		let verbose = params
+			.get(1)
+			.and_then(Value::as_u64)
+			.unwrap_or(0);
+
+		let txid = parse_hash(txid_str)?;
+
+		// Check mempool first
+		let mempool_tx = {
+			let mempool = state.mempool.read().await;
+			mempool.get(&txid).map(|entry| entry.tx.clone())
+		};
+		if let Some(tx) = mempool_tx {
+			let tx_bytes = tx.to_bytes();
+
+			if verbose == 0 {
+				return Ok(Value::String(hex_encode(&tx_bytes)));
+			}
+
+			let mut result = format_transaction_verbose(&tx);
+			#[allow(clippy::indexing_slicing)] // serde_json string-key indexing auto-inserts
+			{
+				result["hex"] = Value::String(hex_encode(&tx_bytes));
+			}
+			return Ok(result);
+		}
+
+		// Check tx index for confirmed transactions
+		let mut block_hash = state
+			.chainstate
+			.get_tx_block_hash(&txid)
+			.map_err(|e| {
+				error!(txid = %txid_str, error = %e, "tx_index lookup failed");
+				RpcError::new(error::INTERNAL_ERROR, "tx_index lookup failed")
+			})?;
+
+		// Slow fallback: if not in txindex, check if the UTXO set has an
+		// unspent output for this txid. If so, the coin's height tells us
+		// which block contains the transaction
+		if block_hash.is_none() {
+			let probe = OutPoint { txid, index: 0 };
+			if let Some(coin) = state.chainstate.get_utxo(&probe).map_err(|e| {
+				error!(txid = %txid_str, error = %e, "utxo probe failed");
+				RpcError::new(error::INTERNAL_ERROR, "utxo probe failed")
+			})? {
+				let header_store = state.node_manager.header_store.read();
+				block_hash = header_store.hash_at_height(coin.height);
+			}
+		}
+
+		let block_hash = block_hash.ok_or_else(|| {
+			RpcError::new(
+				error::INVALID_ADDRESS_OR_KEY,
+				"No such mempool or blockchain transaction",
+			)
+		})?;
+
+		// Load the block and find the transaction
+		let (block, _size) = load_block(state, &block_hash)?;
+		let tx = block
+			.transactions
+			.iter()
+			.find(|tx| tx.txid() == txid)
+			.ok_or_else(|| {
+				error!(txid = %txid_str, block = %block_hash, "tx in index but not in block");
+				RpcError::new(error::INTERNAL_ERROR, "transaction not found in block")
+			})?;
+
+		let tx_bytes = tx.to_bytes();
+
+		if verbose == 0 {
+			return Ok(Value::String(hex_encode(&tx_bytes)));
+		}
+
+		// Verbose: include block context
+		let mut result = format_transaction_verbose(tx);
+		let block_hash_str = block_hash.to_string();
+
+		let header_store = state.node_manager.header_store.read();
+		let (confirmations, block_time) = if let Some(stored) = header_store.get(&block_hash) {
+			let tip_height = header_store.height();
+			let on_active = header_store.hash_at_height(stored.height).is_some_and(|h| h == block_hash);
+			#[allow(clippy::arithmetic_side_effects)] // tip >= height when on active chain
+			let conf = if on_active {
+				i64::from(tip_height - stored.height) + 1
+			} else {
+				-1
+			};
+			(conf, Some(stored.header.timestamp()))
+		} else {
+			(0, None)
+		};
+		drop(header_store);
+
+		// serde_json string-key indexing auto-inserts, cannot panic
+		#[allow(clippy::indexing_slicing)]
+		{
+			result["hex"] = Value::String(hex_encode(&tx_bytes));
+			result["blockhash"] = Value::String(block_hash_str);
+			result["confirmations"] = json!(confirmations);
+			if let Some(time) = block_time {
+				result["time"] = json!(time);
+				result["blocktime"] = json!(time);
+			}
+		}
+
+		Ok(result)
 	})
 }
 

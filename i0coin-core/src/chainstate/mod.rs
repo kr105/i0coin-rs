@@ -31,6 +31,9 @@ pub const UTXO_SET: TableDefinition<&[u8; 36], &[u8]> = TableDefinition::new("ut
 /// Metadata table for chain tip and other state
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 
+/// Transaction index: txid (32 bytes) -> block hash (32 bytes) that contains it
+pub const TX_INDEX: TableDefinition<&[u8; 32], &[u8; 32]> = TableDefinition::new("tx_index");
+
 /// Number of confirmations required before a coinbase output can be spent
 pub const COINBASE_MATURITY: u32 = 100;
 
@@ -126,6 +129,7 @@ impl ChainState {
 			let _t = txn.open_table(UTXO_SET).context("failed to open utxos table")?;
 			let _t = txn.open_table(META).context("failed to open meta table")?;
 			let _t = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
+			let _t = txn.open_table(TX_INDEX).context("failed to open tx_index table")?;
 		}
 		txn.commit().context("failed to commit table creation")?;
 
@@ -277,9 +281,17 @@ impl ChainState {
 		{
 			let mut utxo_table = txn.open_table(UTXO_SET).context("failed to open utxos table")?;
 			let mut undo_table = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
+			let mut tx_idx_table = txn.open_table(TX_INDEX).context("failed to open tx_index table")?;
 
 			for &(block, height, block_hash) in blocks {
 				let block_undo = self.process_block(&mut utxo_table, &mut undo_table, block, height, block_hash)?;
+
+				// Index all transactions in this block
+				for tx in &block.transactions {
+					tx_idx_table
+						.insert(tx.txid().as_bytes(), block_hash.as_bytes())
+						.context("failed to insert tx_index entry")?;
+				}
 
 				if !block_undo.tx_undos.is_empty() {
 					let loc = self
@@ -494,6 +506,7 @@ impl ChainState {
 	/// Reverses the effects of `connect_block`: removes outputs added
 	/// by the block's transactions and restores previously spent inputs
 	/// using the undo data. Updates the chain tip to the previous block
+	#[allow(clippy::too_many_lines)] // sequential reversal steps, splitting would hurt readability
 	pub fn disconnect_block(&self, block: &Block, height: u32, block_hash: &Hash256) -> Result<()> {
 		if height == 0 {
 			anyhow::bail!("cannot disconnect the genesis block");
@@ -583,6 +596,18 @@ impl ChainState {
 			}
 		}
 
+		// Remove transactions from the tx index
+		{
+			let mut tx_idx_table = txn
+				.open_table(TX_INDEX)
+				.context("failed to open tx_index table for disconnect")?;
+			for tx in &block.transactions {
+				tx_idx_table
+					.remove(tx.txid().as_bytes())
+					.context("failed to remove tx_index entry during disconnect")?;
+			}
+		}
+
 		// Update tip to previous block
 		{
 			let mut meta_table = txn
@@ -649,5 +674,23 @@ impl ChainState {
 			}
 			None => Ok(None),
 		}
+	}
+
+	/// Looks up which block contains a transaction by its txid
+	///
+	/// Returns `None` if the txid is not in the index (e.g. mempool-only
+	/// or pre-txindex blocks that haven't been reindexed)
+	pub fn get_tx_block_hash(&self, txid: &Hash256) -> Result<Option<Hash256>> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for tx_index lookup")?;
+		let table = txn
+			.open_table(TX_INDEX)
+			.context("failed to open tx_index table for lookup")?;
+
+		Ok(table
+			.get(txid.as_bytes())?
+			.map(|guard| Hash256::from_bytes(*guard.value())))
 	}
 }
