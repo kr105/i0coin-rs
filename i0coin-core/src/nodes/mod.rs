@@ -403,6 +403,9 @@ pub struct Node {
 	/// Direction of this connection (incoming or outgoing)
 	pub connection_type: ConnectionType,
 
+	/// Unix timestamp when this connection was established
+	pub conntime: u64,
+
 	/// Current connection lifecycle state
 	pub state: NodeState,
 
@@ -467,6 +470,7 @@ impl Node {
 			version: 0,
 			version_received: false,
 			connection_type,
+			conntime: 0,
 			state,
 			addr_known: HashSet::new(),
 			addr_known_bucket: 0,

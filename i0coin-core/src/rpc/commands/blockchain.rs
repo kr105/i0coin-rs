@@ -582,6 +582,7 @@ fn format_transaction_verbose(tx: &crate::types::transaction::Transaction) -> Va
 					"txid": input.prev_output.txid.to_string(),
 					"vout": input.prev_output.index,
 					"scriptSig": {
+						"asm": script_standard::script_to_asm(&input.script_sig),
 						"hex": hex_encode(&input.script_sig),
 					},
 					"sequence": input.sequence,
@@ -647,7 +648,8 @@ pub(super) fn script_pubkey_to_json(script: &[u8], output_type: u8) -> Value {
 fn auxpow_to_json(auxpow: &AuxPow) -> Value {
 	let coinbase = &auxpow.coinbase_tx;
 	let coinbase_bytes = coinbase.to_bytes();
-	let parent_block_hash = auxpow.parent_block_hash.to_string();
+	// C++ uses parentBlock.GetHash(), not the stored hashBlock field
+	let parent_block_hash = auxpow.parent_header.block_hash().to_string();
 
 	let vin: Vec<Value> = coinbase
 		.vin()

@@ -49,6 +49,7 @@ pub(super) async fn handle_verack(
 		node.state = NodeState::Connected {
 			writer: Arc::clone(tcp_writer),
 		};
+		node.conntime = crate::utils::unix_now();
 		node.sent_getaddr = true;
 
 		node.pending_external_ip.take()

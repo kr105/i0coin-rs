@@ -63,7 +63,8 @@ fn handle_getpeerinfo<'a>(
 				"lastsend": node.last_seen,
 				"lastrecv": node.last_seen,
 				// Ping latency tracking is not yet implemented
-				"ping": 0,
+				"pingtime": 0,
+				"conntime": node.conntime,
 				"version": node.version,
 				"subver": node.user_agent,
 				"inbound": inbound,
