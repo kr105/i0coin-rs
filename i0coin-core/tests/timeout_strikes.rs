@@ -14,10 +14,12 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use i0coin_core::consensus::{ConsensusParams, ConsensusProfile};
+use i0coin_core::network::SharedTcpWriter;
 use i0coin_core::nodes::NodeManager;
 use i0coin_core::nodes::block_download::BlockDownloadManager;
 use i0coin_core::storage::block_store::BlockStore;
 use i0coin_core::types::block::BlockHeader;
+use tokio::sync::Mutex;
 use i0coin_core::types::hash::Hash256;
 
 /// Dummy genesis header for tests
@@ -346,4 +348,132 @@ async fn excluded_peer_does_not_get_getheaders() {
 	nm.insert_outgoing(ip2, 7333);
 	let node2 = nm.nodes.get(&ip2).unwrap();
 	assert!(node2.timeout_strikes < 5);
+}
+
+/// Creates a dummy `SharedTcpWriter` from a loopback TCP connection
+async fn make_writer() -> SharedTcpWriter {
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+	let (_read, write) = stream.into_split();
+	Arc::new(Mutex::new(write))
+}
+
+#[tokio::test]
+async fn pick_gap_peer_skips_excluded_peers() {
+	let (nm, mgr, _dir) = setup_bdm();
+
+	let excluded_ip: IpAddr = "10.0.0.1".parse().unwrap();
+	let good_ip: IpAddr = "10.0.0.2".parse().unwrap();
+	nm.insert_outgoing(excluded_ip, 7333);
+	nm.insert_outgoing(good_ip, 7333);
+
+	// Max out strikes on the first peer
+	if let Some(mut node) = nm.nodes.get_mut(&excluded_ip) {
+		node.timeout_strikes = 5;
+	}
+
+	let w1 = make_writer().await;
+	let w2 = make_writer().await;
+	let writers = vec![(excluded_ip, w1), (good_ip, w2)];
+
+	let result = mgr.pick_gap_peer(&writers, false);
+	assert!(result.is_some());
+	let (idx, ip) = result.unwrap();
+	assert_eq!(ip, good_ip);
+	assert_eq!(idx, 1);
+}
+
+#[tokio::test]
+async fn pick_gap_peer_returns_none_when_all_excluded() {
+	let (nm, mgr, _dir) = setup_bdm();
+
+	let ip1: IpAddr = "10.0.0.1".parse().unwrap();
+	let ip2: IpAddr = "10.0.0.2".parse().unwrap();
+	nm.insert_outgoing(ip1, 7333);
+	nm.insert_outgoing(ip2, 7333);
+
+	// Max out strikes on both peers
+	for ip in [&ip1, &ip2] {
+		if let Some(mut node) = nm.nodes.get_mut(ip) {
+			node.timeout_strikes = 5;
+		}
+	}
+
+	let w1 = make_writer().await;
+	let w2 = make_writer().await;
+	let writers = vec![(ip1, w1), (ip2, w2)];
+
+	let result = mgr.pick_gap_peer(&writers, false);
+	assert!(result.is_none());
+}
+
+#[tokio::test]
+async fn pick_gap_peer_prefers_lowest_strikes() {
+	let (nm, mgr, _dir) = setup_bdm();
+
+	let ip1: IpAddr = "10.0.0.1".parse().unwrap();
+	let ip2: IpAddr = "10.0.0.2".parse().unwrap();
+	nm.insert_outgoing(ip1, 7333);
+	nm.insert_outgoing(ip2, 7333);
+
+	if let Some(mut node) = nm.nodes.get_mut(&ip1) {
+		node.timeout_strikes = 3;
+	}
+	if let Some(mut node) = nm.nodes.get_mut(&ip2) {
+		node.timeout_strikes = 1;
+	}
+
+	let w1 = make_writer().await;
+	let w2 = make_writer().await;
+	let writers = vec![(ip1, w1), (ip2, w2)];
+
+	let result = mgr.pick_gap_peer(&writers, false);
+	assert!(result.is_some());
+	let (_idx, ip) = result.unwrap();
+	assert_eq!(ip, ip2);
+}
+
+#[tokio::test]
+async fn timeout_scan_warns_all_excluded() {
+	let (nm, mut mgr, _dir) = setup_bdm();
+
+	let ip1: IpAddr = "10.0.0.1".parse().unwrap();
+	let ip2: IpAddr = "10.0.0.2".parse().unwrap();
+	nm.insert_outgoing(ip1, 7333);
+	nm.insert_outgoing(ip2, 7333);
+
+	// Set both peers to MAX-1 strikes
+	for ip in [&ip1, &ip2] {
+		if let Some(mut node) = nm.nodes.get_mut(ip) {
+			node.timeout_strikes = 4;
+		}
+	}
+
+	// Create expired in-flight entries from both peers
+	let old_time = Instant::now() - Duration::from_secs(120);
+	mgr.in_flight.insert(
+		Hash256::from_bytes([0xAA; 32]),
+		i0coin_core::nodes::block_download::InFlightEntry {
+			peer: ip1,
+			requested_at: old_time,
+			height: 1,
+		},
+	);
+	mgr.in_flight.insert(
+		Hash256::from_bytes([0xBB; 32]),
+		i0coin_core::nodes::block_download::InFlightEntry {
+			peer: ip2,
+			requested_at: old_time,
+			height: 2,
+		},
+	);
+
+	// After scan, both should be at max strikes
+	mgr.handle_timeout_scan();
+
+	for ip in [&ip1, &ip2] {
+		let node = nm.nodes.get(ip).unwrap();
+		assert_eq!(node.timeout_strikes, 5, "peer {ip} should be at max strikes");
+	}
 }

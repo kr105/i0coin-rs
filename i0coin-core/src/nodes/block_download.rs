@@ -15,7 +15,7 @@ use crate::consensus::ConsensusProfile;
 use crate::miner::MinedBlock;
 use crate::network::message_inv::{InvItem, InvType, MessageInv};
 use crate::network::{SharedTcpWriter, SharedTcpWriterExt};
-use crate::nodes::NodeManager;
+use crate::nodes::{MAX_TIMEOUT_STRIKES, NodeManager};
 use crate::storage::block_store::BlockStore;
 use crate::types::block::Block;
 use crate::types::hash::Hash256;
@@ -582,6 +582,14 @@ impl BlockDownloadManager {
 			strikes_a.cmp(&strikes_b).then(slots_b.cmp(slots_a))
 		});
 
+		// Exclude peers at max strikes (same policy as header requests)
+		available_peers.retain(|(_, ip, _)| {
+			self.node_manager
+				.nodes
+				.get(ip)
+				.is_some_and(|n| n.timeout_strikes < MAX_TIMEOUT_STRIKES)
+		});
+
 		if available_peers.is_empty() {
 			debug!("all peers at per-peer limit, pausing fill_window");
 			return;
@@ -807,23 +815,25 @@ impl BlockDownloadManager {
 	/// is not `last_gap_peer`. Falls back to `last_gap_peer` if it's
 	/// the only option. When `needs_v2` is true, only considers peers
 	/// with confirmed V2 support
-	fn pick_gap_peer(&self, writers: &[(IpAddr, SharedTcpWriter)], needs_v2: bool) -> Option<(usize, IpAddr)> {
+	pub fn pick_gap_peer(&self, writers: &[(IpAddr, SharedTcpWriter)], needs_v2: bool) -> Option<(usize, IpAddr)> {
 		let mut best: Option<(usize, IpAddr, u8)> = None;
 		let mut fallback: Option<(usize, IpAddr)> = None;
 
 		for (i, (ip, _)) in writers.iter().enumerate() {
-			if needs_v2 {
-				let is_v2 = self
-					.node_manager
-					.nodes
-					.get(ip)
-					.is_some_and(|n| n.v2_support == Some(true));
-				if !is_v2 {
-					continue;
-				}
+			let (strikes, is_v2) = self
+				.node_manager
+				.nodes
+				.get(ip)
+				.map_or((u8::MAX, false), |n| (n.timeout_strikes, n.v2_support == Some(true)));
+
+			// Skip peers at max strikes (same policy as header requests)
+			if strikes >= MAX_TIMEOUT_STRIKES {
+				continue;
 			}
 
-			let strikes = self.node_manager.nodes.get(ip).map_or(0u8, |n| n.timeout_strikes);
+			if needs_v2 && !is_v2 {
+				continue;
+			}
 
 			if Some(*ip) == self.last_gap_peer {
 				fallback = Some((i, *ip));
@@ -1296,9 +1306,27 @@ impl BlockDownloadManager {
 			}
 		}
 
-		// One strike per peer per scan pass
+		// One strike per peer per scan pass (same policy as header timeouts)
 		for peer in &stale_peers {
-			self.node_manager.increment_strike(peer);
+			let strikes = self.node_manager.increment_strike(peer);
+			if strikes >= MAX_TIMEOUT_STRIKES {
+				warn!(
+					peer = %peer,
+					strikes,
+					"peer reached max timeout strikes from block timeouts, excluding from requests"
+				);
+			}
+		}
+
+		// Check if all connected peers are now excluded
+		if !stale_peers.is_empty() {
+			let all_excluded = self.node_manager.nodes.iter().all(|entry| {
+				let node = entry.value();
+				!node.state.is_connected() || node.timeout_strikes >= MAX_TIMEOUT_STRIKES
+			});
+			if all_excluded && self.node_manager.connected_count() > 0 {
+				warn!("all connected peers are excluded from block requests");
+			}
 		}
 
 		if let Some(min_height) = min_stale_height {
