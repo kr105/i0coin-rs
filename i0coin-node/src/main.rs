@@ -51,6 +51,17 @@ const GENESIS_HEADER: BlockHeader = BlockHeader::v1(
 async fn main() -> Result<()> {
 	let args = Args::parse();
 
+	// Configure rayon's global thread pool for parallel validation.
+	// Default: CPU cores - 1 (leaves one core free for networking, I/O, SSH)
+	let num_threads = args.threads.unwrap_or_else(|| {
+		std::thread::available_parallelism()
+			.map_or(1, |n| n.get().saturating_sub(1).max(1))
+	});
+	rayon::ThreadPoolBuilder::new()
+		.num_threads(num_threads)
+		.build_global()
+		.context("failed to configure thread pool")?;
+
 	let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
 	// Open debug.log in append mode unless --no-logfile is set.
@@ -90,6 +101,7 @@ async fn main() -> Result<()> {
 			.init();
 
 		info!("i0coin-rs v{} - Starting in daemon mode", env!("CARGO_PKG_VERSION"));
+		info!(threads = num_threads, "parallel validation threads");
 		run_core(None, &args).await
 	} else {
 		let (log_tx, log_rx) = mpsc::channel::<TuiLogEntry>(100);
@@ -102,6 +114,7 @@ async fn main() -> Result<()> {
 			.init();
 
 		info!("i0coin-rs v{} - Starting ...", env!("CARGO_PKG_VERSION"));
+		info!(threads = num_threads, "parallel validation threads");
 		let result = run_core(Some(log_rx), &args).await;
 		if let Err(ref e) = result {
 			error!(error = %e, "startup failed");

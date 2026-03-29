@@ -53,6 +53,10 @@ pub struct Args {
 	#[arg(long)]
 	pub rpcpassword: Option<String>,
 
+	/// Number of threads for parallel validation (default: CPU cores - 1)
+	#[arg(long)]
+	pub threads: Option<usize>,
+
 	/// Enable the embedded block miner
 	#[arg(long)]
 	pub mine: bool,

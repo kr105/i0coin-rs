@@ -1,6 +1,6 @@
 [package]
 name = "i0coin-node"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [[bin]]
@@ -12,6 +12,7 @@ i0coin-core = { path = "../i0coin-core" }
 anyhow = "1.0.102"
 clap = { version = "4.5.60", features = ["derive"] }
 dirs = "6"
+rayon = "1.10"
 memory-stats = "1.2"
 ratatui = "0.30.0"
 tokio = { version = "1.49.0", features = ["full"] }
