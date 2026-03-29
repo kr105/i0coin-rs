@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tracing::error;
 
 use super::{RpcCommand, RpcState};
+use crate::auxpow::AuxPow;
 use crate::consensus::compute_median_time_past;
 use crate::consensus::v1::difficulty::compact_to_difficulty;
 use crate::rpc::error::{self, RpcError};
@@ -548,6 +549,10 @@ fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<V
 
 	// serde_json Value index with string keys auto-inserts, cannot panic
 	#[allow(clippy::indexing_slicing)]
+	if let Some(auxpow) = block.header.auxpow() {
+		result["auxpow"] = auxpow_to_json(auxpow);
+	}
+	#[allow(clippy::indexing_slicing)]
 	if let Some(prev) = prev_hash {
 		result["previousblockhash"] = Value::String(prev);
 	}
@@ -633,4 +638,83 @@ pub(super) fn script_pubkey_to_json(script: &[u8], output_type: u8) -> Value {
 	}
 
 	obj
+}
+
+/// Converts `AuxPoW` data to JSON, matching the C++ `AuxpowToJSON` format
+///
+/// Includes the parent coinbase transaction with full `TxToJSON` fields,
+/// merkle branches, and the serialized parent block header
+fn auxpow_to_json(auxpow: &AuxPow) -> Value {
+	let coinbase = &auxpow.coinbase_tx;
+	let coinbase_bytes = coinbase.to_bytes();
+	let parent_block_hash = auxpow.parent_block_hash.to_string();
+
+	let vin: Vec<Value> = coinbase
+		.vin()
+		.iter()
+		.map(|input| {
+			if coinbase.is_coinbase() {
+				json!({
+					"coinbase": hex_encode(&input.script_sig),
+					"sequence": input.sequence,
+				})
+			} else {
+				json!({
+					"txid": input.prev_output.txid.to_string(),
+					"vout": input.prev_output.index,
+					"scriptSig": {
+						"asm": script_standard::script_to_asm(&input.script_sig),
+						"hex": hex_encode(&input.script_sig),
+					},
+					"sequence": input.sequence,
+				})
+			}
+		})
+		.collect();
+
+	let vout: Vec<Value> = coinbase
+		.vout()
+		.iter()
+		.enumerate()
+		.map(|(n, output)| {
+			json!({
+				"value": super::satoshi_to_coin_signed(output.value),
+				"n": n,
+				"scriptPubKey": script_pubkey_to_json(&output.script_pubkey, output.output_type),
+			})
+		})
+		.collect();
+
+	let tx = json!({
+		"hex": hex_encode(&coinbase_bytes),
+		"txid": coinbase.txid().to_string(),
+		"version": coinbase.version(),
+		"locktime": coinbase.locktime(),
+		"vin": vin,
+		"vout": vout,
+		"blockhash": parent_block_hash,
+	});
+
+	let merkle_branch: Vec<Value> = auxpow
+		.coinbase_branch
+		.iter()
+		.map(|h| Value::String(h.to_string()))
+		.collect();
+
+	let chain_merkle_branch: Vec<Value> = auxpow
+		.chain_branch
+		.iter()
+		.map(|h| Value::String(h.to_string()))
+		.collect();
+
+	let parent_header_bytes = auxpow.parent_header.to_bytes();
+
+	json!({
+		"tx": tx,
+		"index": auxpow.coinbase_index,
+		"chainindex": auxpow.chain_index,
+		"merklebranch": merkle_branch,
+		"chainmerklebranch": chain_merkle_branch,
+		"parentblock": hex_encode(&parent_header_bytes),
+	})
 }
