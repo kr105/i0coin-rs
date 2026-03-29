@@ -156,12 +156,14 @@ impl TxOut {
 
 	/// Serializes the output to V2 bytes (includes `output_type` field)
 	pub fn to_v2_bytes(&self) -> Vec<u8> {
+		// All operands are bounded by available memory; sum can't overflow usize
 		#[allow(clippy::arithmetic_side_effects)]
 		let capacity = 8 + 1 + 9 + self.script_pubkey.len();
 		let mut bytes = Vec::with_capacity(capacity);
 		bytes.extend_from_slice(&self.value.to_le_bytes());
 		bytes.push(self.output_type);
 
+		// script_pubkey.len() fits in u64 on any supported platform
 		#[allow(clippy::cast_possible_truncation)]
 		write_varint(&mut bytes, self.script_pubkey.len() as u64);
 		bytes.extend_from_slice(&self.script_pubkey);
@@ -181,6 +183,7 @@ impl TxOut {
 			));
 		}
 
+		// script_len validated <= MAX_SCRIPT_SIZE (10K), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let script_len = script_len as usize;
 
@@ -211,6 +214,7 @@ impl TxOut {
 			));
 		}
 
+		// script_len validated <= MAX_SCRIPT_SIZE (10K), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let script_len = script_len as usize;
 
@@ -255,6 +259,7 @@ impl V1Transaction {
 			bytes.extend_from_slice(&input.to_bytes());
 		}
 
+		// vout length fits in u64 on any supported platform
 		#[allow(clippy::cast_possible_truncation)]
 		write_varint(&mut bytes, self.vout.len() as u64);
 		for output in &self.vout {
@@ -272,6 +277,7 @@ impl V1Transaction {
 			return Err(anyhow!("vin count {vin_count} exceeds maximum {MAX_TX_IN_OUT}"));
 		}
 
+		// vin_count validated <= MAX_TX_IN_OUT (25K), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let mut vin = Vec::with_capacity(vin_count as usize);
 		for _ in 0..vin_count {
@@ -283,6 +289,7 @@ impl V1Transaction {
 			return Err(anyhow!("vout count {vout_count} exceeds maximum {MAX_TX_IN_OUT}"));
 		}
 
+		// vout_count validated <= MAX_TX_IN_OUT (25K), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let mut vout = Vec::with_capacity(vout_count as usize);
 		for _ in 0..vout_count {
@@ -352,19 +359,20 @@ impl V2Transaction {
 		bytes.extend_from_slice(&self.max_fee_bandwidth.to_le_bytes());
 		bytes.extend_from_slice(&self.priority_fee_rate.to_le_bytes());
 
+		// vin/vout/data_inputs lengths fit in u64 on any supported platform
 		#[allow(clippy::cast_possible_truncation)]
 		write_varint(&mut bytes, self.vin.len() as u64);
 		for input in &self.vin {
 			bytes.extend_from_slice(&input.to_bytes());
 		}
 
-		#[allow(clippy::cast_possible_truncation)]
+		#[allow(clippy::cast_possible_truncation)] // see comment above
 		write_varint(&mut bytes, self.vout.len() as u64);
 		for output in &self.vout {
 			bytes.extend_from_slice(&output.to_v2_bytes());
 		}
 
-		#[allow(clippy::cast_possible_truncation)]
+		#[allow(clippy::cast_possible_truncation)] // see comment above
 		write_varint(&mut bytes, self.data_inputs.len() as u64);
 		for di in &self.data_inputs {
 			bytes.extend_from_slice(&di.to_bytes());
@@ -394,6 +402,7 @@ impl V2Transaction {
 			return Err(anyhow!("vin count {vin_count} exceeds maximum {MAX_TX_IN_OUT}"));
 		}
 
+		// vin_count validated <= MAX_TX_IN_OUT (25K), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let mut vin = Vec::with_capacity(vin_count as usize);
 		for _ in 0..vin_count {
@@ -405,6 +414,7 @@ impl V2Transaction {
 			return Err(anyhow!("vout count {vout_count} exceeds maximum {MAX_TX_IN_OUT}"));
 		}
 
+		// vout_count validated <= MAX_TX_IN_OUT (25K), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let mut vout = Vec::with_capacity(vout_count as usize);
 		for _ in 0..vout_count {
@@ -418,6 +428,7 @@ impl V2Transaction {
 			));
 		}
 
+		// data_in_count validated <= MAX_DATA_INPUTS (256), safe to cast
 		#[allow(clippy::cast_possible_truncation)]
 		let mut data_inputs = Vec::with_capacity(data_in_count as usize);
 		for _ in 0..data_in_count {

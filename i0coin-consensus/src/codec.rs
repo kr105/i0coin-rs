@@ -94,12 +94,11 @@ pub fn decode_varint(cursor: &mut Cursor<&[u8]>) -> Result<u64> {
 pub fn decode_varstr(cursor: &mut Cursor<&[u8]>) -> Result<String> {
 	let length = decode_varint(cursor)?;
 
-	// length is validated <= MAX_VARSTR_LENGTH (4096), fits in usize
-	#[allow(clippy::cast_possible_truncation)]
-	if length as usize > MAX_VARSTR_LENGTH {
+	if length > MAX_VARSTR_LENGTH as u64 {
 		return Err(anyhow!("varstr length {length} exceeds maximum of {MAX_VARSTR_LENGTH}"));
 	}
 
+	// length validated <= MAX_VARSTR_LENGTH (4096), fits in usize
 	#[allow(clippy::cast_possible_truncation)]
 	let mut str_bytes = vec![0u8; length as usize];
 	cursor.read_exact(&mut str_bytes)?;

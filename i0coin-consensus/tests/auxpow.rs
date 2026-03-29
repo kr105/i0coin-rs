@@ -3,6 +3,7 @@
 	clippy::unwrap_used,
 	clippy::indexing_slicing,
 	clippy::cast_possible_truncation,
+	clippy::cast_possible_wrap,
 	clippy::missing_const_for_fn
 )]
 
@@ -151,7 +152,211 @@ fn expected_index_different_nonces() {
 	assert!(b < 1024);
 }
 
-// -- Validation tests --
+// -- Validation helper: builds a valid AuxPoW that passes validate() --
+
+/// Builds a fully valid `AuxPoW` for the given `aux_block_hash` and `params`.
+///
+/// The proof uses an empty chain branch (solo merge mining: our chain is the
+/// only one in the tree). The coinbase embeds the merged mining header + root +
+/// nSize + nNonce, and the parent header's merkle root is set to the coinbase
+/// txid
+fn make_valid_auxpow(aux_block_hash: Hash256, _params: &ConsensusParams) -> AuxPow {
+	// With an empty chain branch, the chain merkle root == aux_block_hash
+	let chain_merkle_root = aux_block_hash;
+
+	// Reverse to big-endian for embedding in the scriptSig
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	// nSize = 2^0 = 1, nNonce = 0 (expected_index with height=0 is always 0)
+	let n_size: u32 = 1;
+	let n_nonce: u32 = 0;
+
+	// Build coinbase scriptSig: [merged mining header][root BE][nSize LE][nNonce LE]
+	let mut script_sig = Vec::new();
+	script_sig.extend_from_slice(&[0xfa, 0xbe, 0x6d, 0x6d]); // merged mining header
+	script_sig.extend_from_slice(&root_be);
+	script_sig.extend_from_slice(&n_size.to_le_bytes());
+	script_sig.extend_from_slice(&n_nonce.to_le_bytes());
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	// With an empty coinbase branch, the computed merkle root == coinbase txid
+	let coinbase_hash = coinbase_tx.txid();
+
+	// Parent header with a different chain ID and merkle_root = coinbase txid
+	let parent_header = BlockHeader::v1(
+		0x0001_0000, // chain ID 1 (not ours: 2)
+		Hash256::ZERO,
+		coinbase_hash, // merkle_root matches the lone coinbase
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![], // coinbase is the only tx
+		coinbase_index: 0,
+		chain_branch: vec![],    // solo merge mining
+		chain_index: 0,
+		parent_header,
+	}
+}
+
+/// Like `make_valid_auxpow` but with a 1-level chain branch (2 chains in tree)
+fn make_valid_auxpow_with_chain_branch(aux_block_hash: Hash256, params: &ConsensusParams) -> AuxPow {
+	// With a 1-level branch, we need: chain_index = expected_index(nonce, chain_id, 1)
+	// Try nonce=0 first and compute expected index
+	let n_nonce: u32 = 0;
+	let merkle_height: u32 = 1;
+	let expected_idx = get_expected_index(n_nonce, params.auxpow_chain_id, merkle_height);
+
+	// The sibling hash is arbitrary
+	let sibling = double_sha256(b"other-chain");
+
+	// Compute chain merkle root by walking up from aux_block_hash
+	let chain_merkle_root = check_merkle_branch(aux_block_hash, &[sibling], expected_idx as i32);
+
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	let n_size: u32 = 1 << merkle_height; // 2
+
+	let mut script_sig = Vec::new();
+	script_sig.extend_from_slice(&[0xfa, 0xbe, 0x6d, 0x6d]);
+	script_sig.extend_from_slice(&root_be);
+	script_sig.extend_from_slice(&n_size.to_le_bytes());
+	script_sig.extend_from_slice(&n_nonce.to_le_bytes());
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let coinbase_hash = coinbase_tx.txid();
+
+	let parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		coinbase_hash,
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![],
+		coinbase_index: 0,
+		chain_branch: vec![sibling],
+		chain_index: expected_idx as i32,
+		parent_header,
+	}
+}
+
+// -- Validation happy path tests --
+
+#[test]
+fn validate_accepts_valid_solo_auxpow() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+	let auxpow = make_valid_auxpow(aux_hash, &params);
+	auxpow.validate(aux_hash, &params).unwrap();
+}
+
+#[test]
+fn validate_accepts_valid_auxpow_with_chain_branch() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block-2");
+	let auxpow = make_valid_auxpow_with_chain_branch(aux_hash, &params);
+	auxpow.validate(aux_hash, &params).unwrap();
+}
+
+#[test]
+fn validate_accepts_legacy_format_root_in_first_20_bytes() {
+	// Legacy format: no merged mining header, root must be in first 20 bytes
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"legacy-block");
+
+	let chain_merkle_root = aux_hash; // empty chain branch
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	let n_size: u32 = 1;
+	let n_nonce: u32 = 0;
+
+	// Place root at byte 0 (within first 20 bytes), no merged mining header
+	let mut script_sig = Vec::new();
+	script_sig.extend_from_slice(&root_be);
+	script_sig.extend_from_slice(&n_size.to_le_bytes());
+	script_sig.extend_from_slice(&n_nonce.to_le_bytes());
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let coinbase_hash = coinbase_tx.txid();
+
+	let parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		coinbase_hash,
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	let auxpow = AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![],
+		coinbase_index: 0,
+		chain_branch: vec![],
+		chain_index: 0,
+		parent_header,
+	};
+
+	auxpow.validate(aux_hash, &params).unwrap();
+}
+
+// -- Validation rejection tests --
 
 #[test]
 fn validate_rejects_nonzero_coinbase_index() {
@@ -189,6 +394,373 @@ fn validate_rejects_too_long_chain_branch() {
 	let result = auxpow.validate(Hash256::ZERO, &params);
 	assert!(result.is_err());
 	assert!(result.unwrap_err().to_string().contains("too long"));
+}
+
+#[test]
+fn validate_rejects_coinbase_merkle_root_mismatch() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+	let mut auxpow = make_valid_auxpow(aux_hash, &params);
+	// Corrupt the parent header's merkle root
+	auxpow.parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		Hash256::ZERO, // wrong merkle root
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err());
+	assert!(result.unwrap_err().to_string().contains("merkle root mismatch"));
+}
+
+#[test]
+fn validate_rejects_root_not_found_in_scriptsig() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+	let auxpow = make_valid_auxpow(aux_hash, &params);
+	// Validate with a different aux hash -- the root won't be found
+	let wrong_hash = double_sha256(b"wrong-block");
+	let result = auxpow.validate(wrong_hash, &params);
+	assert!(result.is_err());
+	// Either coinbase merkle root mismatch or root not found (depends on order)
+	let err = result.unwrap_err().to_string();
+	assert!(err.contains("not found") || err.contains("mismatch"));
+}
+
+#[test]
+fn validate_rejects_header_not_before_root() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+
+	let chain_merkle_root = aux_hash;
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	let n_size: u32 = 1;
+	let n_nonce: u32 = 0;
+
+	// Place merged mining header NOT directly before root (add padding)
+	let mut script_sig = Vec::new();
+	script_sig.extend_from_slice(&[0xfa, 0xbe, 0x6d, 0x6d]); // header
+	script_sig.push(0x00); // extra byte breaks adjacency
+	script_sig.extend_from_slice(&root_be);
+	script_sig.extend_from_slice(&n_size.to_le_bytes());
+	script_sig.extend_from_slice(&n_nonce.to_le_bytes());
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let coinbase_hash = coinbase_tx.txid();
+	let parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		coinbase_hash,
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	let auxpow = AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![],
+		coinbase_index: 0,
+		chain_branch: vec![],
+		chain_index: 0,
+		parent_header,
+	};
+
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err());
+	assert!(result.unwrap_err().to_string().contains("not directly before"));
+}
+
+#[test]
+fn validate_rejects_multiple_merged_mining_headers() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+
+	let chain_merkle_root = aux_hash;
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	let n_size: u32 = 1;
+	let n_nonce: u32 = 0;
+
+	// Two merged mining headers
+	let mut script_sig = Vec::new();
+	script_sig.extend_from_slice(&[0xfa, 0xbe, 0x6d, 0x6d]); // first header
+	script_sig.extend_from_slice(&root_be);
+	script_sig.extend_from_slice(&n_size.to_le_bytes());
+	script_sig.extend_from_slice(&n_nonce.to_le_bytes());
+	script_sig.extend_from_slice(&[0xfa, 0xbe, 0x6d, 0x6d]); // second header
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let coinbase_hash = coinbase_tx.txid();
+	let parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		coinbase_hash,
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	let auxpow = AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![],
+		coinbase_index: 0,
+		chain_branch: vec![],
+		chain_index: 0,
+		parent_header,
+	};
+
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err());
+	assert!(result.unwrap_err().to_string().contains("multiple merged mining"));
+}
+
+#[test]
+fn validate_rejects_nsize_mismatch() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+
+	let chain_merkle_root = aux_hash;
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	let wrong_n_size: u32 = 4; // should be 1 for empty chain branch
+	let n_nonce: u32 = 0;
+
+	let mut script_sig = Vec::new();
+	script_sig.extend_from_slice(&[0xfa, 0xbe, 0x6d, 0x6d]);
+	script_sig.extend_from_slice(&root_be);
+	script_sig.extend_from_slice(&wrong_n_size.to_le_bytes());
+	script_sig.extend_from_slice(&n_nonce.to_le_bytes());
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let coinbase_hash = coinbase_tx.txid();
+	let parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		coinbase_hash,
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	let auxpow = AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![],
+		coinbase_index: 0,
+		chain_branch: vec![],
+		chain_index: 0,
+		parent_header,
+	};
+
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err());
+	assert!(result.unwrap_err().to_string().contains("nSize"));
+}
+
+#[test]
+fn validate_rejects_chain_index_mismatch() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+	let mut auxpow = make_valid_auxpow(aux_hash, &params);
+	// Force a wrong chain_index (expected is 0 for empty branch)
+	auxpow.chain_index = 1;
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err());
+	let err = result.unwrap_err().to_string();
+	assert!(err.contains("chain index") || err.contains("nSize"));
+}
+
+#[test]
+fn validate_rejects_missing_nsize_nnonce() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+
+	let chain_merkle_root = aux_hash;
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	// Omit nSize and nNonce (script too short after root)
+	let mut script_sig = Vec::new();
+	script_sig.extend_from_slice(&[0xfa, 0xbe, 0x6d, 0x6d]);
+	script_sig.extend_from_slice(&root_be);
+	// No nSize/nNonce!
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let coinbase_hash = coinbase_tx.txid();
+	let parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		coinbase_hash,
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	let auxpow = AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![],
+		coinbase_index: 0,
+		chain_branch: vec![],
+		chain_index: 0,
+		parent_header,
+	};
+
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err());
+	assert!(result.unwrap_err().to_string().contains("missing nSize"));
+}
+
+#[test]
+fn validate_rejects_legacy_root_after_byte_20() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+
+	let chain_merkle_root = aux_hash;
+	let mut root_be = *chain_merkle_root.as_bytes();
+	root_be.reverse();
+
+	let n_size: u32 = 1;
+	let n_nonce: u32 = 0;
+
+	// No merged mining header, but root placed at byte 21 (past the 20-byte limit)
+	let mut script_sig = vec![0x00; 21]; // 21 padding bytes
+	script_sig.extend_from_slice(&root_be);
+	script_sig.extend_from_slice(&n_size.to_le_bytes());
+	script_sig.extend_from_slice(&n_nonce.to_le_bytes());
+
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let coinbase_hash = coinbase_tx.txid();
+	let parent_header = BlockHeader::v1(
+		0x0001_0000,
+		Hash256::ZERO,
+		coinbase_hash,
+		1_600_000_000,
+		0x1d00_ffff,
+		42,
+	);
+
+	let auxpow = AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![],
+		coinbase_index: 0,
+		chain_branch: vec![],
+		chain_index: 0,
+		parent_header,
+	};
+
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err());
+	assert!(result.unwrap_err().to_string().contains("first 20 bytes"));
+}
+
+#[test]
+fn validate_rejects_empty_coinbase_inputs() {
+	let params = ConsensusParams::mainnet();
+	let aux_hash = double_sha256(b"test-block");
+	let mut auxpow = make_valid_auxpow(aux_hash, &params);
+
+	// Replace coinbase with a tx that has no inputs
+	auxpow.coinbase_tx = Transaction::v1(
+		1,
+		vec![], // no inputs
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let result = auxpow.validate(aux_hash, &params);
+	assert!(result.is_err(), "expected error for empty coinbase inputs, got Ok");
+	let err = result.unwrap_err().to_string();
+	// The coinbase merkle root changes because txid changes, so the error
+	// may be about the merkle root mismatch or missing inputs depending on
+	// validation order. The key point is that it's rejected
+	assert!(
+		err.contains("no inputs") || err.contains("merkle root mismatch"),
+		"unexpected error: {err}"
+	);
 }
 
 // -- PoW hash tests --

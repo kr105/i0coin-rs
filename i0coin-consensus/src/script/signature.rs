@@ -228,7 +228,8 @@ pub fn remove_codeseparators(script: &[u8]) -> Vec<u8> {
 /// The ANYONECANPAY flag is `hash_type & 0x80`. The raw byte is appended
 /// as a 4-byte LE integer at the end of the serialized data.
 ///
-/// The caller must ensure `input_idx` is valid for `tx.vin`
+/// Returns a hash of all ones if `input_idx` is out of range (defensive
+/// fallback -- callers should validate before calling)
 // Sighash serialization involves dense index arithmetic and casts that are all
 // bounded by transaction field lengths validated upstream
 #[allow(
@@ -237,6 +238,10 @@ pub fn remove_codeseparators(script: &[u8]) -> Vec<u8> {
 	clippy::cast_possible_truncation
 )]
 pub fn signature_hash(tx: &Transaction, input_idx: usize, script_code: &[u8], hash_type: u8) -> Hash256 {
+	if input_idx >= tx.vin().len() {
+		return Hash256::from_bytes([0xff; 32]);
+	}
+
 	let base = hash_type & 0x1f;
 	let anyonecanpay = hash_type & 0x80 != 0;
 

@@ -21,10 +21,7 @@ use super::subsidy::TAIL_EMISSION;
 /// Temporary maximum block size in bytes until ABLA (Phase 3)
 pub const MAX_BLOCK_SIZE: u64 = 1_000_000;
 
-/// Maximum seconds a block timestamp may exceed the network-adjusted time.
-/// v2 uses 300s (5 min) FTL, stricter than v1's 150s to limit timestamp
-/// gaming for difficulty manipulation
-const MAX_FUTURE_BLOCK_TIME: u32 = 300;
+use super::difficulty::MAX_FUTURE_BLOCK_TIME;
 
 /// Maximum coinbase scriptSig length in bytes
 const MAX_COINBASE_SCRIPTSIG: usize = 100;
