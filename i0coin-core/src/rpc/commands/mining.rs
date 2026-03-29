@@ -25,6 +25,9 @@ use crate::types::block::{Block, V2_HEADER_SIZE};
 /// bytes depending on scriptSig/outputs)
 const BLOCK_RESERVED_BYTES: usize = V2_HEADER_SIZE + 300;
 
+/// Number of blocks to look back when estimating network hash rate
+const HASHPS_LOOKUP_BLOCKS: u32 = 120;
+
 /// Returns all mining RPC commands
 pub fn commands() -> Vec<RpcCommand> {
 	vec![
@@ -59,9 +62,12 @@ fn handle_getmininginfo<'a>(
 	Box::pin(async move {
 		let blocks = state.chainstate.tip_height();
 
-		let tip_bits = {
+		let (tip_bits, networkhashps) = {
 			let header_store = state.node_manager.header_store.read();
-			header_store.tip_bits()
+			let bits = header_store.tip_bits();
+			let hashps = estimate_network_hashps(&header_store, blocks, HASHPS_LOOKUP_BLOCKS);
+			drop(header_store);
+			(bits, hashps)
 		};
 
 		let difficulty = compact_to_difficulty(tip_bits);
@@ -73,14 +79,68 @@ fn handle_getmininginfo<'a>(
 		Ok(json!({
 			"blocks": blocks,
 			"difficulty": difficulty,
-			"networkhashps": 0,
+			"networkhashps": networkhashps,
 			"pooledtx": pooledtx,
 			"chain": "main",
 		}))
 	})
 }
 
+/// Estimates network hash rate by computing chainwork delta over a window
+/// of blocks and dividing by the elapsed time
+///
+/// Returns hashes per second as f64, or 0.0 if insufficient data.
+/// Uses the same algorithm as Bitcoin Core's `getnetworkhashps`
+#[allow(clippy::float_arithmetic, clippy::cast_precision_loss)] // float arithmetic needed for hashrate estimate
+fn estimate_network_hashps(
+	header_store: &crate::headers::HeaderStore,
+	tip_height: u32,
+	lookup: u32,
+) -> f64 {
+	// 2^64 as f64 -- the multiplier between adjacent U256 limbs
+	const LIMB_SCALE: f64 = u64::MAX as f64 + 1.0;
+
+	if tip_height == 0 {
+		return 0.0;
+	}
+
+	let start_height = tip_height.saturating_sub(lookup);
+
+	let Some(tip_hash) = header_store.hash_at_height(tip_height) else { return 0.0 };
+	let Some(start_hash) = header_store.hash_at_height(start_height) else { return 0.0 };
+	let Some(tip_header) = header_store.get(&tip_hash) else { return 0.0 };
+	let Some(start_header) = header_store.get(&start_hash) else { return 0.0 };
+
+	let time_diff = tip_header.header.timestamp().saturating_sub(start_header.header.timestamp());
+	if time_diff == 0 {
+		return 0.0;
+	}
+
+	// chainwork is U256; tip always has >= start chainwork on the active chain
+	#[allow(clippy::arithmetic_side_effects)] // tip chainwork >= start chainwork on active chain
+	let work_diff = tip_header.chainwork - start_header.chainwork;
+
+	// Convert U256 to f64 via its 64-bit limbs (little-endian word order).
+	// Shift counts are compile-time constants within the U256 range
+	#[allow(clippy::arithmetic_side_effects)]
+	let limbs = [
+		work_diff.low_u64(),
+		(work_diff >> 64).low_u64(),
+		(work_diff >> 128).low_u64(),
+		(work_diff >> 192).low_u64(),
+	];
+	// Horner's method: ((limb3 * S + limb2) * S + limb1) * S + limb0
+	#[allow(clippy::indexing_slicing)] // fixed-size array with constant indices
+	let work_f64 = (limbs[3] as f64)
+		.mul_add(LIMB_SCALE, limbs[2] as f64)
+		.mul_add(LIMB_SCALE, limbs[1] as f64)
+		.mul_add(LIMB_SCALE, limbs[0] as f64);
+
+	work_f64 / f64::from(time_diff)
+}
+
 /// Handler for `getblocktemplate` (BIP 22 template mode)
+#[allow(clippy::too_many_lines)] // single handler with sequential validation steps
 fn handle_getblocktemplate<'a>(
 	state: &'a RpcState,
 	params: &'a [Value],
@@ -102,6 +162,22 @@ fn handle_getblocktemplate<'a>(
 					format!("unsupported mode: {other}"),
 				));
 			}
+		}
+
+		// Reject if we have no connected peers
+		if state.node_manager.connected_count() == 0 {
+			return Err(RpcError::new(
+				error::CLIENT_NOT_CONNECTED,
+				"i0coin is not connected!",
+			));
+		}
+
+		// Reject during initial block download
+		if state.chainstate.is_ibd() {
+			return Err(RpcError::new(
+				error::CLIENT_IN_INITIAL_DOWNLOAD,
+				"i0coin is downloading blocks...",
+			));
 		}
 
 		// Longpoll: if the caller provided a longpollid, block until
@@ -367,9 +443,11 @@ fn handle_submitblock<'a>(
 		// difficulty, and MTP in one pass to avoid TOCTOU
 		let (expected_height, expected_bits, mtp) = {
 			let header_store = state.node_manager.header_store.read();
-			if header_store.get(&hash).is_some() {
-				warn!(hash = %hash, "submitblock rejected: duplicate");
-				return Ok(Value::String("duplicate".into()));
+			if let Some(stored) = header_store.get(&hash) {
+				let on_active = header_store.hash_at_height(stored.height).is_some_and(|h| h == hash);
+				let status = if on_active { "duplicate" } else { "duplicate-inconclusive" };
+				warn!(hash = %hash, status, "submitblock rejected");
+				return Ok(Value::String(status.into()));
 			}
 
 			let (tip_hash, tip_height, _) = header_store.best_tip();

@@ -25,6 +25,10 @@ pub const MISC_ERROR: i32 = -1;
 pub const INVALID_ADDRESS_OR_KEY: i32 = -5;
 /// Invalid parameter value
 pub const INVALID_PARAMETER: i32 = -8;
+/// Client is not connected to any peers
+pub const CLIENT_NOT_CONNECTED: i32 = -9;
+/// Client is still in initial block download
+pub const CLIENT_IN_INITIAL_DOWNLOAD: i32 = -10;
 /// Node is still warming up
 pub const IN_WARMUP: i32 = -28;
 

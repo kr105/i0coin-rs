@@ -73,12 +73,18 @@ fn handle_getrawmempool<'a>(
 		for txid in mempool.txids() {
 			if let Some(entry) = mempool.get(&txid) {
 				let fee = satoshi_to_coin(entry.fee);
+				let depends: Vec<String> = mempool
+					.parent_txids(&txid)
+					.iter()
+					.map(std::string::ToString::to_string)
+					.collect();
 				result.insert(
 					txid.to_string(),
 					json!({
 						"size": entry.size,
 						"fee": fee,
 						"time": entry.added_time,
+						"depends": depends,
 					}),
 				);
 			}

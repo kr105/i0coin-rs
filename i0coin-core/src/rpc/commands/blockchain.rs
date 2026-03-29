@@ -172,12 +172,23 @@ fn handle_getblockchaininfo<'a>(
 
 		let difficulty = compact_to_difficulty(tip_bits);
 
+		// Verification progress: ratio of validated blocks to known headers
+		// Clamp to 1.0: blocks is read before the header_store lock, so a
+		// concurrent tip advance could briefly make blocks > headers_height
+		#[allow(clippy::float_arithmetic)] // float division for progress ratio
+		let verification_progress = if headers_height > 0 {
+			(f64::from(blocks) / f64::from(headers_height)).min(1.0)
+		} else {
+			0.0
+		};
+
 		let mut result = json!({
 			"chain": "main",
 			"blocks": blocks,
 			"headers": headers_height,
 			"bestblockhash": best_hash.to_string(),
 			"difficulty": difficulty,
+			"verificationprogress": verification_progress,
 			"chainwork": chainwork_hex(&chainwork),
 		});
 
@@ -297,16 +308,21 @@ fn handle_getblockheader<'a>(
 		let difficulty = compact_to_difficulty(header.bits());
 
 		let tip_height = header_store.height();
+		let on_active_chain = header_store.hash_at_height(height).is_some_and(|h| h == hash);
 		#[allow(clippy::arithmetic_side_effects)] // tip_height >= height for active chain blocks
-		let confirmations = if height <= tip_height {
+		let confirmations = if on_active_chain {
 			i64::from(tip_height - height) + 1
 		} else {
-			0
+			-1
 		};
 
-		// Get next block hash if not at tip
+		// Get next block hash if not at tip (only meaningful for active chain blocks)
 		#[allow(clippy::arithmetic_side_effects)] // height + 1 checked via saturating_add
-		let next_hash = header_store.hash_at_height(height.saturating_add(1));
+		let next_hash = if on_active_chain {
+			header_store.hash_at_height(height.saturating_add(1))
+		} else {
+			None
+		};
 		let mediantime = compute_median_time_past(&*header_store, height);
 
 		let prev_hash_str = if header.prev_hash() == Hash256::ZERO {
@@ -483,14 +499,19 @@ fn block_to_json(state: &RpcState, hash: &Hash256, verbose_tx: bool) -> Result<V
 		})?;
 
 		let tip_height = header_store.height();
+		let on_active = header_store.hash_at_height(stored.height).is_some_and(|h| h == *hash);
 		#[allow(clippy::arithmetic_side_effects)] // tip_height >= height for active chain blocks
-		let conf = if stored.height <= tip_height {
+		let conf = if on_active {
 			i64::from(tip_height - stored.height) + 1
 		} else {
-			0
+			-1
 		};
 
-		let next = header_store.hash_at_height(stored.height.saturating_add(1));
+		let next = if on_active {
+			header_store.hash_at_height(stored.height.saturating_add(1))
+		} else {
+			None
+		};
 		let mtp = compute_median_time_past(&*header_store, stored.height);
 		drop(header_store);
 		(stored.height, stored.chainwork, conf, next, mtp)

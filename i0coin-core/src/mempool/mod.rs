@@ -130,6 +130,26 @@ impl Mempool {
 		self.txs.keys().copied().collect()
 	}
 
+	/// Returns the txids of mempool transactions that are parents of the given entry
+	///
+	/// A parent is any transaction in the mempool whose output is spent by
+	/// one of the given transaction's inputs
+	pub fn parent_txids(&self, txid: &Hash256) -> Vec<Hash256> {
+		let Some(entry) = self.txs.get(txid) else {
+			return Vec::new();
+		};
+		let mut parents = Vec::new();
+		for input in entry.tx.vin() {
+			if input.prev_output.txid != *txid
+				&& self.txs.contains_key(&input.prev_output.txid)
+				&& !parents.contains(&input.prev_output.txid)
+			{
+				parents.push(input.prev_output.txid);
+			}
+		}
+		parents
+	}
+
 	/// Validates and accepts a transaction into the mempool
 	///
 	/// Validates against consensus rules, checks inputs exist in the
