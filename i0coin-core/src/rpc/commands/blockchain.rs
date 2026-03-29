@@ -373,18 +373,17 @@ fn handle_getblock<'a>(
 			.and_then(Value::as_str)
 			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing or invalid hash parameter"))?;
 
-		let verbosity = params
-			.get(1)
-			.map(|v| {
-				v.as_u64().ok_or_else(|| {
-					RpcError::new(
-						error::INVALID_PARAMETER,
-						"invalid verbosity parameter, expected integer",
-					)
-				})
-			})
-			.transpose()?
-			.unwrap_or(1);
+		// Accept both boolean (pre-0.15 compat) and integer (0=hex, 1=json, 2=json+tx detail)
+		let verbosity = match params.get(1) {
+			Some(v) if v.is_boolean() => u64::from(v.as_bool().unwrap_or(true)),
+			Some(v) => v.as_u64().ok_or_else(|| {
+				RpcError::new(
+					error::INVALID_PARAMETER,
+					"invalid verbosity parameter, expected integer or boolean",
+				)
+			})?,
+			None => 1,
+		};
 
 		let hash = parse_hash(hash_str)?;
 
