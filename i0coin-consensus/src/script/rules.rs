@@ -42,6 +42,9 @@ pub trait ScriptRules {
 	/// P2SH redeem script inherits the UTXO's `output_type` and `sighash_ctx`
 	/// When false, P2SH always uses ECDSA + legacy sighash (v1 behavior)
 	const P2SH_INHERITS_OUTPUT_TYPE: bool;
+	/// Enable reactivated opcodes (CAT, SPLIT, AND, OR, XOR, MUL, DIV, MOD, NUM2BIN, BIN2NUM)
+	/// and native V2 opcodes (REVERSEBYTES, SIGHASH, CHECKDATASIG, CHECKDATASIGVERIFY)
+	const REACTIVATED_OPCODES: bool;
 }
 
 /// V1 rules: all permissive (pre-fork chain compatibility)
@@ -59,6 +62,7 @@ impl ScriptRules for V1Rules {
 	const P2SH_HASH_OPCODE: u8 = 0xa9;
 	const P2SH_HASH_LEN: usize = 20;
 	const P2SH_INHERITS_OUTPUT_TYPE: bool = false;
+	const REACTIVATED_OPCODES: bool = false;
 }
 
 /// V2 rules: all strict (post-fork consensus)
@@ -76,6 +80,7 @@ impl ScriptRules for V2Rules {
 	const P2SH_HASH_OPCODE: u8 = Opcode::OP_BLAKE3;
 	const P2SH_HASH_LEN: usize = 32;
 	const P2SH_INHERITS_OUTPUT_TYPE: bool = true;
+	const REACTIVATED_OPCODES: bool = true;
 }
 
 // LOW_S requires STRICT_DER -- check_low_s() indexes into the DER

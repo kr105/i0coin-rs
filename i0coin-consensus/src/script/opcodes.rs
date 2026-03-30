@@ -17,7 +17,7 @@ pub enum Opcode {
 	Op1Negate,
 	/// Push the value N (1..=16) onto the stack (0x51..=0x60)
 	OpN(u8),
-	/// No operation (0x61 = NOP, 0xb0 = NOP1, 0xb4..=0xb9 = NOP5..NOP10)
+	/// No operation (0x61 = NOP, 0xb0 = NOP1, 0xb6..=0xb9 = NOP7..NOP10)
 	OpNop(u8),
 	/// BLAKE3 hash of the top stack element (0xb3, V2 only, NOP4 in V1)
 	OpBlake3,
@@ -141,6 +141,34 @@ pub enum Opcode {
 	OpCheckLockTimeVerify,
 	/// Marks transaction invalid if relative lock time is not met (0xb2)
 	OpCheckSequenceVerify,
+	/// Concatenate two byte arrays (0x7e, V2 only)
+	OpCat,
+	/// Split a byte array at position n (0x7f, V2 only)
+	OpSplit,
+	/// Convert number to fixed-size byte array (0x80, V2 only)
+	OpNum2Bin,
+	/// Convert byte array to minimal script number (0x81, V2 only)
+	OpBin2Num,
+	/// Bitwise AND of two equal-length byte arrays (0x84, V2 only)
+	OpAnd,
+	/// Bitwise OR of two equal-length byte arrays (0x85, V2 only)
+	OpOr,
+	/// Bitwise XOR of two equal-length byte arrays (0x86, V2 only)
+	OpXor,
+	/// Multiply two script numbers (0x95, V2 only)
+	OpMul,
+	/// Integer division truncating toward zero (0x96, V2 only)
+	OpDiv,
+	/// Remainder with sign following dividend (0x97, V2 only)
+	OpMod,
+	/// Reverse byte order of top stack element (0xb4, V2 only, NOP5 in V1)
+	OpReverseBytes,
+	/// Push sighash digest for current input (0xb5, V2 only, NOP6 in V1)
+	OpSighash,
+	/// Verify signature over arbitrary 32-byte message (0xba, V2 only)
+	OpCheckDataSig,
+	/// Same as OP_CHECKDATASIG but runs OP_VERIFY afterward (0xbb, V2 only)
+	OpCheckDataSigVerify,
 	/// A disabled opcode that makes the script immediately invalid
 	Disabled(u8),
 	/// An invalid or unassigned opcode
@@ -189,9 +217,15 @@ impl From<u8> for Opcode {
 			0x7b => Self::OpRot,
 			0x7c => Self::OpSwap,
 			0x7d => Self::OpTuck,
-			0x7e..=0x81 => Self::Disabled(byte),
+			0x7e => Self::OpCat,
+			0x7f => Self::OpSplit,
+			0x80 => Self::OpNum2Bin,
+			0x81 => Self::OpBin2Num,
 			0x82 => Self::OpSize,
-			0x83..=0x86 => Self::Disabled(byte),
+			0x83 => Self::Disabled(byte),
+			0x84 => Self::OpAnd,
+			0x85 => Self::OpOr,
+			0x86 => Self::OpXor,
 			0x87 => Self::OpEqual,
 			0x88 => Self::OpEqualVerify,
 			0x89 | 0x8a => Self::Invalid(byte),
@@ -204,7 +238,10 @@ impl From<u8> for Opcode {
 			0x92 => Self::Op0NotEqual,
 			0x93 => Self::OpAdd,
 			0x94 => Self::OpSub,
-			0x95..=0x99 => Self::Disabled(byte),
+			0x95 => Self::OpMul,
+			0x96 => Self::OpDiv,
+			0x97 => Self::OpMod,
+			0x98 | 0x99 => Self::Disabled(byte),
 			0x9a => Self::OpBoolAnd,
 			0x9b => Self::OpBoolOr,
 			0x9c => Self::OpNumEqual,
@@ -231,8 +268,12 @@ impl From<u8> for Opcode {
 			0xb1 => Self::OpCheckLockTimeVerify,
 			0xb2 => Self::OpCheckSequenceVerify,
 			0xb3 => Self::OpBlake3,
-			0xb4..=0xb9 => Self::OpNop(byte - 0xaf),
-			0xba..=0xff => Self::Invalid(byte),
+			0xb4 => Self::OpReverseBytes,
+			0xb5 => Self::OpSighash,
+			0xb6..=0xb9 => Self::OpNop(byte - 0xaf),
+			0xba => Self::OpCheckDataSig,
+			0xbb => Self::OpCheckDataSigVerify,
+			0xbc..=0xff => Self::Invalid(byte),
 		}
 	}
 }
@@ -250,9 +291,33 @@ impl Opcode {
 	pub const OP_CHECKSIG: u8 = 0xAC;
 	/// `PUSH32` byte value (push next 32 bytes)
 	pub const PUSH32: u8 = 0x20;
+	/// `OP_CAT` byte value
+	pub const OP_CAT: u8 = 0x7E;
+	/// `OP_CHECKDATASIG` byte value
+	pub const OP_CHECKDATASIG: u8 = 0xBA;
 
 	/// Returns true if this opcode is disabled and should cause immediate script failure
 	pub const fn is_disabled(&self) -> bool {
 		matches!(self, Self::Disabled(_))
+	}
+
+	/// Returns true if this opcode is a reactivated opcode (ex-Disabled)
+	///
+	/// These must abort even in non-executing branches under V1Rules,
+	/// since the original Disabled variants did. The is_disabled() check
+	/// no longer catches them after they got named variants
+	pub const fn is_reactivated(&self) -> bool {
+		matches!(
+			self,
+			Self::OpCat
+				| Self::OpSplit
+				| Self::OpNum2Bin
+				| Self::OpBin2Num
+				| Self::OpAnd
+				| Self::OpOr | Self::OpXor
+				| Self::OpMul
+				| Self::OpDiv
+				| Self::OpMod
+		)
 	}
 }

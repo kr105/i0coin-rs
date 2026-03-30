@@ -61,6 +61,16 @@ pub enum ScriptError {
 	NullFailViolation,
 	/// Non-empty dummy element in `OP_CHECKMULTISIG` (BIP-147 NULLDUMMY)
 	NullDummyViolation,
+	/// Division by zero in OP_DIV or OP_MOD
+	DivisionByZero,
+	/// OP_SPLIT position out of range
+	InvalidSplitRange,
+	/// OP_AND/OR/XOR operands have different lengths
+	BitwiseLengthMismatch,
+	/// OP_NUM2BIN: number does not fit in requested byte size
+	ImpossibleEncoding,
+	/// OP_CHECKDATASIG(VERIFY) signature verification failed
+	CheckDataSigFailed,
 	/// Generic evaluation error with a descriptive message
 	Eval(String),
 }
@@ -92,6 +102,11 @@ impl fmt::Display for ScriptError {
 			Self::InvalidStackIndex => write!(f, "invalid stack index"),
 			Self::NullFailViolation => write!(f, "non-empty signature in failed check (NULLFAIL)"),
 			Self::NullDummyViolation => write!(f, "non-empty dummy in checkmultisig (NULLDUMMY)"),
+			Self::DivisionByZero => write!(f, "division by zero"),
+			Self::InvalidSplitRange => write!(f, "split position out of range"),
+			Self::BitwiseLengthMismatch => write!(f, "bitwise operands differ in length"),
+			Self::ImpossibleEncoding => write!(f, "number does not fit in requested size"),
+			Self::CheckDataSigFailed => write!(f, "OP_CHECKDATASIG verification failed"),
 			Self::Eval(msg) => write!(f, "{msg}"),
 		}
 	}

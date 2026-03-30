@@ -9,6 +9,7 @@ use super::opcodes::Opcode;
 use super::rules::ScriptRules;
 use super::schnorr::{check_schnorr_pubkey_encoding, check_schnorr_signature_encoding, verify_schnorr};
 use super::signature::{check_low_s, check_signature_encoding, find_and_delete, signature_hash, verify_ecdsa};
+use crate::types::hash::Hash256;
 use crate::types::transaction::Transaction;
 
 /// Maximum allowed script size in bytes
@@ -166,6 +167,12 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 
 			// Disabled opcodes always fail, even inside non-executing branches
 			if opcode.is_disabled() {
+				return Err(ScriptError::DisabledOpcode(byte));
+			}
+
+			// Reactivated opcodes (ex-Disabled) must still abort in V1,
+			// even inside non-executing branches -- preserving Bitcoin's rule
+			if !R::REACTIVATED_OPCODES && opcode.is_reactivated() {
 				return Err(ScriptError::DisabledOpcode(byte));
 			}
 
@@ -665,6 +672,235 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 				Ok(())
 			}
 
+			// Reactivated byte ops
+			Opcode::OpCat => {
+				let b = self.pop()?;
+				let a = self.pop()?;
+				let len = a.len().checked_add(b.len()).ok_or(ScriptError::InvalidPushSize)?;
+				if len > MAX_PUSH_SIZE {
+					return Err(ScriptError::InvalidPushSize);
+				}
+				let mut result = a;
+				result.extend_from_slice(&b);
+				self.stack.push(result);
+				Ok(())
+			}
+			Opcode::OpSplit => {
+				let n = self.pop_number()?;
+				let x = self.pop()?;
+				if n < 0 {
+					return Err(ScriptError::InvalidSplitRange);
+				}
+				#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)] // validated >= 0 above
+				let n = n as usize;
+				if n > x.len() {
+					return Err(ScriptError::InvalidSplitRange);
+				}
+				let right = x[n..].to_vec();
+				let left = x[..n].to_vec();
+				self.stack.push(left);
+				self.stack.push(right);
+				Ok(())
+			}
+			Opcode::OpNum2Bin => {
+				let size = self.pop_number()?;
+				if size < 0 {
+					return Err(ScriptError::ImpossibleEncoding);
+				}
+				#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)] // validated >= 0 above
+				let size = size as usize;
+				if size > MAX_PUSH_SIZE {
+					return Err(ScriptError::InvalidPushSize);
+				}
+				let num = self.pop_number()?;
+				let encoded = encode_script_number(num);
+
+				if encoded.len() > size {
+					return Err(ScriptError::ImpossibleEncoding);
+				}
+
+				if size == 0 {
+					// Only zero fits in 0 bytes
+					if num != 0 {
+						return Err(ScriptError::ImpossibleEncoding);
+					}
+					self.stack.push(Vec::new());
+					return Ok(());
+				}
+
+				let mut result = vec![0u8; size];
+				if encoded.is_empty() {
+					// num == 0, all zeros already
+				} else {
+					// Copy the magnitude bytes, strip sign from last encoded byte
+					let negative = num < 0;
+					result[..encoded.len()].copy_from_slice(&encoded);
+					// Clear sign bit from the position it was in
+					result[encoded.len() - 1] &= 0x7f;
+					// Set sign bit on new last byte
+					if negative {
+						result[size - 1] |= 0x80;
+					}
+				}
+				self.stack.push(result);
+				Ok(())
+			}
+			Opcode::OpBin2Num => {
+				let bin = self.pop()?;
+				if bin.is_empty() {
+					self.stack.push(Vec::new());
+					return Ok(());
+				}
+
+				// Decode sign-magnitude LE to minimal script number
+				// Sign bit is in MSB of last byte
+				#[allow(clippy::indexing_slicing)] // bin is non-empty (checked above)
+				let negative = bin[bin.len() - 1] & 0x80 != 0;
+
+				// Strip sign bit, then find last non-zero byte to get magnitude length
+				let mut working = bin;
+				let last = working.len() - 1;
+				working[last] &= 0x7f;
+
+				// Find rightmost significant byte
+				let sig_len = working.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1);
+
+				if sig_len == 0 {
+					// All magnitude bytes are zero
+					self.stack.push(Vec::new());
+					return Ok(());
+				}
+
+				// Must fit in i64 (8 bytes max for magnitude)
+				if sig_len > 8 {
+					return Err(ScriptError::NumericOverflow);
+				}
+
+				// Build magnitude from significant bytes
+				let mut magnitude: u64 = 0;
+				#[allow(clippy::indexing_slicing)] // sig_len <= 8, i < sig_len
+				for (i, &b) in working[..sig_len].iter().enumerate() {
+					magnitude |= u64::from(b) << (i * 8);
+				}
+
+				#[allow(clippy::cast_sign_loss)] // i64::MAX is positive
+				if magnitude > i64::MAX as u64 {
+					return Err(ScriptError::NumericOverflow);
+				}
+
+				#[allow(clippy::cast_possible_wrap)] // validated <= i64::MAX above
+				let value = if negative {
+					-(magnitude as i64)
+				} else {
+					magnitude as i64
+				};
+
+				self.stack.push(encode_script_number(value));
+				Ok(())
+			}
+			Opcode::OpAnd => {
+				let b = self.pop()?;
+				let a = self.pop()?;
+				if a.len() != b.len() {
+					return Err(ScriptError::BitwiseLengthMismatch);
+				}
+				let result: Vec<u8> = a.iter().zip(b.iter()).map(|(&x, &y)| x & y).collect();
+				self.stack.push(result);
+				Ok(())
+			}
+			Opcode::OpOr => {
+				let b = self.pop()?;
+				let a = self.pop()?;
+				if a.len() != b.len() {
+					return Err(ScriptError::BitwiseLengthMismatch);
+				}
+				let result: Vec<u8> = a.iter().zip(b.iter()).map(|(&x, &y)| x | y).collect();
+				self.stack.push(result);
+				Ok(())
+			}
+			Opcode::OpXor => {
+				let b = self.pop()?;
+				let a = self.pop()?;
+				if a.len() != b.len() {
+					return Err(ScriptError::BitwiseLengthMismatch);
+				}
+				let result: Vec<u8> = a.iter().zip(b.iter()).map(|(&x, &y)| x ^ y).collect();
+				self.stack.push(result);
+				Ok(())
+			}
+
+			Opcode::OpMul => {
+				let (a, b) = self.pop_two_numbers()?;
+				self.push_number(a.checked_mul(b).ok_or(ScriptError::NumericOverflow)?);
+				Ok(())
+			}
+			Opcode::OpDiv => {
+				let (a, b) = self.pop_two_numbers()?;
+				if b == 0 {
+					return Err(ScriptError::DivisionByZero);
+				}
+				self.push_number(a.checked_div(b).ok_or(ScriptError::NumericOverflow)?);
+				Ok(())
+			}
+			Opcode::OpMod => {
+				let (a, b) = self.pop_two_numbers()?;
+				if b == 0 {
+					return Err(ScriptError::DivisionByZero);
+				}
+				self.push_number(a.checked_rem(b).ok_or(ScriptError::NumericOverflow)?);
+				Ok(())
+			}
+
+			// Native opcodes with NOP fallback (ex-NOP5, ex-NOP6)
+			Opcode::OpReverseBytes => {
+				if !R::REACTIVATED_OPCODES {
+					return Ok(()); // NOP fallback in V1
+				}
+				let mut data = self.pop()?;
+				data.reverse();
+				self.stack.push(data);
+				Ok(())
+			}
+			Opcode::OpSighash => {
+				if !R::REACTIVATED_OPCODES {
+					return Ok(()); // NOP fallback in V1
+				}
+				let ht_bytes = self.pop()?;
+				if ht_bytes.len() != 1 || ht_bytes[0] == 0 {
+					return Err(ScriptError::Eval("OP_SIGHASH: invalid hashtype".into()));
+				}
+				let hash_type = ht_bytes[0];
+				let sig_ctx = self
+					.sig_ctx
+					.as_ref()
+					.ok_or_else(|| ScriptError::Eval("OP_SIGHASH: missing signature context".into()))?;
+				let script_code = &self.script[self.codesep_pos..];
+				let digest = if let Some(ctx) = sig_ctx.sighash_ctx {
+					ctx.signature_hash(sig_ctx.input_idx, script_code, hash_type)
+						.map_err(|e| ScriptError::Eval(format!("OP_SIGHASH: {e}")))?
+				} else {
+					signature_hash(sig_ctx.tx, sig_ctx.input_idx, script_code, hash_type)
+				};
+				self.stack.push(digest.as_bytes().to_vec());
+				Ok(())
+			}
+
+			// Native opcodes with Invalid fallback (ex-Invalid)
+			Opcode::OpCheckDataSig => {
+				if !R::REACTIVATED_OPCODES {
+					return Err(ScriptError::InvalidOpcode(0xba));
+				}
+				self.op_checkdatasig(false)?;
+				Ok(())
+			}
+			Opcode::OpCheckDataSigVerify => {
+				if !R::REACTIVATED_OPCODES {
+					return Err(ScriptError::InvalidOpcode(0xbb));
+				}
+				self.op_checkdatasig(true)?;
+				Ok(())
+			}
+
 			// Error cases
 			Opcode::Disabled(b) => Err(ScriptError::DisabledOpcode(b)),
 			Opcode::Invalid(b) => Err(ScriptError::InvalidOpcode(b)),
@@ -863,6 +1099,69 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			Err(ScriptError::NullFailViolation)
 		} else if verify {
 			Err(ScriptError::CheckSigFailed)
+		} else {
+			self.stack.push(Vec::new());
+			Ok(())
+		}
+	}
+
+	/// Implements `OP_CHECKDATASIG` and `OP_CHECKDATASIGVERIFY`
+	///
+	/// Verifies a signature over an arbitrary 32-byte message (hash digest).
+	/// The script chooses the hash function; this opcode only verifies.
+	/// Signature algorithm follows the UTXO's `output_type`
+	fn op_checkdatasig(&mut self, verify: bool) -> Result<(), ScriptError> {
+		let pubkey = self.pop()?;
+		let msg = self.pop()?;
+		let sig = self.pop()?;
+
+		// Message must be exactly 32 bytes (a hash digest)
+		if msg.len() != 32 {
+			return Err(ScriptError::CheckDataSigFailed);
+		}
+
+		// Empty sig: push false / fail for verify
+		if sig.is_empty() {
+			if verify {
+				return Err(ScriptError::CheckDataSigFailed);
+			}
+			self.stack.push(Vec::new());
+			return Ok(());
+		}
+
+		let output_type = self
+			.sig_ctx
+			.as_ref()
+			.ok_or(ScriptError::CheckDataSigFailed)?
+			.output_type;
+
+		// Safe: msg.len() == 32 checked above
+		let msg_bytes: [u8; 32] = msg.try_into().map_err(|_| ScriptError::CheckDataSigFailed)?;
+		let msg_hash = Hash256::from_bytes(msg_bytes);
+
+		let valid = match output_type {
+			OutputType::Ecdsa => {
+				// verify_ecdsa expects DER + hashtype byte at end (strips it).
+				// Append dummy 0x00 to reuse existing verification logic
+				let mut sig_with_ht = sig;
+				sig_with_ht.push(0x00);
+				verify_ecdsa(&sig_with_ht, &pubkey, &msg_hash)
+			}
+			OutputType::Schnorr => verify_schnorr(&sig, &pubkey, &msg_hash),
+		};
+
+		// NULLFAIL: non-empty invalid sig under strict rules
+		if !valid && R::NULLFAIL {
+			return Err(ScriptError::NullFailViolation);
+		}
+
+		if valid {
+			if !verify {
+				self.stack.push(vec![1]);
+			}
+			Ok(())
+		} else if verify {
+			Err(ScriptError::CheckDataSigFailed)
 		} else {
 			self.stack.push(Vec::new());
 			Ok(())
