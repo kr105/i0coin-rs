@@ -222,7 +222,7 @@ impl Mempool {
 
 		// 3D fee market: validate fee caps and compute priority_fee_rate
 		let priority_fee_rate: u64 = if let Some(base_fees) = chainstate.current_base_fees()? {
-			match &tx {
+			let pfr = match &tx {
 				Transaction::V2(v2) => {
 					if !validate_fee_caps(v2.max_fee_bandwidth, v2.max_fee_storage, v2.max_fee_cpu, &base_fees) {
 						bail!("tx fee caps below current base fees, not relayable");
@@ -233,7 +233,14 @@ impl Mempool {
 					// Derive priority_fee_rate from total fee / bandwidth for ordering
 					if size > 0 { fee / size as u64 } else { 0 }
 				}
-			}
+			};
+
+			// Dust limit check (v2 only, v1 is a no-op)
+			self.profile
+				.block_rules
+				.check_transaction_context(&tx, &base_fees)?;
+
+			pfr
 		} else {
 			// Pre-fork: derive from fee/size for ordering
 			if size > 0 { fee / size as u64 } else { 0 }

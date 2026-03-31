@@ -52,6 +52,10 @@ impl BlockRules for V1BlockRules {
 		check_transaction(tx)
 	}
 
+	fn check_transaction_context(&self, _tx: &Transaction, _base_fees: &crate::consensus::fee::BaseFees) -> Result<()> {
+		Ok(())
+	}
+
 	fn compute_median_time_past(&self, chain: &dyn ChainLookup, height: u32) -> Option<u32> {
 		crate::consensus::compute_median_time_past(chain, height)
 	}

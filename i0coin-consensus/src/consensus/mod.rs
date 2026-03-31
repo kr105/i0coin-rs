@@ -98,6 +98,17 @@ pub trait BlockRules: Send + Sync {
 	/// Validate a single transaction (structural, no UTXO context)
 	fn check_transaction(&self, tx: &crate::types::transaction::Transaction) -> Result<()>;
 
+	/// Validate a transaction against context-dependent rules (dust limit)
+	///
+	/// Called after `check_transaction()` when base fees are available.
+	/// V1 is a no-op. V2 checks all non-coinbase outputs against the
+	/// dynamic dust limit derived from current base fees
+	fn check_transaction_context(
+		&self,
+		tx: &crate::types::transaction::Transaction,
+		base_fees: &crate::consensus::fee::BaseFees,
+	) -> Result<()>;
+
 	/// Compute median-time-past for the given height
 	fn compute_median_time_past(&self, chain: &dyn ChainLookup, height: u32) -> Option<u32>;
 }

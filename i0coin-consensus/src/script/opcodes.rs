@@ -167,7 +167,7 @@ pub enum Opcode {
 	OpSighash,
 	/// Verify signature over arbitrary 32-byte message (0xba, V2 only)
 	OpCheckDataSig,
-	/// Same as OP_CHECKDATASIG but runs OP_VERIFY afterward (0xbb, V2 only)
+	/// Same as `OP_CHECKDATASIG` but runs `OP_VERIFY` afterward (0xbb, V2 only)
 	OpCheckDataSigVerify,
 	/// A disabled opcode that makes the script immediately invalid
 	Disabled(u8),
@@ -303,8 +303,8 @@ impl Opcode {
 
 	/// Returns true if this opcode is a reactivated opcode (ex-Disabled)
 	///
-	/// These must abort even in non-executing branches under V1Rules,
-	/// since the original Disabled variants did. The is_disabled() check
+	/// These must abort even in non-executing branches under `V1Rules`,
+	/// since the original Disabled variants did. The `is_disabled()` check
 	/// no longer catches them after they got named variants
 	pub const fn is_reactivated(&self) -> bool {
 		matches!(

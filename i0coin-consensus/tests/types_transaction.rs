@@ -118,7 +118,7 @@ fn transaction_rejects_oversized_script() {
 
 #[test]
 fn transaction_rejects_oversized_bytes() {
-	let bytes = vec![0u8; 1_000_001];
+	let bytes = vec![0u8; 2_000_001];
 	let result = Transaction::from_bytes(&bytes);
 	assert!(result.is_err());
 }

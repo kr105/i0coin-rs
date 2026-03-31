@@ -62,15 +62,15 @@ pub enum ScriptError {
 	NullFailViolation,
 	/// Non-empty dummy element in `OP_CHECKMULTISIG` (BIP-147 NULLDUMMY)
 	NullDummyViolation,
-	/// Division by zero in OP_DIV or OP_MOD
+	/// Division by zero in `OP_DIV` or `OP_MOD`
 	DivisionByZero,
-	/// OP_SPLIT position out of range
+	/// `OP_SPLIT` position out of range
 	InvalidSplitRange,
-	/// OP_AND/OR/XOR operands have different lengths
+	/// `OP_AND`/`OP_OR`/`OP_XOR` operands have different lengths
 	BitwiseLengthMismatch,
-	/// OP_NUM2BIN: number does not fit in requested byte size
+	/// `OP_NUM2BIN`: number does not fit in requested byte size
 	ImpossibleEncoding,
-	/// OP_CHECKDATASIG(VERIFY) signature verification failed
+	/// `OP_CHECKDATASIG(VERIFY)` signature verification failed
 	CheckDataSigFailed,
 	/// Generic evaluation error with a descriptive message
 	Eval(String),

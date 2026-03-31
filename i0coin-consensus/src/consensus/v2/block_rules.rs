@@ -3,8 +3,7 @@
 //! V2 block and transaction validation rules
 //!
 //! Structural validation for v2 blocks: 256-byte headers, v2 transactions,
-//! height-in-header, tail emission sanity cap. Block size limit is a
-//! temporary fixed cap until ABLA (Phase 3) replaces it
+//! height-in-header, tail emission sanity cap
 
 use std::collections::HashSet;
 
@@ -12,14 +11,15 @@ use anyhow::{Context, Result, bail};
 use tracing::warn;
 
 use crate::codec::varint_size;
+use crate::consensus::fee::{BaseFees, compute_dust_limit};
 use crate::consensus::{BlockRules, ChainLookup};
 use crate::types::block::Block;
 use crate::types::transaction::{OutPoint, Transaction};
 
 use super::subsidy::TAIL_EMISSION;
 
-/// Temporary maximum block size in bytes until ABLA (Phase 3)
-pub const MAX_BLOCK_SIZE: u64 = 1_000_000;
+/// Maximum block size in bytes (8MB)
+pub const MAX_BLOCK_SIZE: u64 = 8_000_000;
 
 /// Maximum value of a single transaction output in base units
 ///
@@ -52,6 +52,10 @@ impl BlockRules for V2BlockRules {
 
 	fn check_transaction(&self, tx: &Transaction) -> Result<()> {
 		check_transaction(tx)
+	}
+
+	fn check_transaction_context(&self, tx: &Transaction, base_fees: &BaseFees) -> Result<()> {
+		check_transaction_context(tx, base_fees)
 	}
 
 	fn compute_median_time_past(&self, chain: &dyn ChainLookup, height: u32) -> Option<u32> {
@@ -142,7 +146,7 @@ pub fn check_block(block: &Block) -> Result<()> {
 		}
 	}
 
-	// Temporary fixed size limit until ABLA (Phase 3)
+	// Block size limit (8MB)
 	let size = block_serialized_size(block);
 	if size > MAX_BLOCK_SIZE {
 		warn!(size, max = MAX_BLOCK_SIZE, "block exceeds maximum size");
@@ -201,10 +205,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 		}
 		if output.value > MAX_OUTPUT_VALUE {
 			warn!(value = output.value, "transaction output exceeds MAX_OUTPUT_VALUE");
-			bail!(
-				"transaction output value {} exceeds MAX_OUTPUT_VALUE",
-				output.value
-			);
+			bail!("transaction output value {} exceeds MAX_OUTPUT_VALUE", output.value);
 		}
 		// Reject unknown output types to prevent UTXO bloat from
 		// permanently unspendable outputs (only 0=ECDSA, 1=Schnorr are valid)
@@ -317,4 +318,26 @@ pub fn encode_script_height(height: u32) -> Vec<u8> {
 	result.push(len_byte);
 	result.extend_from_slice(&data);
 	result
+}
+
+/// Validates a v2 transaction against context-dependent consensus rules
+///
+/// Checks all non-coinbase outputs against the dynamic dust limit
+pub fn check_transaction_context(tx: &Transaction, base_fees: &BaseFees) -> Result<()> {
+	if tx.is_coinbase() {
+		return Ok(());
+	}
+	let dust = compute_dust_limit(base_fees);
+	for (i, output) in tx.vout().iter().enumerate() {
+		if output.value < dust {
+			warn!(
+				index = i,
+				value = output.value,
+				dust_limit = dust,
+				"output below dust limit"
+			);
+			bail!("output {i} value {} below dust limit {dust}", output.value);
+		}
+	}
+	Ok(())
 }

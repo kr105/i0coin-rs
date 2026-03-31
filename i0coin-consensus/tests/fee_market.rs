@@ -8,7 +8,7 @@ use i0coin_consensus::consensus::fee::{
 
 fn test_limits() -> DimensionLimits {
 	DimensionLimits {
-		bandwidth_max: 1_000_000,
+		bandwidth_max: 8_000_000,
 		storage_max: 1_000,
 		cpu_max: 100_000,
 	}

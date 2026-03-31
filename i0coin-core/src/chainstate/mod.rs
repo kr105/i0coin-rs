@@ -13,7 +13,9 @@ use redb::{Database, Durability, ReadableDatabase, ReadableTable, Table, TableDe
 use tracing::{debug, info};
 
 use crate::consensus::ConsensusProfile;
-use crate::consensus::fee::{BaseFees, BlockUsage, DimensionLimits, compute_tx_fees, next_base_fees, validate_fee_caps};
+use crate::consensus::fee::{
+	BaseFees, BlockUsage, DimensionLimits, compute_tx_fees, next_base_fees, validate_fee_caps,
+};
 use crate::types::block::Block;
 use crate::types::hash::{HASH_LEN, Hash256};
 use crate::types::transaction::{OutPoint, Transaction};
@@ -641,7 +643,8 @@ impl ChainState {
 						}
 
 						let miner_fee = u64::from(priority_fee_rate).saturating_mul(tx_bytes_len);
-						let fee_burn = compute_tx_fees(tx_bytes_len, storage_delta, tx_cpu, priority_fee_rate, base).fee_burn;
+						let fee_burn =
+							compute_tx_fees(tx_bytes_len, storage_delta, tx_cpu, priority_fee_rate, base).fee_burn;
 						let fee_total = fee_burn.saturating_add(miner_fee);
 
 						// Only validate fee_total when CPU costs were actually
@@ -658,6 +661,12 @@ impl ChainState {
 						// miner_fee bounded by u32 * tx_size, won't exceed i64::MAX
 						let miner_fee_i64 = miner_fee as i64;
 						total_fee_miner = total_fee_miner.saturating_add(miner_fee_i64);
+
+						// Dust limit: reject outputs too small to spend
+						self.profile
+							.block_rules
+							.check_transaction_context(tx, base)
+							.with_context(|| format!("tx {txid} dust limit check"))?;
 					}
 				}
 

@@ -11,15 +11,15 @@ use crate::codec::{decode_varint, write_varint};
 /// Maximum size of a script in bytes (10KB)
 const MAX_SCRIPT_SIZE: usize = 10_000;
 
-/// Maximum size of a serialized transaction in bytes (1MB)
-const MAX_TX_SIZE: usize = 1_000_000;
+/// Maximum size of a serialized transaction in bytes (2MB)
+const MAX_TX_SIZE: usize = 2_000_000;
 
 /// Maximum number of inputs or outputs in a single transaction
 ///
-/// A 1MB block can fit at most ~24K minimal inputs (41 bytes each). Using 25K
+/// A 2MB tx can fit at most ~48K minimal inputs (41 bytes each). Using 50K
 /// as a generous upper bound that catches absurd counts without being reachable
 /// by legitimate transactions
-const MAX_TX_IN_OUT: u64 = 25_000;
+const MAX_TX_IN_OUT: u64 = 50_000;
 
 /// Maximum number of data inputs in a V2 transaction
 const MAX_DATA_INPUTS: u64 = 256;
@@ -575,7 +575,7 @@ impl Transaction {
 
 	/// Deserializes a transaction from a byte slice as V1 format
 	///
-	/// Validates that the total size does not exceed `MAX_TX_SIZE` (1MB)
+	/// Validates that the total size does not exceed `MAX_TX_SIZE` (2MB)
 	pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
 		if bytes.len() > MAX_TX_SIZE {
 			return Err(anyhow!(

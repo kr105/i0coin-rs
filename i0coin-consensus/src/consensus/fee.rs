@@ -61,11 +61,10 @@ impl DimensionLimits {
 	/// Consensus dimension limits for V2 blocks
 	///
 	/// These are consensus-critical parameters: changing them changes
-	/// which blocks are valid. Will be replaced by ABLA (adaptive
-	/// block limit algorithm) in the future
+	/// which blocks are valid
 	pub const fn v2_genesis() -> Self {
 		Self {
-			bandwidth_max: 1_000_000,
+			bandwidth_max: 8_000_000,
 			storage_max: 1_000,
 			cpu_max: 100_000,
 		}
@@ -159,6 +158,33 @@ pub const fn compute_tx_fees(
 		fee_burn,
 		fee_miner,
 		fee_total: fee_burn.saturating_add(fee_miner),
+	}
+}
+
+/// Size in bytes of a minimal P2PKH input spend (prevout + sequence + ECDSA sig + pubkey)
+const SPEND_INPUT_SIZE: u64 = 148;
+
+/// CPU cost to verify a minimal input (one ECDSA signature check)
+const SPEND_INPUT_CPU: u64 = 50;
+
+/// Computes the dynamic dust limit from current base fees
+///
+/// Returns the minimum output value (in satoshis) that would cover the
+/// base fees to spend it as a P2PKH ECDSA input. Uses ECDSA (the most
+/// expensive spend type) as the baseline so no output type produces
+/// dust that is uneconomical to spend. Storage dimension is excluded
+/// because spending an input reduces the UTXO set (net -1)
+pub fn compute_dust_limit(base_fees: &BaseFees) -> i64 {
+	let cost = base_fees
+		.bandwidth
+		.saturating_mul(SPEND_INPUT_SIZE)
+		.saturating_add(base_fees.cpu.saturating_mul(SPEND_INPUT_CPU));
+	// cost is bounded: u64 * 148 + u64 * 50, fits in u64.
+	// Output values are i64, so clamp to i64::MAX (unreachable in practice).
+	// The .min() guarantees cost <= i64::MAX so the cast never wraps
+	#[allow(clippy::cast_possible_wrap)] // value is clamped to i64::MAX above
+	{
+		cost.min(i64::MAX as u64) as i64
 	}
 }
 

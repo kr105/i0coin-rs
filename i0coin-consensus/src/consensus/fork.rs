@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use tracing::warn;
 
 use crate::codec::varint_size;
+use crate::consensus::fee::BaseFees;
 use crate::consensus::v1::block_rules::{MAX_BLOCK_WEIGHT, V1BlockRules, WITNESS_SCALE_FACTOR};
 use crate::consensus::v1::difficulty::V1Difficulty;
 use crate::consensus::v1::pow::V1Pow;
@@ -179,6 +180,13 @@ impl BlockRules for ForkAwareBlockRules {
 		match tx {
 			Transaction::V1(_) => self.v1.check_transaction(tx),
 			Transaction::V2(_) => self.v2.check_transaction(tx),
+		}
+	}
+
+	fn check_transaction_context(&self, tx: &Transaction, base_fees: &BaseFees) -> Result<()> {
+		match tx {
+			Transaction::V1(_) => self.v1.check_transaction_context(tx, base_fees),
+			Transaction::V2(_) => self.v2.check_transaction_context(tx, base_fees),
 		}
 	}
 
