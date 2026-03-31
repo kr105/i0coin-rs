@@ -29,8 +29,21 @@ impl ScriptConfig for V2ScriptConfig {
 		tx: &Transaction,
 		input_idx: usize,
 		spent_outputs: &[TxOut],
-		_height: u32,
+		height: u32,
 	) -> Result<(), ScriptError> {
+		self.verify_script_with_cost(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)?;
+		Ok(())
+	}
+
+	fn verify_script_with_cost(
+		&self,
+		script_sig: &[u8],
+		script_pubkey: &[u8],
+		tx: &Transaction,
+		input_idx: usize,
+		spent_outputs: &[TxOut],
+		_height: u32,
+	) -> Result<u64, ScriptError> {
 		// Parse output_type from the UTXO being spent
 		let utxo = spent_outputs
 			.get(input_idx)
@@ -63,7 +76,7 @@ impl ScriptConfig for V2ScriptConfig {
 			Transaction::V1(_) => None,
 		};
 
-		crate::script::verify::verify_script::<V2Rules>(
+		crate::script::verify::verify_script_with_cost::<V2Rules>(
 			script_sig,
 			script_pubkey,
 			tx,

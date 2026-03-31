@@ -261,12 +261,25 @@ impl ScriptConfig for ForkAwareScriptConfig {
 		spent_outputs: &[TxOut],
 		height: u32,
 	) -> Result<(), crate::script::ScriptError> {
+		self.verify_script_with_cost(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)?;
+		Ok(())
+	}
+
+	fn verify_script_with_cost(
+		&self,
+		script_sig: &[u8],
+		script_pubkey: &[u8],
+		tx: &Transaction,
+		input_idx: usize,
+		spent_outputs: &[TxOut],
+		height: u32,
+	) -> Result<u64, crate::script::ScriptError> {
 		if height < self.fork_height {
 			self.v1
-				.verify_script(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)
+				.verify_script_with_cost(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)
 		} else {
 			self.v2
-				.verify_script(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)
+				.verify_script_with_cost(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)
 		}
 	}
 }

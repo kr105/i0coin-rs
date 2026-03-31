@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+pub mod cpu_cost;
 pub mod engine;
 pub mod opcodes;
 pub mod rules;

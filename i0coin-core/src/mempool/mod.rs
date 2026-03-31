@@ -22,6 +22,7 @@ pub use entry::MempoolEntry;
 
 use crate::chainstate::ChainState;
 use crate::consensus::ConsensusProfile;
+use crate::consensus::fee::validate_fee_caps;
 use crate::types::hash::Hash256;
 use crate::types::transaction::{OutPoint, Transaction, TxOut};
 
@@ -219,6 +220,25 @@ impl Mempool {
 			bail!("fee rate {fee_rate:.2} base units/B below minimum relay fee {MIN_RELAY_FEE_RATE}");
 		}
 
+		// 3D fee market: validate fee caps and compute priority_fee_rate
+		let priority_fee_rate: u64 = if let Some(base_fees) = chainstate.current_base_fees()? {
+			match &tx {
+				Transaction::V2(v2) => {
+					if !validate_fee_caps(v2.max_fee_bandwidth, v2.max_fee_storage, v2.max_fee_cpu, &base_fees) {
+						bail!("tx fee caps below current base fees, not relayable");
+					}
+					u64::from(v2.priority_fee_rate)
+				}
+				Transaction::V1(_) => {
+					// Derive priority_fee_rate from total fee / bandwidth for ordering
+					if size > 0 { fee / size as u64 } else { 0 }
+				}
+			}
+		} else {
+			// Pre-fork: derive from fee/size for ordering
+			if size > 0 { fee / size as u64 } else { 0 }
+		};
+
 		// Script verification: execute input scripts against the UTXOs they spend
 		let verify_height = chainstate.tip_height().saturating_add(1);
 		for (i, input) in tx.vin().iter().enumerate() {
@@ -242,6 +262,7 @@ impl Mempool {
 			fee,
 			size,
 			fee_rate,
+			priority_fee_rate,
 			added_at: std::time::Instant::now(),
 			added_time: crate::utils::unix_now(),
 		};
@@ -307,11 +328,7 @@ impl Mempool {
 			let worst_txid = self
 				.txs
 				.iter()
-				.min_by(|a, b| {
-					a.1.fee_rate
-						.partial_cmp(&b.1.fee_rate)
-						.unwrap_or(std::cmp::Ordering::Equal)
-				})
+				.min_by_key(|(_, e)| e.priority_fee_rate)
 				.map(|(txid, _)| *txid);
 
 			let Some(txid) = worst_txid else {
@@ -444,7 +461,7 @@ impl Mempool {
 	/// bytes
 	pub fn select_transactions(&self, max_size: usize) -> Vec<SelectedEntry<'_>> {
 		let mut candidates: Vec<&MempoolEntry> = self.txs.values().collect();
-		candidates.sort_by(|a, b| b.fee_rate.partial_cmp(&a.fee_rate).unwrap_or(std::cmp::Ordering::Equal));
+		candidates.sort_by(|a, b| b.priority_fee_rate.cmp(&a.priority_fee_rate));
 
 		// Track which txids are selected and their 1-based index in the result
 		let mut selected_index: HashMap<Hash256, usize> = HashMap::new();

@@ -13,9 +13,10 @@ use redb::{Database, Durability, ReadableDatabase, ReadableTable, Table, TableDe
 use tracing::{debug, info};
 
 use crate::consensus::ConsensusProfile;
+use crate::consensus::fee::{BaseFees, BlockUsage, DimensionLimits, compute_tx_fees, next_base_fees, validate_fee_caps};
 use crate::types::block::Block;
 use crate::types::hash::{HASH_LEN, Hash256};
-use crate::types::transaction::OutPoint;
+use crate::types::transaction::{OutPoint, Transaction};
 
 use self::coin::Coin;
 use self::undo::{BlockUndo, TxUndo};
@@ -33,6 +34,9 @@ const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 
 /// Transaction index: txid (32 bytes) -> block hash (32 bytes) that contains it
 pub const TX_INDEX: TableDefinition<&[u8; 32], &[u8; 32]> = TableDefinition::new("tx_index");
+
+/// Per-block fee data: height -> serialized `BaseFees` (24 bytes) + `BlockUsage` (24 bytes)
+const BLOCK_FEES: TableDefinition<'static, u32, &[u8]> = TableDefinition::new("block_fees");
 
 /// Number of confirmations required before a coinbase output can be spent
 pub const COINBASE_MATURITY: u32 = 100;
@@ -109,6 +113,40 @@ fn insert_outputs(
 	Ok(())
 }
 
+/// Serializes base fees and block usage to 48 bytes for storage
+#[allow(clippy::indexing_slicing)] // fixed-size array, constant ranges
+fn serialize_block_fees(base: &BaseFees, usage: &BlockUsage) -> [u8; 48] {
+	let mut buf = [0u8; 48];
+	buf[0..8].copy_from_slice(&base.bandwidth.to_le_bytes());
+	buf[8..16].copy_from_slice(&base.storage.to_le_bytes());
+	buf[16..24].copy_from_slice(&base.cpu.to_le_bytes());
+	buf[24..32].copy_from_slice(&usage.bandwidth.to_le_bytes());
+	buf[32..40].copy_from_slice(&usage.storage.to_le_bytes());
+	buf[40..48].copy_from_slice(&usage.cpu.to_le_bytes());
+	buf
+}
+
+/// Deserializes base fees and block usage from stored bytes
+#[allow(clippy::indexing_slicing)] // length checked, constant ranges
+fn deserialize_block_fees(data: &[u8]) -> Result<(BaseFees, BlockUsage)> {
+	anyhow::ensure!(
+		data.len() == 48,
+		"block_fees entry must be 48 bytes, got {}",
+		data.len()
+	);
+	let base = BaseFees {
+		bandwidth: u64::from_le_bytes(data[0..8].try_into()?),
+		storage: u64::from_le_bytes(data[8..16].try_into()?),
+		cpu: u64::from_le_bytes(data[16..24].try_into()?),
+	};
+	let usage = BlockUsage {
+		bandwidth: u64::from_le_bytes(data[24..32].try_into()?),
+		storage: u64::from_le_bytes(data[32..40].try_into()?),
+		cpu: u64::from_le_bytes(data[40..48].try_into()?),
+	};
+	Ok((base, usage))
+}
+
 impl ChainState {
 	/// Opens or creates a chain state database at the given data directory
 	///
@@ -130,6 +168,7 @@ impl ChainState {
 			let _t = txn.open_table(META).context("failed to open meta table")?;
 			let _t = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
 			let _t = txn.open_table(TX_INDEX).context("failed to open tx_index table")?;
+			let _t = txn.open_table(BLOCK_FEES).context("failed to open block_fees table")?;
 		}
 		txn.commit().context("failed to commit table creation")?;
 
@@ -223,6 +262,30 @@ impl ChainState {
 		txn.commit().context("failed to commit durable flush")
 	}
 
+	/// Returns the base fees for the next block (tip + 1)
+	///
+	/// At `fork_height`: returns initial (1,1,1).
+	/// Post-fork: derives from the tip block's usage and fees.
+	/// Pre-fork: returns None
+	pub fn current_base_fees(&self) -> Result<Option<BaseFees>> {
+		let height = self.tip_height().saturating_add(1);
+		if height < self.profile.fork_height {
+			return Ok(None);
+		}
+		if height == self.profile.fork_height {
+			return Ok(Some(BaseFees::initial()));
+		}
+		// Read parent block's fees and usage
+		let read_txn = self.db.begin_read().context("begin read for base fees")?;
+		let table = read_txn.open_table(BLOCK_FEES).context("open block_fees table")?;
+		let guard = table
+			.get(self.tip_height())?
+			.ok_or_else(|| anyhow::anyhow!("missing block_fees entry for tip height {}", self.tip_height()))?;
+		let (parent_base, parent_usage) = deserialize_block_fees(guard.value())?;
+		let limits = DimensionLimits::v2_genesis();
+		Ok(Some(next_base_fees(&parent_base, &parent_usage, &limits)))
+	}
+
 	/// Returns a reference to the underlying database
 	///
 	/// Exposed for testing purposes
@@ -278,13 +341,53 @@ impl ChainState {
 		let mut last_hash = Hash256::ZERO;
 		let mut last_height = 0u32;
 
+		// Tracks (height, block_usage, base_fees) for post-fork blocks
+		let mut block_usages: Vec<(u32, BlockUsage, BaseFees)> = Vec::new();
+
 		{
 			let mut utxo_table = txn.open_table(UTXO_SET).context("failed to open utxos table")?;
 			let mut undo_table = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
 			let mut tx_idx_table = txn.open_table(TX_INDEX).context("failed to open tx_index table")?;
+			let mut fees_table = txn.open_table(BLOCK_FEES).context("open block_fees for read/write")?;
 
 			for &(block, height, block_hash) in blocks {
-				let block_undo = self.process_block(&mut utxo_table, &mut undo_table, block, height, block_hash)?;
+				// Compute base fees for this block (needed before process_block)
+				let base_fees = if height < self.profile.fork_height {
+					None
+				} else if height == self.profile.fork_height {
+					Some(BaseFees::initial())
+				} else if let Some(prev) = block_usages.last() {
+					// Derive from previous block in this batch
+					Some(next_base_fees(&prev.2, &prev.1, &DimensionLimits::v2_genesis()))
+				} else {
+					// First post-fork block in batch, read parent from table
+					let parent_guard = fees_table.get(height.saturating_sub(1))?.ok_or_else(|| {
+						anyhow::anyhow!("missing block_fees for parent height {}", height.saturating_sub(1))
+					})?;
+					let (parent_base, parent_usage) = deserialize_block_fees(parent_guard.value())?;
+					drop(parent_guard);
+					Some(next_base_fees(
+						&parent_base,
+						&parent_usage,
+						&DimensionLimits::v2_genesis(),
+					))
+				};
+
+				let (block_undo, block_usage) = self.process_block(
+					&mut utxo_table,
+					&mut undo_table,
+					block,
+					height,
+					block_hash,
+					base_fees.as_ref(),
+				)?;
+
+				if let Some(bf) = base_fees {
+					// Store fee data immediately so subsequent blocks in the batch can read it
+					let data = serialize_block_fees(&bf, &block_usage);
+					fees_table.insert(height, data.as_slice()).context("store block fees")?;
+					block_usages.push((height, block_usage, bf));
+				}
 
 				// Index all transactions in this block
 				for tx in &block.transactions {
@@ -355,7 +458,8 @@ impl ChainState {
 		block: &Block,
 		height: u32,
 		block_hash: &Hash256,
-	) -> Result<BlockUndo> {
+		base_fees: Option<&BaseFees>,
+	) -> Result<(BlockUndo, BlockUsage)> {
 		let mut block_undo = BlockUndo { tx_undos: Vec::new() };
 		let mut total_fees: i64 = 0;
 		let mut total_inputs: usize = 0;
@@ -363,6 +467,9 @@ impl ChainState {
 		let mut total_input_value: i64 = 0;
 		let mut total_output_value: i64 = 0;
 		let mut scripts_verified: usize = 0;
+		let mut block_usage = BlockUsage::default();
+		let mut total_fee_miner: i64 = 0;
+		let is_post_fork = height >= self.profile.fork_height;
 
 		for tx in &block.transactions {
 			let txid = tx.txid();
@@ -411,31 +518,64 @@ impl ChainState {
 					utxo_table.remove(&key).context("failed to remove spent utxo")?;
 				}
 
-				if height > self.script_verify_height {
+				let mut tx_cpu: u64 = 0;
+				let scripts_actually_verified = height > self.script_verify_height;
+
+				if scripts_actually_verified {
 					let txid_display = txid;
 					let spent_tx_outs: Vec<_> = tx_undo.spent_outputs.iter().map(|c| c.tx_out.clone()).collect();
-					tx_undo
-						.spent_outputs
-						.par_iter()
-						.enumerate()
-						.try_for_each(|(input_idx, coin)| {
-							#[allow(clippy::indexing_slicing)] // spent_outputs has exactly vin().len() entries
-							self.profile
-								.script_config
-								.verify_script(
-									&tx.vin()[input_idx].script_sig,
-									&coin.tx_out.script_pubkey,
-									tx,
-									input_idx,
-									&spent_tx_outs,
-									height,
-								)
-								.map_err(|e| {
-									anyhow::anyhow!(
-										"script verification failed for input {input_idx} of tx {txid_display}: {e}"
+					if is_post_fork {
+						// Post-fork: collect CPU costs via verify_script_with_cost
+						let input_costs: Vec<u64> = tx_undo
+							.spent_outputs
+							.par_iter()
+							.enumerate()
+							.map(|(input_idx, coin)| {
+								#[allow(clippy::indexing_slicing)] // spent_outputs has exactly vin().len() entries
+								self.profile
+									.script_config
+									.verify_script_with_cost(
+										&tx.vin()[input_idx].script_sig,
+										&coin.tx_out.script_pubkey,
+										tx,
+										input_idx,
+										&spent_tx_outs,
+										height,
 									)
-								})
-						})?;
+									.map_err(|e| {
+										anyhow::anyhow!(
+											"script verification failed for input {input_idx} of tx {txid_display}: {e}"
+										)
+									})
+							})
+							.collect::<Result<Vec<u64>>>()?;
+						tx_cpu = input_costs.iter().sum();
+						block_usage.cpu = block_usage.cpu.saturating_add(tx_cpu);
+					} else {
+						// Pre-fork: original path, no cost tracking
+						tx_undo
+							.spent_outputs
+							.par_iter()
+							.enumerate()
+							.try_for_each(|(input_idx, coin)| {
+								#[allow(clippy::indexing_slicing)] // spent_outputs has exactly vin().len() entries
+								self.profile
+									.script_config
+									.verify_script(
+										&tx.vin()[input_idx].script_sig,
+										&coin.tx_out.script_pubkey,
+										tx,
+										input_idx,
+										&spent_tx_outs,
+										height,
+									)
+									.map_err(|e| {
+										anyhow::anyhow!(
+											"script verification failed for input {input_idx} of tx {txid_display}: {e}"
+										)
+									})
+							})?;
+					}
 					scripts_verified = scripts_verified.saturating_add(tx.vin().len());
 				}
 
@@ -461,8 +601,90 @@ impl ChainState {
 					.checked_add(fee)
 					.ok_or_else(|| anyhow::anyhow!("total fee overflow"))?;
 
+				if is_post_fork {
+					// Bandwidth: serialized tx size (cached to avoid double serialization)
+					let tx_bytes_len = tx.to_bytes().len() as u64;
+					block_usage.bandwidth = block_usage.bandwidth.saturating_add(tx_bytes_len);
+
+					// Storage: max(0, outputs_created - inputs_spent)
+					let vout_count = tx.vout().len();
+					let vin_count = tx.vin().len();
+					let storage_delta = vout_count.saturating_sub(vin_count) as u64;
+					block_usage.storage = block_usage.storage.saturating_add(storage_delta);
+
+					// Compute fee_miner for post-fork
+					if let Some(base) = base_fees {
+						let (max_bw, max_st, max_cpu, priority_fee_rate) = match tx {
+							Transaction::V2(v2) => (
+								v2.max_fee_bandwidth,
+								v2.max_fee_storage,
+								v2.max_fee_cpu,
+								v2.priority_fee_rate,
+							),
+							Transaction::V1(_) => {
+								// V1: no caps, derive priority fee rate from total fee / bandwidth
+								#[allow(clippy::cast_possible_truncation)] // intentional truncation for fee rate derivation
+								#[allow(clippy::cast_sign_loss)] // fee is non-negative (output_sum <= input_sum verified above)
+								#[allow(clippy::arithmetic_side_effects)]
+								// division by non-zero value, guarded by if
+								let pfr = if tx_bytes_len > 0 {
+									(fee as u64 / tx_bytes_len) as u32
+								} else {
+									0
+								};
+								(u32::MAX, u32::MAX, u32::MAX, pfr)
+							}
+						};
+
+						if !validate_fee_caps(max_bw, max_st, max_cpu, base) {
+							anyhow::bail!("tx {txid} fee caps below current base fees");
+						}
+
+						let miner_fee = u64::from(priority_fee_rate).saturating_mul(tx_bytes_len);
+						let fee_burn = compute_tx_fees(tx_bytes_len, storage_delta, tx_cpu, priority_fee_rate, base).fee_burn;
+						let fee_total = fee_burn.saturating_add(miner_fee);
+
+						// Only validate fee_total when CPU costs were actually
+						// computed. During IBD with skipped script verification,
+						// tx_cpu is 0 which would understate fee_total
+						#[allow(clippy::cast_sign_loss)] // fee is non-negative (output_sum <= input_sum)
+						if scripts_actually_verified && (fee as u64) < fee_total {
+							anyhow::bail!(
+								"tx {txid} fee {fee} insufficient for 3D fee_total {fee_total} (burn {fee_burn} + miner {miner_fee})"
+							);
+						}
+
+						#[allow(clippy::cast_possible_wrap)]
+						// miner_fee bounded by u32 * tx_size, won't exceed i64::MAX
+						let miner_fee_i64 = miner_fee as i64;
+						total_fee_miner = total_fee_miner.saturating_add(miner_fee_i64);
+					}
+				}
+
 				insert_outputs(utxo_table, &txid, tx.vout(), height, false)?;
 				block_undo.tx_undos.push(tx_undo);
+			}
+		}
+
+		// Validate dimension limits for post-fork blocks
+		if is_post_fork {
+			let limits = DimensionLimits::v2_genesis();
+			if block_usage.bandwidth > limits.bandwidth_max {
+				anyhow::bail!(
+					"block bandwidth {} exceeds max {}",
+					block_usage.bandwidth,
+					limits.bandwidth_max
+				);
+			}
+			if block_usage.storage > limits.storage_max {
+				anyhow::bail!(
+					"block storage {} exceeds max {}",
+					block_usage.storage,
+					limits.storage_max
+				);
+			}
+			if block_usage.cpu > limits.cpu_max {
+				anyhow::bail!("block cpu {} exceeds max {}", block_usage.cpu, limits.cpu_max);
 			}
 		}
 
@@ -476,13 +698,15 @@ impl ChainState {
 			}
 
 			let subsidy = self.profile.subsidy.block_subsidy(height);
+			// Post-fork: miner gets only priority fees, not the full fee
+			let allowed_fees = if is_post_fork { total_fee_miner } else { total_fees };
 			let max_coinbase = subsidy
-				.checked_add(total_fees)
+				.checked_add(allowed_fees)
 				.ok_or_else(|| anyhow::anyhow!("subsidy + fees overflow"))?;
 
 			if coinbase_value > max_coinbase {
 				anyhow::bail!(
-					"coinbase value {coinbase_value} exceeds allowed {max_coinbase} (subsidy {subsidy} + fees {total_fees})"
+					"coinbase value {coinbase_value} exceeds allowed {max_coinbase} (subsidy {subsidy} + fees {allowed_fees})"
 				);
 			}
 		}
@@ -500,7 +724,7 @@ impl ChainState {
 			"connected block"
 		);
 
-		Ok(block_undo)
+		Ok((block_undo, block_usage))
 	}
 
 	/// Disconnects a block from the chain, restoring the UTXO set
@@ -608,6 +832,14 @@ impl ChainState {
 					.remove(tx.txid().as_bytes())
 					.context("failed to remove tx_index entry during disconnect")?;
 			}
+		}
+
+		// Remove block fee data
+		if height >= self.profile.fork_height {
+			let mut fees_table = txn.open_table(BLOCK_FEES).context("open block_fees for disconnect")?;
+			fees_table
+				.remove(height)
+				.context("remove block fees during disconnect")?;
 		}
 
 		// Update tip to previous block

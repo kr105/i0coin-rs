@@ -9,6 +9,7 @@
 //! version-specific implementations live in submodules (`v1`, future `v2`)
 
 pub mod compact;
+pub mod fee;
 pub mod fork;
 pub mod params;
 pub mod v1;
@@ -118,6 +119,24 @@ pub trait ScriptConfig: Send + Sync {
 		spent_outputs: &[crate::types::transaction::TxOut],
 		height: u32,
 	) -> Result<(), crate::script::ScriptError>;
+
+	/// Verify a script and return the CPU cost of execution
+	///
+	/// Same as `verify_script` but also returns the accumulated CPU cost
+	/// across all execution phases (scriptSig, scriptPubKey, P2SH).
+	/// Default returns 0 (V1 behavior)
+	fn verify_script_with_cost(
+		&self,
+		script_sig: &[u8],
+		script_pubkey: &[u8],
+		tx: &crate::types::transaction::Transaction,
+		input_idx: usize,
+		spent_outputs: &[crate::types::transaction::TxOut],
+		height: u32,
+	) -> Result<u64, crate::script::ScriptError> {
+		self.verify_script(script_sig, script_pubkey, tx, input_idx, spent_outputs, height)?;
+		Ok(0)
+	}
 }
 
 /// Number of blocks used to compute median time past

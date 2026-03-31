@@ -14,7 +14,8 @@ use crate::types::transaction::Transaction;
 /// redeem script embedded in scriptSig.
 ///
 /// Generic over `R: ScriptRules` so callers choose which signature
-/// validation rules apply (v1 lenient vs v2 strict)
+/// validation rules apply (v1 lenient vs v2 strict).
+/// Delegates to [`verify_script_with_cost`] and discards the cost
 pub fn verify_script<R: ScriptRules>(
 	script_sig: &[u8],
 	script_pubkey: &[u8],
@@ -23,6 +24,25 @@ pub fn verify_script<R: ScriptRules>(
 	output_type: OutputType,
 	sighash_ctx: Option<&SighashContext<'_>>,
 ) -> Result<(), ScriptError> {
+	verify_script_with_cost::<R>(script_sig, script_pubkey, tx, input_idx, output_type, sighash_ctx)?;
+	Ok(())
+}
+
+/// Verifies a transaction input and returns the total CPU cost across all phases
+///
+/// Single source of truth for script verification. Accumulates
+/// `engine.cpu_cost()` after each execution phase (scriptSig,
+/// scriptPubKey, P2SH) and returns the sum on success
+pub fn verify_script_with_cost<R: ScriptRules>(
+	script_sig: &[u8],
+	script_pubkey: &[u8],
+	tx: &Transaction,
+	input_idx: usize,
+	output_type: OutputType,
+	sighash_ctx: Option<&SighashContext<'_>>,
+) -> Result<u64, ScriptError> {
+	let mut total_cost: u64 = 0;
+
 	// Phase 1: Execute scriptSig
 	let sig_ctx = SignatureContext {
 		tx,
@@ -32,6 +52,7 @@ pub fn verify_script<R: ScriptRules>(
 	};
 	let mut engine = Engine::<R>::with_sig_context(script_sig, sig_ctx);
 	let sig_stack = engine.execute()?;
+	total_cost = total_cost.saturating_add(engine.cpu_cost());
 
 	// Save a copy for P2SH evaluation before passing to scriptPubKey
 	let p2sh_stack = sig_stack.clone();
@@ -45,6 +66,7 @@ pub fn verify_script<R: ScriptRules>(
 	};
 	let mut engine = Engine::<R>::with_stack_and_sig_context(script_pubkey, sig_stack, sig_ctx);
 	let final_stack = engine.execute()?;
+	total_cost = total_cost.saturating_add(engine.cpu_cost());
 
 	require_truthy_top(&final_stack)?;
 
@@ -76,11 +98,12 @@ pub fn verify_script<R: ScriptRules>(
 		};
 		let mut engine = Engine::<R>::with_stack_and_sig_context(&redeem_script, redeem_stack, sig_ctx);
 		let redeem_result = engine.execute()?;
+		total_cost = total_cost.saturating_add(engine.cpu_cost());
 
 		require_truthy_top(&redeem_result)?;
 	}
 
-	Ok(())
+	Ok(total_cost)
 }
 
 /// Checks that the stack is non-empty and the top element is truthy

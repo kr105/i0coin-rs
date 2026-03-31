@@ -16,6 +16,8 @@ pub struct MempoolEntry {
 	pub size: usize,
 	/// Fee rate in base units per byte (fee / size)
 	pub fee_rate: f64,
+	/// Priority fee rate for 3D fee market ordering (V2: from tx field, V1: derived)
+	pub priority_fee_rate: u64,
 	/// Monotonic instant when this entry was added (for elapsed/age calculations)
 	pub added_at: Instant,
 	/// Unix timestamp (seconds) when this entry was added (for RPC display)

@@ -80,6 +80,7 @@ pub struct Engine<'a, R: ScriptRules> {
 	script: &'a [u8],
 	pc: usize,
 	op_count: usize,
+	cpu_cost: u64,
 	/// Tracks nested IF/ELSE conditions for control flow
 	conditions: Vec<bool>,
 	/// Position of the last `OP_CODESEPARATOR`
@@ -99,6 +100,7 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			script,
 			pc: 0,
 			op_count: 0,
+			cpu_cost: 0,
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: None,
@@ -114,6 +116,7 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			script,
 			pc: 0,
 			op_count: 0,
+			cpu_cost: 0,
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: None,
@@ -129,6 +132,7 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			script,
 			pc: 0,
 			op_count: 0,
+			cpu_cost: 0,
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: Some(sig_ctx),
@@ -148,11 +152,17 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			script,
 			pc: 0,
 			op_count: 0,
+			cpu_cost: 0,
 			conditions: Vec::new(),
 			codesep_pos: 0,
 			sig_ctx: Some(sig_ctx),
 			_rules: std::marker::PhantomData,
 		}
+	}
+
+	/// Returns the total CPU cost accumulated during script execution
+	pub const fn cpu_cost(&self) -> u64 {
+		self.cpu_cost
 	}
 
 	/// Runs the script and returns the final stack
@@ -238,6 +248,12 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 				}
 				continue;
 			}
+
+			// Accumulate CPU cost for executed opcodes
+			let output_type = self.sig_ctx.as_ref().map_or(OutputType::Ecdsa, |ctx| ctx.output_type);
+			self.cpu_cost = self
+				.cpu_cost
+				.saturating_add(crate::script::cpu_cost::opcode_cost(byte, output_type));
 
 			self.execute_opcode(opcode, byte)?;
 
@@ -1174,7 +1190,7 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 	/// and the dummy element. Signatures must match keys in order. If `verify`
 	/// is true, returns an error on failure instead of pushing false.
 	/// `opcode_byte` is the raw opcode (0xae or 0xaf) for accurate error reporting
-	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)] // indices guarded by length checks
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects, clippy::too_many_lines)] // indices guarded by length checks; CPU cost tracking adds lines
 	fn op_checkmultisig(&mut self, verify: bool, opcode_byte: u8) -> Result<(), ScriptError> {
 		let sig_ctx = self.sig_ctx.as_ref().ok_or(ScriptError::CheckMultiSigFailed)?;
 		if sig_ctx.output_type == OutputType::Schnorr {
@@ -1188,6 +1204,14 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 
 		#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // validated 0..=20
 		let n_keys = n_keys as usize;
+
+		// CHECKMULTISIG CPU cost = ECDSA_SIG * n_keys. The main loop already
+		// counted one ECDSA_SIG for the opcode itself, add the remaining (n_keys - 1)
+		if n_keys > 1 {
+			self.cpu_cost = self.cpu_cost.saturating_add(
+				crate::script::cpu_cost::COST_ECDSA_SIG.saturating_mul((n_keys - 1) as u64),
+			);
+		}
 
 		self.require_stack(n_keys)?;
 		let mut keys = Vec::with_capacity(n_keys);
