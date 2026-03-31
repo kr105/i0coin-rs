@@ -117,7 +117,7 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 		.vout()
 		.iter()
 		.try_fold(0i64, |acc, out| acc.checked_add(out.value))
-		.unwrap_or(i64::MAX);
+		.context("coinbase output total overflow")?;
 
 	let subsidy = get_block_subsidy(height);
 	// Sanity cap: subsidy + 100 I0C fee margin. The real fee check happens

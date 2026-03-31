@@ -21,6 +21,7 @@ impl SubsidyPolicy for V2Subsidy {
 	}
 
 	fn max_money(&self) -> i64 {
-		i64::MAX
+		// No supply cap, but bounded by MAX_OUTPUT_VALUE for sanity
+		super::block_rules::MAX_OUTPUT_VALUE
 	}
 }

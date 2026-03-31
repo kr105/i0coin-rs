@@ -32,10 +32,13 @@ fn no_halving_ever() {
 }
 
 #[test]
-fn max_money_unbounded() {
+fn max_money_bounded_by_max_output_value() {
 	let policy = V2Subsidy;
-	// Tail emission has no supply cap
-	assert_eq!(policy.max_money(), i64::MAX);
+	// No supply cap, but bounded by MAX_OUTPUT_VALUE for sanity
+	assert_eq!(
+		policy.max_money(),
+		i0coin_consensus::consensus::v2::block_rules::MAX_OUTPUT_VALUE
+	);
 }
 
 #[test]

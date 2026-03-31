@@ -100,7 +100,13 @@ pub fn next_base_fees(current: &BaseFees, usage: &BlockUsage, limits: &Dimension
 /// Guarantees a minimum delta of 1 whenever usage differs from the
 /// target, preventing base fees from getting stuck at low values due
 /// to integer division flooring. Floor is `INITIAL_BASE_FEE` so fees
-/// never drop below the activation value
+/// never drop below the activation value.
+///
+/// When usage is below target and the fee is already at the floor,
+/// no adjustment is applied -- this prevents the fee from oscillating
+/// between `INITIAL_BASE_FEE` and `INITIAL_BASE_FEE + 1` under
+/// sustained low usage, which would make the fee market noisy without
+/// conveying useful price information
 #[allow(
 	clippy::cast_possible_truncation, // u128 -> u64: delta bounded by base_fee (u64)
 	clippy::arithmetic_side_effects, // u128 intermediates for overflow safety
@@ -114,6 +120,11 @@ fn adjust_one(base_fee: u64, usage: u64, max: u64) -> u64 {
 	let diff = usage.abs_diff(target);
 	if diff == 0 {
 		return base_fee;
+	}
+	// Already at floor and usage is below target -- no point adjusting
+	// downward since the floor will clamp it right back
+	if usage < target && base_fee <= INITIAL_BASE_FEE {
+		return INITIAL_BASE_FEE;
 	}
 	let delta = (base_fee as u128 * diff as u128 / (target as u128 * 8)) as u64;
 	// Guarantee minimum adjustment of 1 when usage differs from target

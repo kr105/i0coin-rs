@@ -47,8 +47,10 @@ impl SubsidyPolicy for ForkAwareSubsidy {
 	}
 
 	fn max_money(&self) -> i64 {
-		// Post-fork has no supply cap
-		i64::MAX
+		// V2 has no theoretical supply cap due to tail emission, but
+		// MAX_OUTPUT_VALUE provides a practical per-output bound that
+		// also serves as a sanity ceiling for total supply validation
+		crate::consensus::v2::block_rules::MAX_OUTPUT_VALUE
 	}
 }
 

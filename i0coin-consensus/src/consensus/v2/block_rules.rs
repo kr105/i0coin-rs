@@ -21,6 +21,15 @@ use super::subsidy::TAIL_EMISSION;
 /// Temporary maximum block size in bytes until ABLA (Phase 3)
 pub const MAX_BLOCK_SIZE: u64 = 1_000_000;
 
+/// Maximum value of a single transaction output in base units
+///
+/// V2 has no supply cap due to tail emission, but individual outputs are
+/// bounded to prevent UTXO-level overflow in downstream arithmetic (fee
+/// calculations, input sum checks). 1 billion coins (10^17 satoshis) is
+/// orders of magnitude above any realistic supply and fits safely in i64
+#[allow(clippy::arithmetic_side_effects)] // constant multiplication of known values
+pub const MAX_OUTPUT_VALUE: i64 = 1_000_000_000 * 100_000_000; // 10^17
+
 use super::difficulty::MAX_FUTURE_BLOCK_TIME;
 
 /// Maximum coinbase scriptSig length in bytes
@@ -190,6 +199,13 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 			warn!(value = output.value, "transaction output has negative value");
 			bail!("transaction output has negative value: {}", output.value);
 		}
+		if output.value > MAX_OUTPUT_VALUE {
+			warn!(value = output.value, "transaction output exceeds MAX_OUTPUT_VALUE");
+			bail!(
+				"transaction output value {} exceeds MAX_OUTPUT_VALUE",
+				output.value
+			);
+		}
 		// Reject unknown output types to prevent UTXO bloat from
 		// permanently unspendable outputs (only 0=ECDSA, 1=Schnorr are valid)
 		if crate::script::engine::OutputType::from_byte(output.output_type).is_none() {
@@ -201,8 +217,7 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 		}
 	}
 
-	// No per-output MAX_MONEY check -- v2 has no supply cap.
-	// Total output overflow is caught by checked_add below
+	// Total output overflow is caught by checked_add
 	let total: Option<i64> = tx.vout().iter().map(|o| o.value).try_fold(0i64, i64::checked_add);
 
 	if total.is_none() {

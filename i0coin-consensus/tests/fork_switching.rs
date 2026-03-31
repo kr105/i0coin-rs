@@ -114,8 +114,11 @@ fn subsidy_switches_at_fork_height() {
 	let post_fork_subsidy = profile.subsidy.block_subsidy(FORK_HEIGHT + 1000);
 	assert_eq!(post_fork_subsidy, TAIL_EMISSION);
 
-	// max_money is uncapped
-	assert_eq!(profile.subsidy.max_money(), i64::MAX);
+	// max_money bounded by MAX_OUTPUT_VALUE for sanity
+	assert_eq!(
+		profile.subsidy.max_money(),
+		i0coin_consensus::consensus::v2::block_rules::MAX_OUTPUT_VALUE
+	);
 }
 
 #[test]

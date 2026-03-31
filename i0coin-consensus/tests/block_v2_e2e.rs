@@ -440,3 +440,66 @@ fn v2_mtp_same_as_v1() {
 	let rules = V2BlockRules;
 	assert_eq!(rules.compute_median_time_past(&chain, 10), Some(600));
 }
+
+// ---------------------------------------------------------------------------
+// MAX_OUTPUT_VALUE tests (security audit fix #2)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reject_v2_output_exceeds_max_output_value() {
+	use i0coin_consensus::consensus::v2::block_rules::MAX_OUTPUT_VALUE;
+
+	let tx = Transaction::V2(V2Transaction {
+		version: 2,
+		max_fee_cpu: u32::MAX,
+		max_fee_storage: u32::MAX,
+		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
+		vin: vec![TxIn {
+			prev_output: OutPoint {
+				txid: Hash256::from_bytes([1u8; 32]),
+				index: 0,
+			},
+			script_sig: vec![0x00],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vout: vec![TxOut {
+			value: MAX_OUTPUT_VALUE + 1,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9],
+		}],
+		data_inputs: vec![],
+		locktime: 0,
+	});
+	let err = check_transaction(&tx).unwrap_err();
+	assert!(err.to_string().contains("MAX_OUTPUT_VALUE"), "{err}");
+}
+
+#[test]
+fn accept_v2_output_at_max_output_value() {
+	use i0coin_consensus::consensus::v2::block_rules::MAX_OUTPUT_VALUE;
+
+	let tx = Transaction::V2(V2Transaction {
+		version: 2,
+		max_fee_cpu: u32::MAX,
+		max_fee_storage: u32::MAX,
+		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
+		vin: vec![TxIn {
+			prev_output: OutPoint {
+				txid: Hash256::from_bytes([1u8; 32]),
+				index: 0,
+			},
+			script_sig: vec![0x00],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vout: vec![TxOut {
+			value: MAX_OUTPUT_VALUE,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9],
+		}],
+		data_inputs: vec![],
+		locktime: 0,
+	});
+	assert!(check_transaction(&tx).is_ok());
+}
