@@ -526,6 +526,7 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 	}
 	let miner = i0coin_core::miner::Miner::new(
 		Arc::clone(&node_manager),
+		Arc::clone(&chainstate),
 		Arc::clone(&profile),
 		params.clone(),
 		tip_watch_rx,

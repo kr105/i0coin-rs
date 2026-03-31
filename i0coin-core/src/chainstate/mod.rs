@@ -16,9 +16,11 @@ use crate::consensus::ConsensusProfile;
 use crate::consensus::fee::{
 	BaseFees, BlockUsage, DimensionLimits, compute_tx_fees, next_base_fees, validate_fee_caps,
 };
-use crate::types::block::Block;
+use crate::muhash::MuHash;
+use crate::types::block::{Block, BlockHeader};
 use crate::types::hash::{HASH_LEN, Hash256};
 use crate::types::transaction::{OutPoint, Transaction};
+use crate::types::utxo_commitment::serialize_utxo_leaf;
 
 use self::coin::Coin;
 use self::undo::{BlockUndo, TxUndo};
@@ -48,6 +50,24 @@ const TIP_KEY: &str = "tip";
 
 /// Key for the chain tip height in the META table
 const TIP_HEIGHT_KEY: &str = "tip_height";
+
+/// Key for the `MuHash` accumulator state in the META table (384 bytes)
+const MUHASH_STATE_KEY: &str = "muhash_state";
+
+/// Expected byte length of a serialized `MuHash` state (3072 bits)
+const MUHASH_STATE_LEN: usize = 384;
+
+/// Deserializes a `MuHash` state from a raw database value, validating length
+fn muhash_from_db(value: &[u8]) -> Result<MuHash> {
+	anyhow::ensure!(
+		value.len() == MUHASH_STATE_LEN,
+		"corrupted muhash_state: expected {MUHASH_STATE_LEN} bytes, got {}",
+		value.len()
+	);
+	let mut arr = [0u8; MUHASH_STATE_LEN];
+	arr.copy_from_slice(value);
+	Ok(MuHash::from_bytes(&arr))
+}
 
 /// Manages the UTXO set and block connection/disconnection
 ///
@@ -87,20 +107,61 @@ fn outpoint_to_key(outpoint: &OutPoint) -> [u8; 36] {
 	key
 }
 
+/// Returns true if a script is provably unspendable and should not enter the UTXO set
+///
+/// Excludes:
+/// - `OP_RETURN` outputs (0x6a prefix)
+/// - `OP_FALSE OP_RETURN` outputs (0x00 0x6a prefix)
+/// - Scripts exceeding the 10KB limit
+///
+/// These are filtered at both insertion and removal time so they never
+/// appear in the UTXO table or the UTXO commitment hash.
+///
+/// Note: other exotic unspendable patterns (e.g. `OP_FALSE` alone) are not
+/// filtered here -- only the two standard data-carrier forms above. This is
+/// intentional: non-standard scripts that happen to be unspendable are rare,
+/// and treating them as spendable is consensus-safe since all nodes agree
+const fn is_unspendable(script_pubkey: &[u8]) -> bool {
+	if script_pubkey.len() > 10_000 {
+		return true;
+	}
+	matches!(
+		script_pubkey,
+		[0x6a, ..]          // OP_RETURN ...
+		| [0x00, 0x6a, ..] // OP_FALSE OP_RETURN ...
+	)
+}
+
 /// Inserts transaction outputs into the UTXO table
+///
+/// Skips provably unspendable outputs (`OP_RETURN`, oversized scripts) so they
+/// never enter the UTXO set or the commitment hash
 fn insert_outputs(
 	utxo_table: &mut Table<&[u8; 36], &[u8]>,
+	muhash: &mut MuHash,
 	txid: &Hash256,
 	outputs: &[crate::types::transaction::TxOut],
 	height: u32,
 	is_coinbase: bool,
 ) -> Result<()> {
 	for (vout_idx, output) in outputs.iter().enumerate() {
+		if is_unspendable(&output.script_pubkey) {
+			continue;
+		}
 		let outpoint = OutPoint {
 			txid: *txid,
 			#[allow(clippy::cast_possible_truncation)] // vout index fits u32
 			index: vout_idx as u32,
 		};
+		let leaf = serialize_utxo_leaf(
+			txid.as_bytes(),
+			outpoint.index,
+			height,
+			is_coinbase,
+			output.value,
+			&output.script_pubkey,
+		);
+		muhash.insert(&leaf);
 		let coin = Coin {
 			tx_out: output.clone(),
 			height,
@@ -346,6 +407,14 @@ impl ChainState {
 		// Tracks (height, block_usage, base_fees) for post-fork blocks
 		let mut block_usages: Vec<(u32, BlockUsage, BaseFees)> = Vec::new();
 
+		let mut muhash = {
+			let meta_table = txn.open_table(META).context("open META for muhash read")?;
+			match meta_table.get(MUHASH_STATE_KEY)? {
+				Some(guard) => muhash_from_db(guard.value())?,
+				None => MuHash::new(),
+			}
+		};
+
 		{
 			let mut utxo_table = txn.open_table(UTXO_SET).context("failed to open utxos table")?;
 			let mut undo_table = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
@@ -375,9 +444,31 @@ impl ChainState {
 					))
 				};
 
+				// V1 blocks are not allowed at or after the fork height
+				if height >= self.profile.fork_height {
+					anyhow::ensure!(
+						matches!(block.header, BlockHeader::V2(_)),
+						"V1 block at height {height} is not allowed at or after fork height {}",
+						self.profile.fork_height
+					);
+				}
+
+				// Verify UTXO commitment for V2 blocks (pre-state: before this block's txs)
+				if let BlockHeader::V2(ref v2h) = block.header {
+					let computed = muhash.commitment();
+					anyhow::ensure!(
+						computed == v2h.hash_utxo_commitment,
+						"UTXO commitment mismatch at height {height}: \
+						 header={}, computed={}",
+						v2h.hash_utxo_commitment,
+						computed
+					);
+				}
+
 				let (block_undo, block_usage) = self.process_block(
 					&mut utxo_table,
 					&mut undo_table,
+					&mut muhash,
 					block,
 					height,
 					block_hash,
@@ -424,6 +515,9 @@ impl ChainState {
 			meta_table
 				.insert(TIP_HEIGHT_KEY, last_height.to_le_bytes().as_slice())
 				.context("failed to update chain tip height")?;
+			meta_table
+				.insert(MUHASH_STATE_KEY, muhash.to_bytes().as_slice())
+				.context("failed to update MuHash state")?;
 		}
 
 		let t_pre_commit = t_start.elapsed();
@@ -453,10 +547,12 @@ impl ChainState {
 	/// Returns the undo data for the block. The caller is responsible for
 	/// persisting the undo data and committing the transaction
 	#[allow(clippy::too_many_lines)] // sequential validation, splitting obscures the flow
+	#[allow(clippy::too_many_arguments)] // muhash threaded through from connect_blocks
 	fn process_block(
 		&self,
 		utxo_table: &mut Table<&[u8; 36], &[u8]>,
 		_undo_table: &mut Table<&[u8; HASH_LEN], (u16, u32, u32)>,
+		muhash: &mut MuHash,
 		block: &Block,
 		height: u32,
 		block_hash: &Hash256,
@@ -477,7 +573,7 @@ impl ChainState {
 			let txid = tx.txid();
 
 			if tx.is_coinbase() {
-				insert_outputs(utxo_table, &txid, tx.vout(), height, true)?;
+				insert_outputs(utxo_table, muhash, &txid, tx.vout(), height, true)?;
 				total_outputs = total_outputs.saturating_add(tx.vout().len());
 				for output in tx.vout() {
 					total_output_value = total_output_value.saturating_add(output.value);
@@ -516,6 +612,15 @@ impl ChainState {
 						.checked_add(coin.tx_out.value)
 						.ok_or_else(|| anyhow::anyhow!("input value sum overflow"))?;
 
+					let leaf = serialize_utxo_leaf(
+						input.prev_output.txid.as_bytes(),
+						input.prev_output.index,
+						coin.height,
+						coin.is_coinbase,
+						coin.tx_out.value,
+						&coin.tx_out.script_pubkey,
+					);
+					muhash.remove(&leaf);
 					tx_undo.spent_outputs.push(coin);
 					utxo_table.remove(&key).context("failed to remove spent utxo")?;
 				}
@@ -670,7 +775,7 @@ impl ChainState {
 					}
 				}
 
-				insert_outputs(utxo_table, &txid, tx.vout(), height, false)?;
+				insert_outputs(utxo_table, muhash, &txid, tx.vout(), height, false)?;
 				block_undo.tx_undos.push(tx_undo);
 			}
 		}
@@ -781,6 +886,14 @@ impl ChainState {
 			.begin_write()
 			.context("failed to begin write txn for disconnect_block")?;
 
+		let mut muhash = {
+			let meta_table = txn.open_table(META).context("open META for muhash in disconnect")?;
+			let guard = meta_table
+				.get(MUHASH_STATE_KEY)?
+				.ok_or_else(|| anyhow::anyhow!("missing muhash_state in META during disconnect"))?;
+			muhash_from_db(guard.value())?
+		};
+
 		{
 			let mut utxo_table = txn
 				.open_table(UTXO_SET)
@@ -790,8 +903,21 @@ impl ChainState {
 			for (tx_idx, tx) in block.transactions.iter().enumerate().rev() {
 				let txid = tx.txid();
 
-				// Remove outputs added by this tx
-				for (vout_idx, _output) in tx.vout().iter().enumerate() {
+				// Remove outputs added by this tx (skip unspendable, mirroring insert_outputs)
+				for (vout_idx, output) in tx.vout().iter().enumerate() {
+					if is_unspendable(&output.script_pubkey) {
+						continue;
+					}
+					#[allow(clippy::cast_possible_truncation)] // vout index fits u32
+					let leaf = serialize_utxo_leaf(
+						txid.as_bytes(),
+						vout_idx as u32,
+						height,
+						tx.is_coinbase(),
+						output.value,
+						&output.script_pubkey,
+					);
+					muhash.remove(&leaf);
 					let outpoint = OutPoint {
 						txid,
 						#[allow(clippy::cast_possible_truncation)] // vout index fits u32
@@ -821,6 +947,15 @@ impl ChainState {
 							.spent_outputs
 							.get(input_idx)
 							.ok_or_else(|| anyhow::anyhow!("missing spent output at input index {input_idx}"))?;
+						let leaf = serialize_utxo_leaf(
+							input.prev_output.txid.as_bytes(),
+							input.prev_output.index,
+							coin.height,
+							coin.is_coinbase,
+							coin.tx_out.value,
+							&coin.tx_out.script_pubkey,
+						);
+						muhash.insert(&leaf);
 						let key = outpoint_to_key(&input.prev_output);
 						let coin_bytes = coin.to_bytes();
 						utxo_table
@@ -862,6 +997,9 @@ impl ChainState {
 			meta_table
 				.insert(TIP_HEIGHT_KEY, prev_height.to_le_bytes().as_slice())
 				.context("failed to update chain tip height during disconnect")?;
+			meta_table
+				.insert(MUHASH_STATE_KEY, muhash.to_bytes().as_slice())
+				.context("failed to update MuHash state during disconnect")?;
 		}
 
 		txn.commit().context("failed to commit disconnect_block")?;
@@ -897,6 +1035,30 @@ impl ChainState {
 		}
 
 		Ok(())
+	}
+
+	/// Returns the UTXO set commitment for the current chain tip
+	///
+	/// Reads the `MuHash` accumulator state from the META table and computes
+	/// the 32-byte BLAKE3 commitment. This is the value that goes into
+	/// `hash_utxo_commitment` when assembling a new V2 block header.
+	///
+	/// Note: the read transaction is a snapshot -- concurrent `connect_block`
+	/// calls may advance the tip between when the caller checks the height
+	/// and when this returns. Callers (miner, RPC) should handle stale
+	/// commitments gracefully (the resulting block simply won't connect)
+	pub fn utxo_commitment(&self) -> Result<Hash256> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read transaction for UTXO commitment")?;
+		let table = txn
+			.open_table(META)
+			.context("failed to open META for UTXO commitment")?;
+		match table.get(MUHASH_STATE_KEY)? {
+			Some(guard) => Ok(muhash_from_db(guard.value())?.commitment()),
+			None => Ok(MuHash::new().commitment()),
+		}
 	}
 
 	/// Looks up a single UTXO by outpoint

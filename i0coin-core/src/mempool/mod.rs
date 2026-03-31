@@ -231,18 +231,18 @@ impl Mempool {
 				}
 				Transaction::V1(_) => {
 					// Derive priority_fee_rate from total fee / bandwidth for ordering
+					#[allow(clippy::arithmetic_side_effects)] // guarded by size > 0
 					if size > 0 { fee / size as u64 } else { 0 }
 				}
 			};
 
 			// Dust limit check (v2 only, v1 is a no-op)
-			self.profile
-				.block_rules
-				.check_transaction_context(&tx, &base_fees)?;
+			self.profile.block_rules.check_transaction_context(&tx, &base_fees)?;
 
 			pfr
 		} else {
 			// Pre-fork: derive from fee/size for ordering
+			#[allow(clippy::arithmetic_side_effects)] // guarded by size > 0
 			if size > 0 { fee / size as u64 } else { 0 }
 		};
 
@@ -303,7 +303,7 @@ impl Mempool {
 	fn resolve_spent_output(&self, input_idx: usize, outpoint: &OutPoint, chainstate: &ChainState) -> Result<TxOut> {
 		// Try chainstate first
 		if let Some(coin) = chainstate.get_utxo(outpoint)? {
-			return Ok(coin.tx_out.clone());
+			return Ok(coin.tx_out);
 		}
 
 		// Try mempool parent

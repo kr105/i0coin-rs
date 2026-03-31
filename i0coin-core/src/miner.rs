@@ -13,6 +13,7 @@ use std::time::Instant;
 use tokio::sync::{Notify, mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+use crate::chainstate::ChainState;
 use crate::consensus::v2::block_rules::encode_script_height;
 use crate::consensus::v2::hash::{V2Hasher, pow_base_hasher};
 use crate::consensus::v2::subsidy::TAIL_EMISSION;
@@ -359,7 +360,8 @@ pub fn grind_nonce(
 ///
 /// Creates a v2 coinbase transaction with tail emission reward and
 /// the specified height encoded in scriptSig. Computes the BLAKE3
-/// merkle root and builds a 256-byte V2 header
+/// merkle root and builds a 256-byte V2 header.
+/// `utxo_commitment` is the BLAKE3 Merkle root of the pre-state UTXO set
 pub fn assemble_v2_block(
 	height: u32,
 	prev_hash: Hash256,
@@ -367,6 +369,7 @@ pub fn assemble_v2_block(
 	bits: u32,
 	coinbase_script: &[u8],
 	coinbase_output_type: u8,
+	utxo_commitment: Hash256,
 ) -> Block {
 	// Build coinbase scriptSig with height encoding, padded to minimum 2 bytes
 	let mut script_sig = encode_script_height(height);
@@ -405,10 +408,10 @@ pub fn assemble_v2_block(
 		bits,
 		0, // nonce (will be set by grind_nonce)
 		height,
-		Hash256::ZERO, // hash_history_root
-		Hash256::ZERO, // hash_utxo_commitment
-		Hash256::ZERO, // hash_filter_root
-		0,             // signal_bits
+		Hash256::ZERO,   // hash_history_root
+		utxo_commitment, // hash_utxo_commitment
+		Hash256::ZERO,   // hash_filter_root
+		0,               // signal_bits
 	);
 
 	Block {
@@ -502,6 +505,7 @@ impl MinerHandle {
 /// download manager for connection and storage
 pub struct Miner {
 	node_manager: Arc<NodeManager>,
+	chainstate: Arc<ChainState>,
 	profile: Arc<ConsensusProfile>,
 	params: ConsensusParams,
 	tip_rx: watch::Receiver<u32>,
@@ -524,6 +528,7 @@ impl Miner {
 	#[allow(clippy::too_many_arguments)] // wiring struct, all params are distinct and required
 	pub fn new(
 		node_manager: Arc<NodeManager>,
+		chainstate: Arc<ChainState>,
 		profile: Arc<ConsensusProfile>,
 		params: ConsensusParams,
 		tip_rx: watch::Receiver<u32>,
@@ -534,6 +539,7 @@ impl Miner {
 	) -> Self {
 		Self {
 			node_manager,
+			chainstate,
 			profile,
 			params,
 			tip_rx,
@@ -621,6 +627,18 @@ impl Miner {
 				}
 			};
 
+			// Compute UTXO set commitment (pre-state for the new block).
+			// This is a snapshot read -- if the tip changes between here and
+			// block submission, the commitment will be stale and the block
+			// won't connect. The tip_rx.changed() select below handles that
+			let utxo_commitment = match self.chainstate.utxo_commitment() {
+				Ok(c) => c,
+				Err(e) => {
+					error!(error = %e, "failed to compute UTXO commitment");
+					continue;
+				}
+			};
+
 			let mut block = assemble_v2_block(
 				new_height,
 				tip_hash,
@@ -628,6 +646,7 @@ impl Miner {
 				bits,
 				&self.coinbase_script,
 				self.coinbase_output_type,
+				utxo_commitment,
 			);
 
 			let target = {

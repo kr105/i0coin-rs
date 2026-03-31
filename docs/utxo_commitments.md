@@ -11,10 +11,11 @@ Unlike BCH's CHIP-2021-07 which places commitments in the coinbase transaction, 
 ## UTXO set definition
 
 The UTXO set for block N contains all transaction outputs that are unspent before processing block N, excluding:
-- Outputs with `script_pubkey` starting with `OP_RETURN` (0x6A) -- provably unspendable
+- Outputs with `script_pubkey` starting with `OP_RETURN` (0x6a) -- provably unspendable
+- Outputs with `script_pubkey` starting with `OP_FALSE OP_RETURN` (0x00 0x6a) -- data carrier
 - Outputs with `script_pubkey` longer than 10,000 bytes -- exceeds script size limit
 
-Each UTXO is serialized as:
+Each UTXO is serialized in canonical leaf format:
 
 | Field | Bytes | Description |
 |-------|-------|-------------|
@@ -27,19 +28,26 @@ Each UTXO is serialized as:
 
 ## Commitment hash
 
-The commitment is computed as a BLAKE3 Merkle root over the sorted serialized UTXOs. The UTXOs are sorted by (txid, output_index) in lexicographic order to ensure a canonical ordering.
+The commitment uses MuHash3072, a multiplicative hash accumulator over the group (Z/pZ)* where p = 2^3072 - 1103717 (same prime as Bitcoin Core's MuHash).
 
-An alternative is using an EC Multiset accumulator (as in BCH's proposal), which allows O(1) add/remove and is order-independent. The tradeoff:
+Each serialized UTXO leaf is mapped to a group element via BLAKE3-XOF (384-byte extended output interpreted as a little-endian integer mod p). The accumulator state is the product of all elements. The 32-byte commitment stored in the header is `blake3(state_bytes)`, compressing the 384-byte internal state.
 
-| Property | Sorted Merkle tree | EC Multiset |
-|----------|-------------------|-------------|
-| Proof of inclusion | Yes (Merkle proof) | No |
-| Order independence | No (requires sort) | Yes |
-| Incremental update | O(log n) per UTXO | O(1) per UTXO |
-| Hash function | BLAKE3 | EC point operations on secp256k1 |
-| Proof of non-inclusion | Yes (with sorted leaves) | No |
+Properties:
+- **O(1) per add/remove**: one 3072-bit modular multiplication per UTXO change
+- **Order-independent**: multiplication is commutative, so insertion order does not matter
+- **Incrementally reversible**: removing a UTXO multiplies by its modular inverse
 
-The sorted Merkle tree is preferred because it supports inclusion proofs -- a light client can verify that a specific UTXO exists (or does not exist) without downloading the entire set. EC Multisets cannot prove individual membership.
+This replaces the earlier sorted Merkle tree design. The tradeoff:
+
+| Property | MuHash | Sorted Merkle tree |
+|----------|--------|-------------------|
+| Update cost | O(1) per UTXO | O(log n) per UTXO |
+| Storage overhead | 384 bytes (accumulator state) | ~2N * 32 bytes (tree nodes) |
+| Order independence | Yes (commutative) | No (requires canonical sort) |
+| Proof of inclusion | No | Yes |
+| Implementation complexity | Low (~300 lines) | Medium-high |
+
+MuHash was chosen because the UTXO set commitment primarily serves fast sync validation (verifying a complete UTXO snapshot), not individual UTXO proofs. For fast sync, the full set is downloaded and the commitment is recomputed -- individual inclusion proofs are not needed.
 
 ## Fast sync protocol
 
@@ -48,26 +56,22 @@ New nodes can sync to the current chain state without processing the full block 
 1. **Download headers** -- Verify PoW and header chain from genesis (lightweight, ~256 bytes per block)
 2. **Choose a snapshot height** -- Pick a recent height with sufficient confirmations
 3. **Download UTXO snapshot** -- Request the serialized UTXO set from peers
-4. **Validate commitment** -- Compute the Merkle root of the downloaded set and verify it matches `hash_utxo_commitment` in the header at the snapshot height
+4. **Validate commitment** -- Compute the MuHash of the downloaded set (insert each UTXO) and verify the commitment matches `hash_utxo_commitment` in the header at the snapshot height
 5. **Process remaining blocks** -- Apply blocks from the snapshot height to the tip normally
-
-The snapshot can be distributed in fragments (similar to torrents) for parallel download and resumability. Each fragment's Merkle subtree root can be verified independently.
 
 ## Trust model
 
-Because the UTXO commitment is in the header and validated by consensus, fast sync is fully trustless: the commitment is backed by the same PoW that secures the chain. A malicious peer cannot serve a fake UTXO set because its Merkle root would not match the header committed to by the longest chain.
-
-This is strictly stronger than BCH's current approach where commitment hashes are hardcoded in the node software and verified against a trusted release.
+Because the UTXO commitment is in the header and validated by consensus, fast sync is fully trustless: the commitment is backed by the same PoW that secures the chain. A malicious peer cannot serve a fake UTXO set because its MuHash commitment would not match the header committed to by the longest chain.
 
 ## Implementation notes
 
-- The UTXO commitment is computed incrementally during `connect_block`: add new outputs, remove spent outputs, recompute the Merkle root
-- For the sorted Merkle tree, a balanced tree over the sorted entries can be maintained as an index alongside the UTXO database
-- The `hash_utxo_commitment` in the header commits to the pre-state (before the block's transactions), matching BCH's convention
-- During reorgs, the UTXO set is restored via undo data (already implemented in v1), and the commitment is recomputed
+- The MuHash state (384 bytes) is persisted in the chainstate META table under key `muhash_state`
+- During `connect_block`: spent outputs are removed from the accumulator, new outputs are inserted
+- During `disconnect_block`: the operations are reversed (removed outputs are re-inserted, added outputs are removed)
+- The state update is atomic with the UTXO table changes (same redb write transaction)
+- `utxo_commitment()` reads the persisted state and returns `blake3(state_bytes)`
 
 ## References
 
-- Josh Green, "CHIP 2021-07 UTXO Fastsync" (2021). BCH proposal for P2P UTXO snapshot distribution. https://bitcoincashresearch.org/t/chip-2021-07-utxo-fastsync/502
-- Tomas van der Wansem, EC Multiset specification for UTXO commitments
-- Bitcoin Verde, reference implementation in Java
+- Pieter Wuille, "MuHash", Bitcoin Core PR #19055. Multiplicative hash for UTXO set integrity
+- Josh Green, "CHIP 2021-07 UTXO Fastsync" (2021). BCH proposal for P2P UTXO snapshot distribution

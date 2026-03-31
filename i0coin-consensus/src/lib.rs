@@ -3,5 +3,6 @@
 pub mod auxpow;
 pub mod codec;
 pub mod consensus;
+pub mod muhash;
 pub mod script;
 pub mod types;

@@ -386,6 +386,7 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 	// Spawn miner (disabled by default)
 	let miner = i0coin_core::miner::Miner::new(
 		Arc::clone(&node_manager),
+		Arc::clone(&chainstate),
 		Arc::clone(&profile),
 		params.clone(),
 		tip_watch_rx,
