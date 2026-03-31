@@ -15,7 +15,7 @@ use crate::consensus::{BlockRules, ChainLookup};
 use crate::types::block::{Block, HEADER_SIZE};
 use crate::types::transaction::{OutPoint, Transaction};
 
-use super::subsidy::{MAX_MONEY, get_block_subsidy};
+use super::subsidy::{COIN, MAX_MONEY, get_block_subsidy};
 
 /// Maximum block weight (4 million weight units)
 pub const MAX_BLOCK_WEIGHT: u64 = 4_000_000;
@@ -87,8 +87,10 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 	}
 
 	// BIP34: version >= 2 after activation height
-	// BIP34_HEIGHT is u32::MAX (not yet activated), so this is effectively disabled
-	if height == BIP34_HEIGHT && block.header.version() < 2 {
+	// BIP34_HEIGHT is u32::MAX (not yet activated), so this is effectively disabled.
+	// Using >= so the rule applies to all blocks once activated, not just the exact height
+	#[allow(clippy::absurd_extreme_comparisons)] // BIP34_HEIGHT is u32::MAX deliberately
+	if height >= BIP34_HEIGHT && block.header.version() < 2 {
 		warn!(
 			height,
 			version = block.header.version(),
@@ -101,7 +103,8 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 	}
 
 	// BIP34: coinbase scriptSig must start with serialized block height
-	if height == BIP34_HEIGHT {
+	#[allow(clippy::absurd_extreme_comparisons)] // BIP34_HEIGHT is u32::MAX deliberately
+	if height >= BIP34_HEIGHT {
 		#[allow(clippy::indexing_slicing)] // transactions non-empty (BIP34 height guarantees coinbase exists)
 		let coinbase = &block.transactions[0];
 		check_bip34_height(coinbase, height)?;
@@ -117,8 +120,10 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 		.unwrap_or(i64::MAX);
 
 	let subsidy = get_block_subsidy(height);
-	// subsidy + MAX_MONEY is the theoretical maximum (subsidy + all possible fees)
-	let sanity_cap = subsidy.saturating_add(MAX_MONEY);
+	// Sanity cap: subsidy + 100 I0C fee margin. The real fee check happens
+	// in connect_block against actual UTXO inputs. This cap catches obvious
+	// inflation bugs without being so loose it misses them
+	let sanity_cap = subsidy.saturating_add(100 * COIN);
 	if coinbase_total > sanity_cap {
 		warn!(
 			coinbase_total,

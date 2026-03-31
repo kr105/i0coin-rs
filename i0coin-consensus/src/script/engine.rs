@@ -8,7 +8,10 @@ use super::ScriptError;
 use super::opcodes::Opcode;
 use super::rules::ScriptRules;
 use super::schnorr::{check_schnorr_pubkey_encoding, check_schnorr_signature_encoding, verify_schnorr};
-use super::signature::{check_low_s, check_signature_encoding, find_and_delete, signature_hash, verify_ecdsa};
+use super::signature::{
+	check_data_low_s, check_data_signature_encoding, check_low_s, check_pubkey_encoding, check_signature_encoding,
+	find_and_delete, signature_hash, verify_ecdsa,
+};
 use crate::types::hash::Hash256;
 use crate::types::transaction::Transaction;
 
@@ -653,6 +656,11 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 				Ok(())
 			}
 			Opcode::OpSha1 => {
+				// SHA-1 is broken for collision resistance (SHAttered, 2017).
+				// V2 disables it to prevent scripts from relying on it
+				if R::DISABLE_SHA1 {
+					return Err(ScriptError::DisabledOpcode(0xa7));
+				}
 				let data = self.pop()?;
 				self.stack.push(Sha1::digest(&data).to_vec());
 				Ok(())
@@ -1058,6 +1066,9 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 		if R::LOW_S {
 			check_low_s(sig)?;
 		}
+		if R::STRICT_PUBKEY {
+			check_pubkey_encoding(pubkey)?;
+		}
 		let hash_type = sig[sig.len() - 1];
 
 		let sighash = if let Some(ctx) = sig_ctx.sighash_ctx {
@@ -1151,12 +1162,26 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			.ok_or(ScriptError::CheckDataSigFailed)?
 			.output_type;
 
+		// Enforce pubkey encoding under strict rules
+		if R::STRICT_PUBKEY && output_type == OutputType::Ecdsa {
+			check_pubkey_encoding(&pubkey)?;
+		}
+
 		// Safe: msg.len() == 32 checked above
 		let msg_bytes: [u8; 32] = msg.try_into().map_err(|_| ScriptError::CheckDataSigFailed)?;
 		let msg_hash = Hash256::from_bytes(msg_bytes);
 
 		let valid = match output_type {
 			OutputType::Ecdsa => {
+				// Enforce same DER/low-S rules as OP_CHECKSIG for consistency.
+				// Data signatures have no hashtype byte, so use the dedicated
+				// data-signature variants of the encoding checks
+				if R::STRICT_DER {
+					check_data_signature_encoding(&sig)?;
+				}
+				if R::LOW_S {
+					check_data_low_s(&sig)?;
+				}
 				// verify_ecdsa expects DER + hashtype byte at end (strips it).
 				// Append dummy 0x00 to reuse existing verification logic
 				let mut sig_with_ht = sig;
@@ -1208,9 +1233,9 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 		// CHECKMULTISIG CPU cost = ECDSA_SIG * n_keys. The main loop already
 		// counted one ECDSA_SIG for the opcode itself, add the remaining (n_keys - 1)
 		if n_keys > 1 {
-			self.cpu_cost = self.cpu_cost.saturating_add(
-				crate::script::cpu_cost::COST_ECDSA_SIG.saturating_mul((n_keys - 1) as u64),
-			);
+			self.cpu_cost = self
+				.cpu_cost
+				.saturating_add(crate::script::cpu_cost::COST_ECDSA_SIG.saturating_mul((n_keys - 1) as u64));
 		}
 
 		self.require_stack(n_keys)?;

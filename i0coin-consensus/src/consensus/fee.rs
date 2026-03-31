@@ -132,7 +132,13 @@ fn adjust_one(base_fee: u64, usage: u64, max: u64) -> u64 {
 /// `storage`: max(0, outputs - inputs).
 /// `cpu`: total CPU cost from script execution.
 /// `priority_fee_rate`: from V2 tx field (or derived for V1)
-pub const fn compute_tx_fees(bandwidth: u64, storage: u64, cpu: u64, priority_fee_rate: u32, base: &BaseFees) -> TxFees {
+pub const fn compute_tx_fees(
+	bandwidth: u64,
+	storage: u64,
+	cpu: u64,
+	priority_fee_rate: u32,
+	base: &BaseFees,
+) -> TxFees {
 	let fee_burn = bandwidth
 		.saturating_mul(base.bandwidth)
 		.saturating_add(storage.saturating_mul(base.storage))

@@ -429,13 +429,113 @@ pub fn check_signature_encoding(sig: &[u8]) -> Result<(), ScriptError> {
 	Ok(())
 }
 
+/// Validates strict DER encoding for a data signature (no hashtype byte)
+///
+/// Same structure as [`check_signature_encoding`] but the signature has no
+/// trailing hashtype byte. Used by `OP_CHECKDATASIG`
+// DER validation with indices guarded by length checks
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+pub fn check_data_signature_encoding(sig: &[u8]) -> Result<(), ScriptError> {
+	if sig.is_empty() {
+		return Ok(());
+	}
+
+	// Minimum DER sig: 0x30 len 0x02 r_len r 0x02 s_len s = 8 bytes
+	// Maximum DER sig: 0x30 len 0x02 0x21 (33 bytes R) 0x02 0x21 (33 bytes S) = 72 bytes
+	if sig.len() < 8 || sig.len() > 72 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	if sig[0] != 0x30 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	// total_len must equal sig.len() - 2 (0x30, len byte, no hashtype)
+	let total_len = sig[1] as usize;
+	if total_len != sig.len() - 2 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	// R integer
+	if sig[2] != 0x02 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+	let r_len = sig[3] as usize;
+	if r_len == 0 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	if sig[4] & 0x80 != 0 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	if r_len > 1 && sig[4] == 0x00 && sig[5] & 0x80 == 0 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	// S integer marker
+	let s_marker_pos = 4 + r_len;
+	if s_marker_pos >= sig.len() || sig[s_marker_pos] != 0x02 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	let s_len_pos = s_marker_pos + 1;
+	if s_len_pos >= sig.len() {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+	let s_len = sig[s_len_pos] as usize;
+	if s_len == 0 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	let s_start = s_len_pos + 1;
+	if s_start >= sig.len() {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	if sig[s_start] & 0x80 != 0 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	if s_len > 1 && sig[s_start] == 0x00 && s_start + 1 < sig.len() && sig[s_start + 1] & 0x80 == 0 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	// r_len + s_len + 6 must equal sig.len() (no hashtype byte)
+	if r_len + s_len + 6 != sig.len() {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	Ok(())
+}
+
+/// Checks low-S for a data signature (no hashtype byte)
+///
+/// Same logic as [`check_low_s`] but expects pure DER without a trailing
+/// hashtype byte. Used by `OP_CHECKDATASIG`
+// Byte-level DER extraction with indices guarded by the structure validated
+// by check_data_signature_encoding (caller is expected to validate first)
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+pub fn check_data_low_s(sig: &[u8]) -> Result<(), ScriptError> {
+	check_low_s_inner(sig)
+}
+
 /// Checks that the S value in a DER-encoded signature is low (BIP62 rule 5)
 ///
-/// The S value must be <= secp256k1 order / 2. An empty signature is valid
+/// The S value must be <= secp256k1 order / 2. An empty signature is valid.
+/// Works for both transaction signatures (with hashtype) and data signatures
+/// (without hashtype) because S extraction only depends on the DER structure
 // Byte-level DER extraction with indices guarded by the structure validated
 // by check_signature_encoding (caller is expected to validate first)
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub fn check_low_s(sig: &[u8]) -> Result<(), ScriptError> {
+	check_low_s_inner(sig)
+}
+
+/// Shared low-S check implementation for both transaction and data signatures
+// Byte-level DER extraction with indices guarded by the DER structure
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+fn check_low_s_inner(sig: &[u8]) -> Result<(), ScriptError> {
 	// Half of the secp256k1 group order
 	const HALF_ORDER: [u8; 32] = [
 		0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x5D, 0x57,

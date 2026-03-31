@@ -109,10 +109,10 @@ fn checkdatasig_ecdsa_valid() {
 	// Sign the 32-byte hash directly
 	let sig: k256::ecdsa::Signature = sk.sign_prehash(msg_hash_bytes).unwrap();
 	let sig = sig.normalize_s().unwrap_or(sig);
-	let mut der_sig = sig.to_der().to_bytes().to_vec();
-	der_sig.push(0x00); // dummy hashtype byte for verify_ecdsa compatibility
+	let der_sig = sig.to_der().to_bytes().to_vec();
 
 	// Build script: <sig> <msg_hash> <pubkey> OP_CHECKDATASIG
+	// Push pure DER (no hashtype byte) -- the engine adds the dummy internally
 	let mut script = Vec::new();
 	push_script_data(&mut script, &der_sig);
 	push_script_data(&mut script, msg_hash_bytes);
@@ -221,10 +221,10 @@ fn checkdatasig_wrong_key_nullfail_v2() {
 
 	let sig: k256::ecdsa::Signature = sk_a.sign_prehash(msg_hash_bytes).unwrap();
 	let sig = sig.normalize_s().unwrap_or(sig);
-	let mut der_sig = sig.to_der().to_bytes().to_vec();
-	der_sig.push(0x00); // dummy hashtype
+	let der_sig = sig.to_der().to_bytes().to_vec();
 
 	// Build script: <sig_A> <msg_hash> <pubkey_B> OP_CHECKDATASIG
+	// Push pure DER (no hashtype byte)
 	let mut script = Vec::new();
 	push_script_data(&mut script, &der_sig);
 	push_script_data(&mut script, msg_hash_bytes);
@@ -372,10 +372,10 @@ fn checkdatasig_cat_blake3_composition() {
 	// Sign the expected hash
 	let sig: k256::ecdsa::Signature = sk.sign_prehash(msg_hash_bytes).unwrap();
 	let sig = sig.normalize_s().unwrap_or(sig);
-	let mut der_sig = sig.to_der().to_bytes().to_vec();
-	der_sig.push(0x00); // dummy hashtype
+	let der_sig = sig.to_der().to_bytes().to_vec();
 
 	// Build script: <sig> <half1> <half2> OP_CAT OP_BLAKE3 <pubkey> OP_CHECKDATASIG
+	// Push pure DER (no hashtype byte)
 	let mut script = Vec::new();
 	push_script_data(&mut script, &der_sig);
 	push_script_data(&mut script, half1);
@@ -414,10 +414,10 @@ fn checkdatasigverify_valid_passes() {
 
 	let sig: k256::ecdsa::Signature = sk.sign_prehash(msg_hash_bytes).unwrap();
 	let sig = sig.normalize_s().unwrap_or(sig);
-	let mut der_sig = sig.to_der().to_bytes().to_vec();
-	der_sig.push(0x00); // dummy hashtype
+	let der_sig = sig.to_der().to_bytes().to_vec();
 
 	// Build script: <sig> <msg_hash> <pubkey> OP_CHECKDATASIGVERIFY OP_1
+	// Push pure DER (no hashtype byte)
 	let mut script = Vec::new();
 	push_script_data(&mut script, &der_sig);
 	push_script_data(&mut script, msg_hash_bytes);

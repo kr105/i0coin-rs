@@ -347,8 +347,8 @@ fn checkdatasig_ecdsa_one_byte_sig_nullfail() {
 	// 1-byte sig: clearly not valid DER
 	let script = checkdatasig_script(&[0x30], &msg, &pk);
 	let err = exec_checkdatasig(&script, OutputType::Ecdsa).unwrap_err();
-	// Non-empty invalid sig under V2Rules -> NullFailViolation
-	assert_eq!(err, ScriptError::NullFailViolation);
+	// V2Rules enforces STRICT_DER on CHECKDATASIG, rejects before verification
+	assert_eq!(err, ScriptError::InvalidSignatureEncoding);
 }
 
 #[test]
@@ -357,7 +357,8 @@ fn checkdatasig_ecdsa_all_zeros_sig_nullfail() {
 	let msg = [0xab; 32];
 	let script = checkdatasig_script(&[0x00; 72], &msg, &pk);
 	let err = exec_checkdatasig(&script, OutputType::Ecdsa).unwrap_err();
-	assert_eq!(err, ScriptError::NullFailViolation);
+	// V2Rules enforces STRICT_DER on CHECKDATASIG, rejects malformed DER
+	assert_eq!(err, ScriptError::InvalidSignatureEncoding);
 }
 
 #[test]
@@ -384,18 +385,19 @@ fn checkdatasig_schnorr_65_byte_sig_nullfail() {
 fn checkdatasig_ecdsa_valid_der_length_garbage_content() {
 	let (_, pk) = common::gen_keypair(&[0x50; 32]);
 	let msg = [0xab; 32];
-	// Craft something that looks like DER header but has garbage
-	// 0x30 <total_len> 0x02 <r_len> <r_bytes...> 0x02 <s_len> <s_bytes...>
+	// Craft something that looks like DER header but has garbage.
+	// R starts with 0xde which has high bit set (negative) -> STRICT_DER rejects
 	let mut fake_der = vec![0x30, 0x44]; // total length 68
 	fake_der.push(0x02); // integer tag
 	fake_der.push(0x20); // r length 32
-	fake_der.extend_from_slice(&[0xde; 32]); // garbage r
+	fake_der.extend_from_slice(&[0xde; 32]); // garbage r (high bit set = negative)
 	fake_der.push(0x02); // integer tag
 	fake_der.push(0x20); // s length 32
 	fake_der.extend_from_slice(&[0xad; 32]); // garbage s
 	let script = checkdatasig_script(&fake_der, &msg, &pk);
 	let err = exec_checkdatasig(&script, OutputType::Ecdsa).unwrap_err();
-	assert_eq!(err, ScriptError::NullFailViolation);
+	// V2Rules enforces STRICT_DER on CHECKDATASIG, R has high bit set
+	assert_eq!(err, ScriptError::InvalidSignatureEncoding);
 }
 
 // ===========================================================================
@@ -404,14 +406,15 @@ fn checkdatasig_ecdsa_valid_der_length_garbage_content() {
 
 #[test]
 fn checkdatasig_nonempty_invalid_sig_never_pushes_false() {
-	// Under V2Rules (NULLFAIL=true), a non-empty sig that fails verification
-	// must error, never silently push false
+	// Under V2Rules, STRICT_DER is enforced on CHECKDATASIG.
+	// A non-empty sig with invalid DER encoding is rejected at the encoding
+	// check level, before reaching verification or NULLFAIL
 	let (_, pk) = common::gen_keypair(&[0x50; 32]);
 	let msg = [0xcc; 32];
-	// Random garbage sig
+	// Random garbage sig -- not valid DER
 	let script = checkdatasig_script(&[0x42; 40], &msg, &pk);
 	let err = exec_checkdatasig(&script, OutputType::Ecdsa).unwrap_err();
-	assert_eq!(err, ScriptError::NullFailViolation);
+	assert_eq!(err, ScriptError::InvalidSignatureEncoding);
 }
 
 // ===========================================================================
@@ -1028,6 +1031,6 @@ fn checkdatasig_empty_pubkey_nullfail() {
 	let msg = [0xab; 32];
 	let script = checkdatasig_script(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01], &msg, &[]);
 	let err = exec_checkdatasig(&script, OutputType::Ecdsa).unwrap_err();
-	// Non-empty sig that fails -> NullFailViolation
-	assert_eq!(err, ScriptError::NullFailViolation);
+	// V2Rules enforces STRICT_PUBKEY on CHECKDATASIG, empty pubkey is rejected
+	assert_eq!(err, ScriptError::InvalidPubKey);
 }

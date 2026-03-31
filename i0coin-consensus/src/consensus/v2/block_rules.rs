@@ -98,10 +98,12 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 		.try_fold(0i64, |acc, out| acc.checked_add(out.value))
 		.context("coinbase output total overflow")?;
 
-	// Allow subsidy + 1000 I0C as sanity cap (arbitrary generous margin).
+	// Sanity cap: subsidy + 10 I0C fee margin. The real fee check happens
+	// in connect_block against actual UTXO inputs. Tight cap catches obvious
+	// inflation bugs without blocking legitimate high-fee blocks
 	// saturating_add prevents overflow; constant multiplication is bounded
 	#[allow(clippy::arithmetic_side_effects)]
-	let sanity_cap = TAIL_EMISSION.saturating_add(1000 * 100_000_000);
+	let sanity_cap = TAIL_EMISSION.saturating_add(10 * 100_000_000);
 	if coinbase_total > sanity_cap {
 		warn!(coinbase_total, sanity_cap, "coinbase output exceeds sanity cap");
 		bail!("coinbase total {coinbase_total} exceeds sanity cap {sanity_cap}");
@@ -166,6 +168,13 @@ fn block_serialized_size(block: &Block) -> u64 {
 
 /// Validates a v2 transaction against context-free consensus rules
 pub fn check_transaction(tx: &Transaction) -> Result<()> {
+	// Post-fork consensus only allows version 1 and 2
+	let version = tx.version();
+	if version != 1 && version != 2 {
+		warn!(version, "invalid transaction version post-fork");
+		bail!("invalid transaction version {version}: only 1 and 2 are allowed post-fork");
+	}
+
 	if tx.vin().is_empty() {
 		warn!("transaction has no inputs");
 		bail!("transaction has no inputs");
@@ -180,6 +189,15 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 		if output.value < 0 {
 			warn!(value = output.value, "transaction output has negative value");
 			bail!("transaction output has negative value: {}", output.value);
+		}
+		// Reject unknown output types to prevent UTXO bloat from
+		// permanently unspendable outputs (only 0=ECDSA, 1=Schnorr are valid)
+		if crate::script::engine::OutputType::from_byte(output.output_type).is_none() {
+			warn!(
+				output_type = output.output_type,
+				"unknown output_type in transaction output"
+			);
+			bail!("unknown output_type {} in transaction output", output.output_type);
 		}
 	}
 

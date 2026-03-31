@@ -42,6 +42,11 @@ pub trait ScriptRules {
 	/// P2SH redeem script inherits the UTXO's `output_type` and `sighash_ctx`
 	/// When false, P2SH always uses ECDSA + legacy sighash (v1 behavior)
 	const P2SH_INHERITS_OUTPUT_TYPE: bool;
+	/// Require strict public key encoding (compressed or uncompressed with correct prefix/length)
+	const STRICT_PUBKEY: bool;
+	/// Disable `OP_SHA1` (0xa7) -- SHA-1 is broken for collision resistance.
+	/// When true, `OP_SHA1` is treated as a disabled opcode
+	const DISABLE_SHA1: bool;
 	/// Enable reactivated opcodes (CAT, SPLIT, AND, OR, XOR, MUL, DIV, MOD, NUM2BIN, BIN2NUM)
 	/// and native V2 opcodes (REVERSEBYTES, SIGHASH, CHECKDATASIG, CHECKDATASIGVERIFY)
 	const REACTIVATED_OPCODES: bool;
@@ -62,6 +67,8 @@ impl ScriptRules for V1Rules {
 	const P2SH_HASH_OPCODE: u8 = 0xa9;
 	const P2SH_HASH_LEN: usize = 20;
 	const P2SH_INHERITS_OUTPUT_TYPE: bool = false;
+	const STRICT_PUBKEY: bool = false;
+	const DISABLE_SHA1: bool = false;
 	const REACTIVATED_OPCODES: bool = false;
 }
 
@@ -80,6 +87,8 @@ impl ScriptRules for V2Rules {
 	const P2SH_HASH_OPCODE: u8 = Opcode::OP_BLAKE3;
 	const P2SH_HASH_LEN: usize = 32;
 	const P2SH_INHERITS_OUTPUT_TYPE: bool = true;
+	const STRICT_PUBKEY: bool = true;
+	const DISABLE_SHA1: bool = true;
 	const REACTIVATED_OPCODES: bool = true;
 }
 
