@@ -65,8 +65,14 @@ fn v2_coinbase(height: u32, value: i64) -> Transaction {
 	)
 }
 
-/// Assembles a V2 block with the given UTXO commitment
-fn make_v2_block(height: u32, prev_hash: Hash256, utxo_commitment: Hash256, coinbase_value: i64) -> Block {
+/// Assembles a V2 block with the given UTXO commitment and BMF history root
+fn make_v2_block(
+	height: u32,
+	prev_hash: Hash256,
+	utxo_commitment: Hash256,
+	history_root: Hash256,
+	coinbase_value: i64,
+) -> Block {
 	let coinbase = v2_coinbase(height, coinbase_value);
 	let txids = vec![coinbase.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
@@ -79,7 +85,7 @@ fn make_v2_block(height: u32, prev_hash: Hash256, utxo_commitment: Hash256, coin
 		0x2100_ffff,
 		0,
 		height,
-		Hash256::ZERO, // hash_history_root
+		history_root, // hash_history_root
 		utxo_commitment,
 		Hash256::ZERO, // hash_filter_root
 		0,
@@ -118,7 +124,13 @@ fn first_block_with_correct_commitment_accepted() {
 	let (_dir, cs) = open_v2_chainstate();
 
 	// First block: UTXO set is empty, commitment should be MuHash identity
-	let block = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash = block_hash(&block);
 	cs.connect_block(&block, 1, &hash).unwrap();
 
@@ -131,7 +143,7 @@ fn first_block_with_wrong_commitment_rejected() {
 
 	// Use a non-zero commitment for an empty UTXO set
 	let wrong = Hash256::from_bytes([0xFF; 32]);
-	let block = make_v2_block(1, Hash256::ZERO, wrong, TAIL_EMISSION);
+	let block = make_v2_block(1, Hash256::ZERO, wrong, cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash = block_hash(&block);
 	let result = cs.connect_block(&block, 1, &hash);
 
@@ -148,7 +160,13 @@ fn second_block_commits_to_first_blocks_outputs() {
 	let (_dir, cs) = open_v2_chainstate();
 
 	// Block 1: empty UTXO set -> MuHash identity commitment
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block1 = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 
@@ -161,7 +179,7 @@ fn second_block_commits_to_first_blocks_outputs() {
 	);
 
 	// Block 2: must use the commitment computed from the UTXO set after block 1
-	let block2 = make_v2_block(2, hash1, commitment, TAIL_EMISSION);
+	let block2 = make_v2_block(2, hash1, commitment, cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash2 = block_hash(&block2);
 	cs.connect_block(&block2, 2, &hash2).unwrap();
 
@@ -173,12 +191,18 @@ fn second_block_with_stale_commitment_rejected() {
 	let (_dir, cs) = open_v2_chainstate();
 
 	// Block 1
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block1 = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 
 	// Block 2 with stale empty commitment (UTXO set is no longer empty)
-	let block2 = make_v2_block(2, hash1, empty_commitment(), TAIL_EMISSION);
+	let block2 = make_v2_block(2, hash1, empty_commitment(), cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash2 = block_hash(&block2);
 	let result = cs.connect_block(&block2, 2, &hash2);
 
@@ -192,7 +216,13 @@ fn commitment_is_deterministic_across_instances() {
 	let (_dir1, cs1) = open_v2_chainstate();
 	let (_dir2, cs2) = open_v2_chainstate();
 
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block1 = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs1.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash1 = block_hash(&block1);
 	cs1.connect_block(&block1, 1, &hash1).unwrap();
 	cs2.connect_block(&block1, 1, &hash1).unwrap();
@@ -205,20 +235,26 @@ fn chain_of_three_blocks() {
 	let (_dir, cs) = open_v2_chainstate();
 
 	// Block 1
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block1 = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 
 	// Block 2
 	let c2 = cs.utxo_commitment().unwrap();
-	let block2 = make_v2_block(2, hash1, c2, TAIL_EMISSION);
+	let block2 = make_v2_block(2, hash1, c2, cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash2 = block_hash(&block2);
 	cs.connect_block(&block2, 2, &hash2).unwrap();
 
 	// Block 3
 	let c3 = cs.utxo_commitment().unwrap();
 	assert_ne!(c3, c2, "commitment should change as UTXOs accumulate");
-	let block3 = make_v2_block(3, hash2, c3, TAIL_EMISSION);
+	let block3 = make_v2_block(3, hash2, c3, cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash3 = block_hash(&block3);
 	cs.connect_block(&block3, 3, &hash3).unwrap();
 
@@ -234,7 +270,8 @@ fn connect_chain(cs: &ChainState, count: u32) -> (Hash256, u32) {
 	let mut prev = Hash256::ZERO;
 	for h in 1..=count {
 		let commitment = cs.utxo_commitment().unwrap();
-		let block = make_v2_block(h, prev, commitment, TAIL_EMISSION);
+		let history = cs.history_root().unwrap();
+		let block = make_v2_block(h, prev, commitment, history, TAIL_EMISSION);
 		let hash = block_hash(&block);
 		cs.connect_block(&block, h, &hash).unwrap();
 		prev = hash;
@@ -247,6 +284,7 @@ fn make_v2_block_with_spend(
 	height: u32,
 	prev_hash: Hash256,
 	utxo_commitment: Hash256,
+	history_root: Hash256,
 	spend_outpoint: OutPoint,
 	spend_value: i64,
 ) -> Block {
@@ -283,7 +321,7 @@ fn make_v2_block_with_spend(
 		0x2100_ffff,
 		0,
 		height,
-		Hash256::ZERO,
+		history_root,
 		utxo_commitment,
 		Hash256::ZERO,
 		0,
@@ -336,7 +374,12 @@ fn v2_coinbase_with_op_return(height: u32, value: i64) -> Transaction {
 	})
 }
 
-fn make_v2_block_with_op_return(height: u32, prev_hash: Hash256, utxo_commitment: Hash256) -> Block {
+fn make_v2_block_with_op_return(
+	height: u32,
+	prev_hash: Hash256,
+	utxo_commitment: Hash256,
+	history_root: Hash256,
+) -> Block {
 	let coinbase = v2_coinbase_with_op_return(height, TAIL_EMISSION);
 	let txids = vec![coinbase.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
@@ -349,7 +392,7 @@ fn make_v2_block_with_op_return(height: u32, prev_hash: Hash256, utxo_commitment
 		0x2100_ffff,
 		0,
 		height,
-		Hash256::ZERO,
+		history_root,
 		utxo_commitment,
 		Hash256::ZERO,
 		0,
@@ -376,7 +419,7 @@ fn spending_changes_commitment() {
 	// Spend block 1's coinbase output
 	let spend_txid = {
 		let block1_commitment = empty_commitment(); // block 1 had empty UTXO set
-		let block1 = make_v2_block(1, Hash256::ZERO, block1_commitment, TAIL_EMISSION);
+		let block1 = make_v2_block(1, Hash256::ZERO, block1_commitment, Hash256::ZERO, TAIL_EMISSION);
 		block1.transactions[0].txid()
 	};
 
@@ -385,6 +428,7 @@ fn spending_changes_commitment() {
 		height,
 		prev,
 		commitment_before_spend,
+		cs.history_root().unwrap(),
 		OutPoint {
 			txid: spend_txid,
 			index: 0,
@@ -408,13 +452,19 @@ fn disconnect_reverts_commitment() {
 	let (_dir, cs) = open_v2_chainstate();
 
 	// Block 1
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block1 = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 	let c_after_1 = cs.utxo_commitment().unwrap();
 
 	// Block 2
-	let block2 = make_v2_block(2, hash1, c_after_1, TAIL_EMISSION);
+	let block2 = make_v2_block(2, hash1, c_after_1, cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash2 = block_hash(&block2);
 	cs.connect_block(&block2, 2, &hash2).unwrap();
 
@@ -439,12 +489,23 @@ fn op_return_outputs_excluded_from_commitment() {
 	let (_dir2, cs_op_return) = open_v2_chainstate();
 
 	// cs_normal: block with standard coinbase (1 output)
-	let block_normal = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block_normal = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs_normal.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash_normal = block_hash(&block_normal);
 	cs_normal.connect_block(&block_normal, 1, &hash_normal).unwrap();
 
 	// cs_op_return: block with coinbase that has an OP_RETURN output
-	let block_op_return = make_v2_block_with_op_return(1, Hash256::ZERO, empty_commitment());
+	let block_op_return = make_v2_block_with_op_return(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs_op_return.history_root().unwrap(),
+	);
 	let hash_op_return = block_hash(&block_op_return);
 	cs_op_return
 		.connect_block(&block_op_return, 1, &hash_op_return)
@@ -469,13 +530,19 @@ fn op_return_outputs_excluded_from_commitment() {
 fn disconnect_reverts_muhash_state_bytes() {
 	let (_dir, cs) = open_v2_chainstate();
 
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), TAIL_EMISSION);
+	let block1 = make_v2_block(
+		1,
+		Hash256::ZERO,
+		empty_commitment(),
+		cs.history_root().unwrap(),
+		TAIL_EMISSION,
+	);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 	let state_after_1 = cs.utxo_commitment().unwrap();
 
 	let c2 = cs.utxo_commitment().unwrap();
-	let block2 = make_v2_block(2, hash1, c2, TAIL_EMISSION);
+	let block2 = make_v2_block(2, hash1, c2, cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash2 = block_hash(&block2);
 	cs.connect_block(&block2, 2, &hash2).unwrap();
 

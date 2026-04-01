@@ -59,9 +59,7 @@ fn cat_memory_bomb_exceeds_max_push_size() {
 	for _ in 0..11 {
 		push_data(&mut script, &[0xaa; 50]);
 	}
-	for _ in 0..10 {
-		script.push(0x7e); // OP_CAT
-	}
+	script.extend(std::iter::repeat_n(0x7e, 10)); // OP_CAT
 	let err = exec_v2(&script).unwrap_err();
 	assert_eq!(err, ScriptError::InvalidPushSize);
 }
@@ -73,9 +71,7 @@ fn cat_memory_bomb_chain_exactly_520() {
 	for _ in 0..10 {
 		push_data(&mut script, &[0xbb; 52]);
 	}
-	for _ in 0..9 {
-		script.push(0x7e); // OP_CAT
-	}
+	script.extend(std::iter::repeat_n(0x7e, 9)); // OP_CAT
 	let stack = exec_v2(&script).unwrap();
 	assert_eq!(stack[0].len(), 520);
 }
@@ -116,9 +112,7 @@ fn split_causes_stack_overflow() {
 	// Push 999 OP_1s (999 elements), then push data (1000), push position (1001),
 	// SPLIT pops 2, pushes 2 -> 1001 -> overflow!
 	let mut script = Vec::new();
-	for _ in 0..999 {
-		script.push(0x51); // OP_1
-	}
+	script.extend(std::iter::repeat_n(0x51, 999)); // OP_1
 	// Push 2-byte data element
 	script.extend_from_slice(&[0x02, 0xaa, 0xbb]);
 	// Push split position 1 (OP_1)
@@ -191,8 +185,8 @@ fn mul_max_squared_fits_i64() {
 	// Verify it produced a result (the exact encoding is large)
 	assert!(!stack[0].is_empty());
 	// 4611686014132420609 in LE bytes with sign
-	let expected: i64 = 2147483647i64 * 2147483647i64;
-	assert_eq!(expected, 4611686014132420609);
+	let expected: i64 = 2_147_483_647_i64 * 2_147_483_647_i64;
+	assert_eq!(expected, 4_611_686_014_132_420_609);
 }
 
 #[test]
@@ -249,10 +243,11 @@ fn num2bin_over_max_push_size_fails() {
 #[test]
 fn num2bin_negative_size_fails() {
 	// Push 1, request size=-1 -> ImpossibleEncoding
-	let mut script = Vec::new();
-	script.push(0x51); // OP_1
-	script.push(0x4f); // OP_1NEGATE
-	script.push(0x80); // OP_NUM2BIN
+	let script = vec![
+		0x51, // OP_1
+		0x4f, // OP_1NEGATE
+		0x80, // OP_NUM2BIN
+	];
 	let err = exec_v2(&script).unwrap_err();
 	assert_eq!(err, ScriptError::ImpossibleEncoding);
 }
@@ -722,12 +717,8 @@ fn exactly_201_ops_succeeds() {
 	// Actually, OP_1 is a push (OpN) so doesn't count. OP_DROP = 0x75, counts
 	// We need 201 non-push ops. Push 202 OP_1s, then 201 OP_DROPs
 	let mut script = Vec::new();
-	for _ in 0..202 {
-		script.push(0x51); // OP_1 (push, doesn't count)
-	}
-	for _ in 0..201 {
-		script.push(0x75); // OP_DROP (counts)
-	}
+	script.extend(std::iter::repeat_n(0x51, 202)); // OP_1 (push, doesn't count)
+	script.extend(std::iter::repeat_n(0x75, 201)); // OP_DROP (counts)
 	// 202 bytes + 201 bytes = 403, well under 10000
 	let stack = exec_v2(&script).unwrap();
 	assert_eq!(stack.len(), 1);
@@ -738,12 +729,8 @@ fn exactly_201_ops_succeeds() {
 fn exactly_202_ops_fails() {
 	// Same as above but 202 OP_DROPs -> exceeds 201 limit
 	let mut script = Vec::new();
-	for _ in 0..203 {
-		script.push(0x51); // OP_1
-	}
-	for _ in 0..202 {
-		script.push(0x75); // OP_DROP
-	}
+	script.extend(std::iter::repeat_n(0x51, 203)); // OP_1
+	script.extend(std::iter::repeat_n(0x75, 202)); // OP_DROP
 	let err = exec_v2(&script).unwrap_err();
 	assert_eq!(err, ScriptError::TooManyOps);
 }
@@ -757,9 +744,7 @@ fn op_count_with_reactivated_opcodes() {
 	let mut script = Vec::new();
 
 	// Use 196 OP_NOPs to burn ops, then 5 reactivated ops
-	for _ in 0..196 {
-		script.push(0x61); // OP_NOP
-	}
+	script.extend(std::iter::repeat_n(0x61, 196)); // OP_NOP
 
 	// Push two 1-byte elements
 	script.push(0x01); // PUSH1
@@ -782,9 +767,7 @@ fn op_count_with_reactivated_opcodes() {
 fn op_count_reactivated_one_over_limit() {
 	// Same but add one more op
 	let mut script = Vec::new();
-	for _ in 0..196 {
-		script.push(0x61); // OP_NOP
-	}
+	script.extend(std::iter::repeat_n(0x61, 196)); // OP_NOP
 	script.push(0x01);
 	script.push(0xaa);
 	script.push(0x01);
@@ -810,12 +793,8 @@ fn cat_empty_chain_many_times() {
 	// CAT empty + empty 200 times -- each CAT costs 1 op, result stays empty
 	// 200 CATs = 200 ops (under 201). We need 201 empty elements on stack
 	let mut script = Vec::new();
-	for _ in 0..201 {
-		script.push(0x00); // OP_0
-	}
-	for _ in 0..200 {
-		script.push(0x7e); // OP_CAT
-	}
+	script.extend(std::iter::repeat_n(0x00, 201)); // OP_0
+	script.extend(std::iter::repeat_n(0x7e, 200)); // OP_CAT
 	// 201 + 200 = 401 bytes, well under 10000
 	// 200 CATs = 200 ops, under 201
 	let stack = exec_v2(&script).unwrap();
@@ -830,12 +809,8 @@ fn cat_empty_chain_201_times_exceeds_ops() {
 	// So op_count 201 is fine, 202 triggers error
 	// 201 CATs = 201 ops, should still work. 202 would fail
 	let mut script = Vec::new();
-	for _ in 0..202 {
-		script.push(0x00); // OP_0
-	}
-	for _ in 0..201 {
-		script.push(0x7e); // OP_CAT
-	}
+	script.extend(std::iter::repeat_n(0x00, 202)); // OP_0
+	script.extend(std::iter::repeat_n(0x7e, 201)); // OP_CAT
 	let stack = exec_v2(&script).unwrap();
 	assert_eq!(stack.len(), 1);
 }
@@ -843,12 +818,8 @@ fn cat_empty_chain_201_times_exceeds_ops() {
 #[test]
 fn cat_empty_chain_202_times_fails() {
 	let mut script = Vec::new();
-	for _ in 0..203 {
-		script.push(0x00); // OP_0
-	}
-	for _ in 0..202 {
-		script.push(0x7e); // OP_CAT
-	}
+	script.extend(std::iter::repeat_n(0x00, 203)); // OP_0
+	script.extend(std::iter::repeat_n(0x7e, 202)); // OP_CAT
 	let err = exec_v2(&script).unwrap_err();
 	assert_eq!(err, ScriptError::TooManyOps);
 }
@@ -859,9 +830,7 @@ fn stack_overflow_via_dup() {
 	// Push 1, then 999 DUPs = 1000 elements, 999 ops. One more DUP = 1001, overflow
 	let mut script = Vec::new();
 	script.push(0x51); // OP_1
-	for _ in 0..999 {
-		script.push(0x76); // OP_DUP
-	}
+	script.extend(std::iter::repeat_n(0x76, 999)); // OP_DUP
 	// Stack = 1000 elements, 999 ops. One more:
 	script.push(0x76); // OP_DUP (op 1000 > 201)
 	// This will actually hit TooManyOps before StackOverflow
@@ -873,9 +842,7 @@ fn stack_overflow_via_dup() {
 fn stack_overflow_via_push_ops() {
 	// Push ops don't count toward op limit, so we can push 1001 elements
 	let mut script = Vec::new();
-	for _ in 0..1001 {
-		script.push(0x51); // OP_1 (push, no op count)
-	}
+	script.extend(std::iter::repeat_n(0x51, 1001)); // OP_1 (push, no op count)
 	// Need at least one non-push op to trigger the stack size check
 	// Actually, stack check happens after execute_opcode in the main loop
 	// Push ops go through execute_opcode too, so check happens after each push
@@ -899,13 +866,9 @@ fn script_exactly_10000_bytes() {
 	}
 	// 19 * 523 = 9937. Need 63 more bytes
 	// 18 OP_DROPs (18 bytes, 18 ops) to drop 18 of the 19 elements -> 1 left on stack
-	for _ in 0..18 {
-		script.push(0x75); // OP_DROP
-	}
+	script.extend(std::iter::repeat_n(0x75, 18)); // OP_DROP
 	// 9937 + 18 = 9955. Need 45 more bytes of NOPs
-	for _ in 0..45 {
-		script.push(0x61); // OP_NOP
-	}
+	script.extend(std::iter::repeat_n(0x61, 45)); // OP_NOP
 	// Total: 9955 + 45 = 10000. Ops: 18 + 45 = 63 (under 201)
 	assert_eq!(script.len(), 10000);
 	let stack = exec_v2(&script).unwrap();
@@ -920,13 +883,9 @@ fn script_10001_bytes_too_large() {
 		script.extend_from_slice(&520u16.to_le_bytes());
 		script.extend_from_slice(&[0x00; 520]);
 	}
-	for _ in 0..18 {
-		script.push(0x75); // OP_DROP
-	}
+	script.extend(std::iter::repeat_n(0x75, 18)); // OP_DROP
 	// 9937 + 18 = 9955. Need 46 NOPs to reach 10001
-	for _ in 0..46 {
-		script.push(0x61); // OP_NOP
-	}
+	script.extend(std::iter::repeat_n(0x61, 46)); // OP_NOP
 	assert_eq!(script.len(), 10001);
 	let err = exec_v2(&script).unwrap_err();
 	assert_eq!(err, ScriptError::ScriptTooLarge);

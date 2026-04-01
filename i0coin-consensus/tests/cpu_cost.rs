@@ -115,7 +115,7 @@ fn verify_with_cost_basic_script() {
 				index: 0,
 			},
 			script_sig: vec![],
-			sequence: 0xFFFFFFFF,
+			sequence: 0xFFFF_FFFF,
 		}],
 		vec![TxOut {
 			value: 100,
@@ -141,7 +141,7 @@ fn verify_with_cost_multi_phase() {
 				index: 0,
 			},
 			script_sig: vec![0x52], // OP_2
-			sequence: 0xFFFFFFFF,
+			sequence: 0xFFFF_FFFF,
 		}],
 		vec![TxOut {
 			value: 100,

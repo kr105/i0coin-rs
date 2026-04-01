@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, Table, TableDefinition};
 use tracing::{debug, info};
 
+use crate::bmf::Bmf;
 use crate::consensus::ConsensusProfile;
 use crate::consensus::fee::{
 	BaseFees, BlockUsage, DimensionLimits, compute_tx_fees, next_base_fees, validate_fee_caps,
@@ -57,6 +58,19 @@ const MUHASH_STATE_KEY: &str = "muhash_state";
 /// Expected byte length of a serialized `MuHash` state (3072 bits)
 const MUHASH_STATE_LEN: usize = 384;
 
+/// Key for the BMF accumulator state in the META table
+const BMF_STATE_KEY: &str = "bmf_state";
+
+/// Per-height BMF state snapshots for disconnect support.
+/// Hash is one-way so BMF can't be rewound -- snapshots are
+/// restored instead
+const BMF_SNAPSHOTS: TableDefinition<'static, u32, &[u8]> = TableDefinition::new("bmf_snapshots");
+
+/// Number of BMF snapshots to keep beyond the current height.
+/// Must be >= `MAX_REORG_DEPTH` (1000) so snapshots are always
+/// available for any valid disconnect sequence
+const BMF_SNAPSHOT_RETENTION: u32 = 1_000;
+
 /// Deserializes a `MuHash` state from a raw database value, validating length
 fn muhash_from_db(value: &[u8]) -> Result<MuHash> {
 	anyhow::ensure!(
@@ -67,6 +81,11 @@ fn muhash_from_db(value: &[u8]) -> Result<MuHash> {
 	let mut arr = [0u8; MUHASH_STATE_LEN];
 	arr.copy_from_slice(value);
 	Ok(MuHash::from_bytes(&arr))
+}
+
+/// Deserializes BMF state from a raw database value
+fn bmf_from_db(value: &[u8]) -> Result<Bmf> {
+	Bmf::from_bytes(value).ok_or_else(|| anyhow::anyhow!("corrupted bmf_state: {} bytes", value.len()))
 }
 
 /// Manages the UTXO set and block connection/disconnection
@@ -415,11 +434,20 @@ impl ChainState {
 			}
 		};
 
+		let mut bmf = {
+			let meta_table = txn.open_table(META).context("open META for bmf read")?;
+			match meta_table.get(BMF_STATE_KEY)? {
+				Some(guard) => bmf_from_db(guard.value())?,
+				None => Bmf::new(),
+			}
+		};
+
 		{
 			let mut utxo_table = txn.open_table(UTXO_SET).context("failed to open utxos table")?;
 			let mut undo_table = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
 			let mut tx_idx_table = txn.open_table(TX_INDEX).context("failed to open tx_index table")?;
 			let mut fees_table = txn.open_table(BLOCK_FEES).context("open block_fees for read/write")?;
+			let mut bmf_table = txn.open_table(BMF_SNAPSHOTS).context("open bmf_snapshots")?;
 
 			for &(block, height, block_hash) in blocks {
 				// Compute base fees for this block (needed before process_block)
@@ -465,6 +493,18 @@ impl ChainState {
 					);
 				}
 
+				// Verify history root for V2 blocks (pre-state)
+				if let BlockHeader::V2(ref v2h) = block.header {
+					let computed_history = bmf.root();
+					anyhow::ensure!(
+						computed_history == v2h.hash_history_root,
+						"history root mismatch at height {height}: \
+						 header={}, computed={}",
+						v2h.hash_history_root,
+						computed_history
+					);
+				}
+
 				let (block_undo, block_usage) = self.process_block(
 					&mut utxo_table,
 					&mut undo_table,
@@ -499,6 +539,36 @@ impl ChainState {
 						.context("failed to insert undo index entry")?;
 				}
 
+				// Extend BMF with this block's hash (post-validation).
+				// Uses the already-computed block_hash to avoid redundant hashing
+				// and ensure the BMF commits to the same hash the rest of the
+				// system uses as "the block hash"
+				if matches!(block.header, BlockHeader::V2(_)) {
+					bmf.extend(*block_hash)?;
+
+					// Defense-in-depth: BMF leaf count must track post-fork block count.
+					// If this fires, a V1 block slipped past fork_height enforcement
+					#[allow(clippy::arithmetic_side_effects)] // height >= fork_height guaranteed by V1 block rejection above
+					{
+						debug_assert_eq!(
+							bmf.leaf_count(),
+							height - self.profile.fork_height + 1,
+							"BMF leaf count desynced from chain height"
+						);
+					}
+
+					bmf_table
+						.insert(height, bmf.to_bytes().as_slice())
+						.context("store BMF snapshot")?;
+
+					// Prune old snapshots beyond the retention window
+					if let Some(prune_height) = height.checked_sub(BMF_SNAPSHOT_RETENTION + 1)
+						&& prune_height >= self.profile.fork_height
+					{
+						bmf_table.remove(prune_height).context("prune old BMF snapshot")?;
+					}
+				}
+
 				last_hash = *block_hash;
 				last_height = height;
 			}
@@ -518,6 +588,9 @@ impl ChainState {
 			meta_table
 				.insert(MUHASH_STATE_KEY, muhash.to_bytes().as_slice())
 				.context("failed to update MuHash state")?;
+			meta_table
+				.insert(BMF_STATE_KEY, bmf.to_bytes().as_slice())
+				.context("failed to update BMF state")?;
 		}
 
 		let t_pre_commit = t_start.elapsed();
@@ -1000,6 +1073,31 @@ impl ChainState {
 			meta_table
 				.insert(MUHASH_STATE_KEY, muhash.to_bytes().as_slice())
 				.context("failed to update MuHash state during disconnect")?;
+
+			// Remove this block's BMF snapshot and restore the previous state.
+			// At fork_height there is no previous snapshot -- BMF returns to empty.
+			// Above fork_height the previous height's snapshot is restored
+			if height >= self.profile.fork_height {
+				let mut bmf_table = txn
+					.open_table(BMF_SNAPSHOTS)
+					.context("open bmf_snapshots for disconnect")?;
+				bmf_table
+					.remove(height)
+					.context("remove BMF snapshot during disconnect")?;
+
+				if height > self.profile.fork_height {
+					let prev_guard = bmf_table
+						.get(prev_height)?
+						.ok_or_else(|| anyhow::anyhow!("missing BMF snapshot at height {prev_height}"))?;
+					meta_table
+						.insert(BMF_STATE_KEY, prev_guard.value())
+						.context("restore BMF state during disconnect")?;
+				} else {
+					meta_table
+						.insert(BMF_STATE_KEY, Bmf::new().to_bytes().as_slice())
+						.context("reset BMF state during disconnect")?;
+				}
+			}
 		}
 
 		txn.commit().context("failed to commit disconnect_block")?;
@@ -1058,6 +1156,22 @@ impl ChainState {
 		match table.get(MUHASH_STATE_KEY)? {
 			Some(guard) => Ok(muhash_from_db(guard.value())?.commitment()),
 			None => Ok(MuHash::new().commitment()),
+		}
+	}
+
+	/// Returns the BMF history root for the current chain tip
+	///
+	/// This is the value that goes into `hash_history_root` when
+	/// assembling a new V2 block header
+	pub fn history_root(&self) -> Result<Hash256> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for history root")?;
+		let table = txn.open_table(META).context("failed to open META for history root")?;
+		match table.get(BMF_STATE_KEY)? {
+			Some(guard) => Ok(bmf_from_db(guard.value())?.root()),
+			None => Ok(Hash256::ZERO),
 		}
 	}
 

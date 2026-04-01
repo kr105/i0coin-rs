@@ -361,7 +361,9 @@ pub fn grind_nonce(
 /// Creates a v2 coinbase transaction with tail emission reward and
 /// the specified height encoded in scriptSig. Computes the BLAKE3
 /// merkle root and builds a 256-byte V2 header.
-/// `utxo_commitment` is the BLAKE3 Merkle root of the pre-state UTXO set
+/// `utxo_commitment` is the BLAKE3 Merkle root of the pre-state UTXO set.
+/// `history_root` is the BMF root of the block history up to the previous block
+#[allow(clippy::too_many_arguments)] // all 8 params are distinct header fields, no sensible grouping
 pub fn assemble_v2_block(
 	height: u32,
 	prev_hash: Hash256,
@@ -370,6 +372,7 @@ pub fn assemble_v2_block(
 	coinbase_script: &[u8],
 	coinbase_output_type: u8,
 	utxo_commitment: Hash256,
+	history_root: Hash256,
 ) -> Block {
 	// Build coinbase scriptSig with height encoding, padded to minimum 2 bytes
 	let mut script_sig = encode_script_height(height);
@@ -408,7 +411,7 @@ pub fn assemble_v2_block(
 		bits,
 		0, // nonce (will be set by grind_nonce)
 		height,
-		Hash256::ZERO,   // hash_history_root
+		history_root,    // hash_history_root
 		utxo_commitment, // hash_utxo_commitment
 		Hash256::ZERO,   // hash_filter_root
 		0,               // signal_bits
@@ -639,6 +642,14 @@ impl Miner {
 				}
 			};
 
+			let history_root = match self.chainstate.history_root() {
+				Ok(h) => h,
+				Err(e) => {
+					error!(error = %e, "failed to compute history root");
+					continue;
+				}
+			};
+
 			let mut block = assemble_v2_block(
 				new_height,
 				tip_hash,
@@ -647,6 +658,7 @@ impl Miner {
 				&self.coinbase_script,
 				self.coinbase_output_type,
 				utxo_commitment,
+				history_root,
 			);
 
 			let target = {

@@ -287,7 +287,10 @@ fn cross_val_overflow_reduces_to_prime_diff_minus_one() {
 	assert_eq!(bytes[0], 0x64);
 	assert_eq!(bytes[1], 0xD7);
 	assert_eq!(bytes[2], 0x10);
-	assert!(bytes[3..].iter().all(|&b| b == 0), "high bytes must be zero after reduction");
+	assert!(
+		bytes[3..].iter().all(|&b| b == 0),
+		"high bytes must be zero after reduction"
+	);
 }
 
 #[test]
@@ -364,7 +367,11 @@ fn cross_val_bitcoin_core_overflow_finalize() {
 	// Finalize with SHA256 to match Bitcoin Core's expected output
 	let sha = Sha256::digest(reduced_bytes);
 	let expected_hex = "3a31e6903aff0de9f62f9a9f7f8b861de76ce2cda09822b90014319ae5dc2271";
-	let actual_hex = sha.iter().map(|b| format!("{b:02x}")).collect::<String>();
+	let actual_hex = sha.iter().fold(String::with_capacity(64), |mut s, b| {
+		use std::fmt::Write;
+		write!(s, "{b:02x}").unwrap();
+		s
+	});
 	assert_eq!(
 		actual_hex, expected_hex,
 		"SHA256 of reduced all-0xFF must match Bitcoin Core test vector"

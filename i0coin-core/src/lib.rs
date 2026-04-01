@@ -2,7 +2,7 @@
 
 // Re-export consensus crate modules so downstream crates
 // can keep using i0coin_core::types, i0coin_core::consensus, etc
-pub use i0coin_consensus::{auxpow, codec, consensus, muhash, script, types};
+pub use i0coin_consensus::{auxpow, bmf, codec, consensus, muhash, script, types};
 
 pub mod address;
 pub mod base58;

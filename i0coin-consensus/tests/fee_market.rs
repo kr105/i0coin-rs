@@ -6,7 +6,7 @@ use i0coin_consensus::consensus::fee::{
 	BaseFees, BlockUsage, DimensionLimits, INITIAL_BASE_FEE, compute_tx_fees, next_base_fees, validate_fee_caps,
 };
 
-fn test_limits() -> DimensionLimits {
+const fn test_limits() -> DimensionLimits {
 	DimensionLimits {
 		bandwidth_max: 8_000_000,
 		storage_max: 1_000,
@@ -158,7 +158,7 @@ fn compute_fees_u32_max_priority_no_overflow() {
 		cpu: 1,
 	};
 	let fees = compute_tx_fees(1_000_000, 0, 0, u32::MAX, &base);
-	assert_eq!(fees.fee_miner, u32::MAX as u64 * 1_000_000);
+	assert_eq!(fees.fee_miner, u64::from(u32::MAX) * 1_000_000);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn storage_cost_consolidation_is_zero() {
 		cpu: 1,
 	};
 	let fees = compute_tx_fees(100, 0, 10, 1, &base);
-	assert_eq!(fees.fee_burn, 100 + 0 + 10);
+	assert_eq!(fees.fee_burn, 100 + 10);
 }
 
 #[test]

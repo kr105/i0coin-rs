@@ -63,7 +63,7 @@ Proofs to a peak are smaller than proofs to the root, and get smaller the closer
 
 ### Rewind
 
-For chain reorgs, the BMF can be rewound to any previous leaf count by truncating the internal node array. The number of internal nodes for N leaves is exactly `N - popcount(N)`.
+For chain reorgs, the BMF state is restored from per-height snapshots. Each time a block is connected, the resulting peaks array is stored in a `bmf_snapshots` redb table keyed by block height. On disconnect, the previous height's snapshot is loaded and set as the current state. This avoids needing to reverse hash operations (which is impossible) or store internal nodes (which is only needed for proof generation, deferred to a later step).
 
 ## Security
 
@@ -73,15 +73,16 @@ Bitcoin's Merkle tree duplicates the last element when the count is odd, creatin
 
 ### Domain separation (CVE-2017-12842)
 
-Bitcoin's Merkle tree lacks explicit domain separation between leaf and internal nodes. For header accumulators this is not a problem: leaves are 256 bytes (V2 headers) while internal nodes are 64 bytes (two concatenated hashes). The length difference provides implicit domain separation.
+Bitcoin's Merkle tree lacks explicit domain separation between leaf and internal nodes. The BMF uses explicit prefix-based domain separation: leaves are hashed as `BLAKE3(0x00 || data)` and internal nodes as `BLAKE3(0x01 || left || right)`. This prevents second-preimage attacks on the tree structure where a crafted leaf could be confused with an internal node.
 
 ## i0coin integration
 
 - Each V2 block header contains `hash_history_root` (32 bytes at offset 84)
-- The root commits to all headers from genesis through the parent block
-- Block validation: compute the BMF root incrementally during `connect_block` and verify it matches the header field
-- The BMF state (peaks array) is maintained alongside the chain state
-- BLAKE3 is used for all internal hashing (instead of SHA-256d)
+- The root commits to all post-fork headers through the parent block (pre-state commitment)
+- The BMF starts at fork height -- only V2 headers are accumulated (no V1 headers)
+- Block validation: verify the BMF root matches the header field before processing, then extend with the block's header hash after successful processing
+- State persistence: the peaks array (~640 bytes max) is stored in the chainstate META table under key `bmf_state`. Per-height snapshots are stored in the `bmf_snapshots` redb table for disconnect support
+- BLAKE3 is used for all internal hashing with domain-separated prefixes: `0x00` for leaves, `0x01` for internal nodes
 
 ## Light client usage
 

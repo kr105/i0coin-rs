@@ -45,7 +45,16 @@ fn grind_nonce_finds_valid_nonce_easy_target() {
 	// Use a very easy target (most of the 256-bit range)
 	let target = U256::MAX >> 1;
 	let (cs, cot) = test_coinbase_script();
-	let mut block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x2100_ffff, &cs, cot, Hash256::ZERO);
+	let mut block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
 	};
@@ -61,7 +70,16 @@ fn grind_nonce_respects_cancel_flag() {
 	// Impossible target
 	let target = U256::one();
 	let (cs, cot) = test_coinbase_script();
-	let mut block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x0100_0001, &cs, cot, Hash256::ZERO);
+	let mut block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x0100_0001,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
 	};
@@ -85,6 +103,7 @@ fn grind_nonce_produces_valid_pow_hash() {
 		0x2100_ffff,
 		&cs,
 		cot,
+		Hash256::ZERO,
 		Hash256::ZERO,
 	);
 	let BlockHeader::V2(ref mut header) = block.header else {
@@ -115,6 +134,7 @@ fn assemble_v2_block_valid() {
 		&cs,
 		cot,
 		Hash256::ZERO,
+		Hash256::ZERO,
 	);
 	assert!(check_block(&block).is_ok());
 }
@@ -122,21 +142,48 @@ fn assemble_v2_block_valid() {
 #[test]
 fn assemble_v2_block_correct_height() {
 	let (cs, cot) = test_coinbase_script();
-	let block = assemble_v2_block(500, Hash256::ZERO, 1_700_000_000, 0x2100_ffff, &cs, cot, Hash256::ZERO);
+	let block = assemble_v2_block(
+		500,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	assert_eq!(block.header.height(), Some(500));
 }
 
 #[test]
 fn assemble_v2_block_correct_subsidy() {
 	let (cs, cot) = test_coinbase_script();
-	let block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x2100_ffff, &cs, cot, Hash256::ZERO);
+	let block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	assert_eq!(block.transactions[0].vout()[0].value, TAIL_EMISSION);
 }
 
 #[test]
 fn assemble_v2_block_has_coinbase() {
 	let (cs, cot) = test_coinbase_script();
-	let block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x2100_ffff, &cs, cot, Hash256::ZERO);
+	let block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	assert_eq!(block.transactions.len(), 1);
 	assert!(block.transactions[0].is_coinbase());
 }
@@ -147,7 +194,16 @@ fn assemble_v2_block_merkle_root_matches() {
 	use i0coin_core::types::block::compute_merkle_root;
 
 	let (cs, cot) = test_coinbase_script();
-	let block = assemble_v2_block(10, Hash256::ZERO, 1_700_000_000, 0x2100_ffff, &cs, cot, Hash256::ZERO);
+	let block = assemble_v2_block(
+		10,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	let txids: Vec<Hash256> = block.transactions.iter().map(Transaction::txid).collect();
 	let (computed, mutated) = compute_merkle_root(&V2Hasher, &txids);
 	assert!(!mutated);
@@ -158,14 +214,32 @@ fn assemble_v2_block_merkle_root_matches() {
 fn assemble_v2_block_prev_hash_preserved() {
 	let prev = Hash256::from_bytes([0xde; 32]);
 	let (cs, cot) = test_coinbase_script();
-	let block = assemble_v2_block(1, prev, 1_700_000_000, 0x2100_ffff, &cs, cot, Hash256::ZERO);
+	let block = assemble_v2_block(
+		1,
+		prev,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	assert_eq!(block.header.prev_hash(), prev);
 }
 
 #[test]
 fn assemble_v2_block_bits_preserved() {
 	let (cs, cot) = test_coinbase_script();
-	let block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x1e0f_ffff, &cs, cot, Hash256::ZERO);
+	let block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x1e0f_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	assert_eq!(block.header.bits(), 0x1e0f_ffff);
 }
 
@@ -189,6 +263,7 @@ fn assemble_v2_block_with_mining_address() {
 		0x2100_ffff,
 		&script,
 		ot.as_u8(),
+		Hash256::ZERO,
 		Hash256::ZERO,
 	);
 	let vout = match &block.transactions[0] {
@@ -216,6 +291,7 @@ fn assemble_v2_block_with_ecdsa_address() {
 		0x2100_ffff,
 		&script,
 		ot.as_u8(),
+		Hash256::ZERO,
 		Hash256::ZERO,
 	);
 	let vout = match &block.transactions[0] {
@@ -273,6 +349,7 @@ fn assembled_v2_block_survives_roundtrip() {
 		0x2100_ffff,
 		&cs,
 		cot,
+		Hash256::ZERO,
 		Hash256::ZERO,
 	);
 	let bytes = block.to_bytes();
@@ -416,7 +493,16 @@ fn grind_nonce_updates_external_hashes() {
 	// Easy target so grind finds a nonce quickly
 	let target = U256::MAX >> 1;
 	let (cs, cot) = test_coinbase_script();
-	let mut block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x2100_ffff, &cs, cot, Hash256::ZERO);
+	let mut block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
 	};
@@ -433,7 +519,16 @@ fn grind_nonce_resets_work_on_cancel() {
 	// Impossible target + cancel already set
 	let target = U256::one();
 	let (cs, cot) = test_coinbase_script();
-	let mut block = assemble_v2_block(1, Hash256::ZERO, 1_700_000_000, 0x0100_0001, &cs, cot, Hash256::ZERO);
+	let mut block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x0100_0001,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
 	};

@@ -265,6 +265,11 @@ fn handle_getblocktemplate<'a>(
 			.utxo_commitment()
 			.map_err(|e| RpcError::new(error::INTERNAL_ERROR, format!("UTXO commitment failed: {e:#}")))?;
 
+		let history_root = state
+			.chainstate
+			.history_root()
+			.map_err(|e| RpcError::new(error::INTERNAL_ERROR, format!("history root failed: {e:#}")))?;
+
 		let curtime = crate::utils::unix_now();
 		let longpollid = format!("{tip_hash}{update_count}");
 
@@ -286,6 +291,7 @@ fn handle_getblocktemplate<'a>(
 			"bits": format!("{bits:08x}"),
 			"height": new_height,
 			"utxocommitment": utxo_commitment.to_string(),
+			"historyroot": history_root.to_string(),
 		}))
 	})
 }

@@ -2,9 +2,9 @@
 
 //! Tests for V2 script verification plumbing (step 13)
 //!
-//! Validates that V2ScriptConfig correctly builds SighashContext from spent
-//! outputs, extracts OutputType from the UTXO, and delegates to
-//! verify_script::<V2Rules>. Also tests fork dispatch and V1 tx post-fork
+//! Validates that `V2ScriptConfig` correctly builds `SighashContext` from spent
+//! outputs, extracts `OutputType` from the UTXO, and delegates to
+//! `verify_script::<V2Rules>`. Also tests fork dispatch and V1 tx post-fork
 
 #![allow(
 	clippy::unwrap_used,
@@ -67,7 +67,7 @@ fn make_v2_tx_n_inputs(n: usize) -> V2Transaction {
 	}
 }
 
-/// Build a P2PK-Schnorr scriptPubKey: <32-byte-pk> OP_CHECKSIG
+/// Build a P2PK-Schnorr scriptPubKey: <32-byte-pk> `OP_CHECKSIG`
 fn schnorr_p2pk_script_pubkey(pk: &[u8]) -> Vec<u8> {
 	let mut s = vec![0x20]; // PUSH(32)
 	s.extend_from_slice(pk);
@@ -76,7 +76,7 @@ fn schnorr_p2pk_script_pubkey(pk: &[u8]) -> Vec<u8> {
 }
 
 /// Build a P2PKH scriptPubKey using BLAKE3 hash:
-/// OP_DUP OP_BLAKE3 PUSH(32) <hash> OP_EQUALVERIFY OP_CHECKSIG
+/// `OP_DUP` `OP_BLAKE3` PUSH(32) <hash> `OP_EQUALVERIFY` `OP_CHECKSIG`
 fn v2_p2pkh_script_pubkey(pubkey: &[u8]) -> Vec<u8> {
 	let hash = blake3::hash(pubkey);
 	let mut s = vec![0x76, 0xb3, 0x20]; // OP_DUP, OP_BLAKE3, PUSH(32)
