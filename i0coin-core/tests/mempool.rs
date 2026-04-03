@@ -47,7 +47,7 @@ const fn dummy_block_header() -> BlockHeader {
 }
 
 /// Helper: inserts a UTXO directly into the chainstate database for testing
-fn seed_utxo(cs: &ChainState, outpoint: &OutPoint, value: i64) {
+fn seed_utxo_with_meta(cs: &ChainState, outpoint: &OutPoint, value: i64, height: u32, is_coinbase: bool) {
 	use i0coin_core::chainstate::UTXO_SET;
 	use i0coin_core::chainstate::coin::Coin;
 	use i0coin_core::types::transaction::TxOut;
@@ -58,8 +58,8 @@ fn seed_utxo(cs: &ChainState, outpoint: &OutPoint, value: i64) {
 			output_type: 0,
 			script_pubkey: vec![0x51], // OP_TRUE
 		},
-		height: 1,
-		is_coinbase: false,
+		height,
+		is_coinbase,
 	};
 
 	let mut key = [0u8; 36];
@@ -72,6 +72,27 @@ fn seed_utxo(cs: &ChainState, outpoint: &OutPoint, value: i64) {
 		table.insert(&key, coin.to_bytes().as_slice()).unwrap();
 	}
 	txn.commit().unwrap();
+}
+
+fn seed_utxo(cs: &ChainState, outpoint: &OutPoint, value: i64) {
+	seed_utxo_with_meta(cs, outpoint, value, 1, false);
+}
+
+/// Sets the chain tip height by writing to the META table then reopening
+fn test_chainstate_with_tip(dir: &Path, tip_height: u32) -> Arc<ChainState> {
+	use redb::TableDefinition;
+	const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+	// Open once to create tables
+	let cs = test_chainstate(dir);
+	let txn = cs.database().begin_write().unwrap();
+	{
+		let mut table = txn.open_table(META).unwrap();
+		table.insert("tip_height", tip_height.to_le_bytes().as_slice()).unwrap();
+	}
+	txn.commit().unwrap();
+	drop(cs);
+	// Reopen so the in-memory tip picks up the new height
+	test_chainstate(dir)
 }
 
 #[test]
@@ -135,6 +156,46 @@ fn accept_rejects_missing_inputs() {
 
 	let result = mempool.accept_tx(tx, &cs);
 	assert!(result.is_err(), "tx with missing inputs should be rejected");
+}
+
+#[test]
+fn accept_rejects_immature_coinbase() {
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_chainstate(dir.path());
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
+
+	let outpoint = OutPoint {
+		txid: Hash256::from_bytes([42u8; 32]),
+		index: 0,
+	};
+	seed_utxo_with_meta(&cs, &outpoint, 100_000, 0, true);
+
+	let tx = make_tx(vec![outpoint], vec![90_000]);
+	let err = mempool.accept_tx(tx, &cs).unwrap_err();
+	assert!(err.to_string().contains("not mature"), "{err}");
+}
+
+#[test]
+fn accept_allows_mature_coinbase() {
+	let dir = tempfile::tempdir().unwrap();
+	// tip_height = 100 so coinbase at height 1 has exactly
+	// COINBASE_MATURITY confirmations: (100 + 1) - 1 = 100
+	let cs = test_chainstate_with_tip(dir.path(), 100);
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v1()));
+
+	let outpoint = OutPoint {
+		txid: Hash256::from_bytes([43u8; 32]),
+		index: 0,
+	};
+	seed_utxo_with_meta(&cs, &outpoint, 100_000, 1, true);
+
+	let tx = make_tx(vec![outpoint], vec![90_000]);
+	let result = mempool.accept_tx(tx, &cs);
+	assert!(
+		result.is_ok(),
+		"mature coinbase should be accepted: {}",
+		result.unwrap_err()
+	);
 }
 
 #[test]

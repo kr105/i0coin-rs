@@ -19,6 +19,7 @@ use crate::network::{
 use crate::storage::block_store::BlockStore;
 use crate::types::block::{BlockHeader, HEADER_SIZE};
 use crate::types::hash::Hash256;
+use crate::utils::unix_now;
 
 /// Handles an incoming sendheaders message (BIP 130)
 ///
@@ -139,11 +140,13 @@ pub(super) async fn handle_headers(
 	// Cache IBD state before taking the write lock to avoid deadlock
 	// (is_in_ibd takes a read lock on header_store)
 	let in_ibd = node_manager.is_in_ibd();
+	#[allow(clippy::cast_possible_truncation)] // Unix timestamp fits u32 until 2106
+	let adjusted_time = unix_now() as u32;
 
 	let start = tokio::time::Instant::now();
 	let (batch, locator, need_reorg) = {
 		let mut store = node_manager.header_store.write();
-		let result = store.validate_and_commit(&headers);
+		let result = store.validate_and_commit_with_time(&headers, adjusted_time);
 		let elapsed_ms = start.elapsed().as_millis();
 
 		let (batch, need_reorg) = match result {
@@ -158,7 +161,7 @@ pub(super) async fn handle_headers(
 				let mut need_reorg = false;
 				let mut accepted = 0u32;
 				for header in &headers {
-					match store.accept_header(header.clone()) {
+					match store.accept_header_with_time(header.clone(), adjusted_time) {
 						Ok(AcceptResult::NeedReorg) => {
 							need_reorg = true;
 							accepted = accepted.saturating_add(1);
@@ -434,11 +437,13 @@ pub(super) async fn handle_headers_v2(
 	let headers = msg.into_headers();
 
 	let in_ibd = node_manager.is_in_ibd();
+	#[allow(clippy::cast_possible_truncation)] // Unix timestamp fits u32 until 2106
+	let adjusted_time = unix_now() as u32;
 
 	let start = tokio::time::Instant::now();
 	let (batch, locator, need_reorg) = {
 		let mut store = node_manager.header_store.write();
-		let result = store.validate_and_commit(&headers);
+		let result = store.validate_and_commit_with_time(&headers, adjusted_time);
 		let elapsed_ms = start.elapsed().as_millis();
 
 		let (batch, need_reorg) = match result {
@@ -452,7 +457,7 @@ pub(super) async fn handle_headers_v2(
 				let mut need_reorg = false;
 				let mut accepted = 0u32;
 				for header in &headers {
-					match store.accept_header(header.clone()) {
+					match store.accept_header_with_time(header.clone(), adjusted_time) {
 						Ok(AcceptResult::NeedReorg) => {
 							need_reorg = true;
 							accepted = accepted.saturating_add(1);

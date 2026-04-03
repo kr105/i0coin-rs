@@ -20,11 +20,19 @@ use tracing::{debug, info};
 
 pub use entry::MempoolEntry;
 
+use crate::chainstate::COINBASE_MATURITY;
 use crate::chainstate::ChainState;
 use crate::consensus::ConsensusProfile;
 use crate::consensus::fee::validate_fee_caps;
 use crate::types::hash::Hash256;
 use crate::types::transaction::{OutPoint, Transaction, TxOut};
+
+/// Resolved input metadata used during mempool admission
+struct ResolvedInput {
+	tx_out: TxOut,
+	height: u32,
+	is_coinbase: bool,
+}
 
 /// Maximum mempool size in bytes (50 MB)
 const MAX_MEMPOOL_SIZE: usize = 50 * 1024 * 1024;
@@ -157,6 +165,7 @@ impl Mempool {
 	/// chainstate UTXO set or as outputs of other mempool transactions,
 	/// checks for double-spends, verifies scripts, verifies fee rate,
 	/// and inserts on success. Notifies the relay task via broadcast channel
+	#[allow(clippy::too_many_lines)] // admission is a linear security-critical pipeline where splitting would obscure the checks
 	pub fn accept_tx(&mut self, tx: Transaction, chainstate: &ChainState) -> Result<Hash256> {
 		// Context-free validation
 		self.profile.block_rules.check_transaction(&tx)?;
@@ -184,6 +193,7 @@ impl Mempool {
 		// Resolve inputs: check for double-spends, collect spent TxOuts, calculate fee
 		let mut input_sum: i64 = 0;
 		let mut spent_tx_outs = Vec::with_capacity(tx.vin().len());
+		let next_height = chainstate.tip_height().saturating_add(1);
 
 		for (i, input) in tx.vin().iter().enumerate() {
 			// Check for double-spend within mempool
@@ -196,11 +206,19 @@ impl Mempool {
 			}
 
 			// Resolve spent TxOut: first try chainstate, then mempool parents
-			let tx_out = self.resolve_spent_output(i, &input.prev_output, chainstate)?;
+			let resolved = self.resolve_spent_output(i, &input.prev_output, chainstate)?;
+			if resolved.is_coinbase {
+				let confirmations = next_height.saturating_sub(resolved.height);
+				if confirmations < COINBASE_MATURITY {
+					bail!(
+						"input {i}: coinbase output not mature: {confirmations} confirmations, need {COINBASE_MATURITY}"
+					);
+				}
+			}
 			input_sum = input_sum
-				.checked_add(tx_out.value)
+				.checked_add(resolved.tx_out.value)
 				.ok_or_else(|| anyhow::anyhow!("input value overflow"))?;
-			spent_tx_outs.push(tx_out);
+			spent_tx_outs.push(resolved.tx_out);
 		}
 
 		let output_sum: i64 = tx.vout().iter().map(|o| o.value).sum();
@@ -300,16 +318,29 @@ impl Mempool {
 	/// Checks the chainstate UTXO set first, then falls back to mempool
 	/// parent transactions. Used during acceptance to collect spent outputs
 	/// for both fee calculation and script verification in a single pass
-	fn resolve_spent_output(&self, input_idx: usize, outpoint: &OutPoint, chainstate: &ChainState) -> Result<TxOut> {
+	fn resolve_spent_output(
+		&self,
+		input_idx: usize,
+		outpoint: &OutPoint,
+		chainstate: &ChainState,
+	) -> Result<ResolvedInput> {
 		// Try chainstate first
 		if let Some(coin) = chainstate.get_utxo(outpoint)? {
-			return Ok(coin.tx_out);
+			return Ok(ResolvedInput {
+				tx_out: coin.tx_out,
+				height: coin.height,
+				is_coinbase: coin.is_coinbase,
+			});
 		}
 
 		// Try mempool parent
 		if let Some(parent) = self.txs.get(&outpoint.txid) {
 			if let Some(output) = parent.tx.vout().get(outpoint.index as usize) {
-				return Ok(output.clone());
+				return Ok(ResolvedInput {
+					tx_out: output.clone(),
+					height: chainstate.tip_height(),
+					is_coinbase: false,
+				});
 			}
 			bail!(
 				"mempool parent {} has no output at index {}",

@@ -1077,6 +1077,8 @@ impl NodeManager {
 			return None;
 		};
 
+		#[allow(clippy::cast_possible_truncation)] // Unix timestamp fits u32 until 2106
+		let adjusted_time = crate::utils::unix_now() as u32;
 		let wallet_tx = self.wallet_sender.lock().clone();
 		match crate::reorg::activate_best_chain(
 			&mut headers,
@@ -1084,6 +1086,7 @@ impl NodeManager {
 			&block_store,
 			&mut mempool,
 			wallet_tx.as_ref(),
+			adjusted_time,
 		) {
 			Ok(result) => {
 				if let crate::reorg::ActivateResult::Reorganized {

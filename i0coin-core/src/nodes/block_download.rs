@@ -896,10 +896,7 @@ impl BlockDownloadManager {
 		if entry.height > 0 && entry.height > self.last_checkpoint_height {
 			let mtp = {
 				let headers = self.node_manager.header_store.read();
-				#[allow(clippy::arithmetic_side_effects)] // entry.height > 0 checked above
-				self.profile
-					.block_rules
-					.compute_median_time_past(&*headers, entry.height - 1)
+				headers.median_time_past_for_head(block.header.prev_hash())
 			};
 
 			let Some(mtp) = mtp else {
@@ -973,7 +970,9 @@ impl BlockDownloadManager {
 		// Insert header so difficulty lookups and block announcements work
 		{
 			let mut headers = self.node_manager.header_store.write();
-			if let Err(e) = headers.accept_header(mined.block.header.clone()) {
+			#[allow(clippy::cast_possible_truncation)] // Unix timestamp fits u32 until 2106
+			let adjusted_time = crate::utils::unix_now() as u32;
+			if let Err(e) = headers.accept_header_with_time(mined.block.header.clone(), adjusted_time) {
 				warn!(
 					height = mined.height,
 					hash = %mined.hash,

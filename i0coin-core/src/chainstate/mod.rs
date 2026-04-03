@@ -548,7 +548,8 @@ impl ChainState {
 
 					// Defense-in-depth: BMF leaf count must track post-fork block count.
 					// If this fires, a V1 block slipped past fork_height enforcement
-					#[allow(clippy::arithmetic_side_effects)] // height >= fork_height guaranteed by V1 block rejection above
+					#[allow(clippy::arithmetic_side_effects)]
+					// height >= fork_height guaranteed by V1 block rejection above
 					{
 						debug_assert_eq!(
 							bmf.leaf_count(),

@@ -17,8 +17,9 @@ const GENESIS_HEADER: BlockHeader = BlockHeader::v1(1, Hash256::ZERO, Hash256::Z
 /// Builds a fake block header whose `prev_hash` is the given hash
 ///
 /// Each header is unique because the "nonce" field varies via the nonce param
+#[allow(clippy::arithmetic_side_effects)] // test helper uses nonce to keep timestamps monotonic across the synthetic chain
 const fn make_header(prev_hash: Hash256, nonce: u32) -> BlockHeader {
-	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_400_000_000, 0x1d00_ffff, nonce)
+	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_313_458_000 + nonce, 0x1d00_ffff, nonce)
 }
 
 /// Helper: compute genesis hash from the test genesis header

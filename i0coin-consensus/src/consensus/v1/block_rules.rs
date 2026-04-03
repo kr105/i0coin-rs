@@ -28,7 +28,7 @@ pub const WITNESS_SCALE_FACTOR: u64 = 4;
 const BIP34_HEIGHT: u32 = u32::MAX;
 
 /// Maximum seconds a block timestamp may exceed the network-adjusted time
-const MAX_FUTURE_BLOCK_TIME: u32 = 150;
+pub const MAX_FUTURE_BLOCK_TIME: u32 = 150;
 
 /// Maximum coinbase scriptSig length in bytes
 const MAX_COINBASE_SCRIPTSIG: usize = 100;

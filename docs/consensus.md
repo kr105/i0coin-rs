@@ -36,7 +36,7 @@ Difficulty algorithms need historical headers (timestamp and nBits) by height. T
 When validating a batch of up to 2000 headers, header N may depend on headers 0..N-1 from the same batch that aren't committed to storage yet. `BatchLookup` overlays the pending validated headers on top of the store's `ChainLookup`, using O(1) indexed access since batch heights are sequential. If any header fails, the entire batch is rejected atomically.
 
 Validation runs in two phases:
-1. **Sequential:** Chain continuity (each `prev_hash` connects to the previous), difficulty target (nBits matches expected), checkpoint hash verification, AuxPoW version flag enforcement (required at height >= 160,000, forbidden below)
+1. **Sequential:** Chain continuity (each `prev_hash` connects to the previous), difficulty target (nBits matches expected), checkpoint hash verification, header timestamp rules (`timestamp > MTP`, future-time limit), chain ID enforcement for versioned headers, AuxPoW version flag enforcement (required at height >= 160,000, forbidden below)
 2. **Parallel:** Proof-of-work via rayon for headers above the last checkpoint height, plus AuxPoW structural validation (merkle branches, coinbase commitment, chain ID). Headers at or below the last checkpoint skip PoW (their hashes are trusted)
 
 ### ConsensusParams
@@ -214,7 +214,7 @@ Each block contributes `work = 2^256 / (target + 1)` where `target` is derived f
 
 ### Header Tree
 
-The header store maintains a tree of all known valid headers, not just the active chain. Fork headers are accepted via `accept_header` (post-IBD) and tracked with their cumulative chainwork. The `tips` set tracks all chain tips, and `best_known_tip` caches the tip with the highest chainwork.
+The header store maintains a tree of all known valid headers, not just the active chain. Fork headers are accepted via `accept_header` (post-IBD) and tracked with their cumulative chainwork. Header timestamp validation uses the ancestry of the fork being extended, not the active chain. The `tips` set tracks all chain tips, and `best_known_tip` caches the tip with the highest chainwork.
 
 `ForkLookup` enables difficulty validation for fork headers by walking `prev_hash` links for headers not on the active chain, falling back to the active chain for shared ancestry.
 
@@ -225,7 +225,7 @@ When `accept_header` detects a fork with more chainwork than the active chain (`
 1. **Fork point:** `find_fork_point` walks both chains backward until they meet
 2. **Availability check:** All blocks on the new chain must be in the block store. Missing blocks return `NeedBlocks` for the caller to fetch
 3. **Disconnect:** Old chain blocks are disconnected in reverse order via `chainstate.disconnect_block`, collecting non-coinbase transactions for mempool re-addition
-4. **Connect:** New chain blocks are connected in forward order via `chainstate.connect_block`. Confirmed transactions are removed from the mempool
+4. **Connect:** New chain blocks are context-validated again against the fork ancestry, then connected in forward order via `chainstate.connect_block`. Confirmed transactions are removed from the mempool
 5. **Update:** The header store's `active_chain` is rebuilt from the new tip
 6. **Mempool:** Disconnected transactions are re-validated and re-added to the mempool via `readd_disconnected_txs` (multi-pass for dependency ordering)
 

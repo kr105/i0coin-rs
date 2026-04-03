@@ -11,9 +11,12 @@ use parking_lot::Mutex;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
+	consensus::v1::block_rules::MAX_FUTURE_BLOCK_TIME as V1_MAX_FUTURE_BLOCK_TIME,
+	consensus::v2::difficulty::MAX_FUTURE_BLOCK_TIME as V2_MAX_FUTURE_BLOCK_TIME,
 	consensus::{ChainLookup, ConsensusParams, ConsensusProfile, U256, work_from_bits},
 	storage::header_store_backend::HeaderStoreBackend,
 	types::{block::BlockHeader, hash::Hash256},
+	utils::unix_now,
 };
 
 /// Maximum number of hashes in a block locator vector
@@ -163,6 +166,74 @@ impl ChainLookup for ForkLookup<'_> {
 }
 
 impl HeaderStore {
+	/// Returns the current adjusted time used for header timestamp checks
+	///
+	/// Today this is local wall clock time. Peer-derived adjustment is handled
+	/// by higher layers and can be threaded here later without changing the
+	/// validation call sites
+	fn current_adjusted_time() -> u32 {
+		#[allow(clippy::cast_possible_truncation)] // Unix timestamp fits u32 until 2106
+		{
+			unix_now() as u32
+		}
+	}
+
+	/// Returns the median-time-past for a specific chain head
+	///
+	/// If `chain_head` is on the active chain, uses the active-chain lookup
+	/// directly. Otherwise overlays the fork ancestry rooted at `chain_head`
+	pub fn median_time_past_for_head(&self, chain_head: Hash256) -> Option<u32> {
+		let stored = self.lookup(&chain_head)?;
+		if self.active_hash_at(stored.height) == Some(chain_head) {
+			return self.profile.block_rules.compute_median_time_past(self, stored.height);
+		}
+
+		let fork_lookup = ForkLookup::build(self, chain_head);
+		self.profile
+			.block_rules
+			.compute_median_time_past(&fork_lookup, stored.height)
+	}
+
+	/// Validates timestamp rules for a header using the ancestry of its parent
+	///
+	/// Headers must be strictly newer than the parent chain's MTP and not too
+	/// far in the future relative to `adjusted_time`
+	fn validate_header_time(&self, header: &BlockHeader, height: u32, adjusted_time: u32) -> Result<()> {
+		if height == 0 {
+			return Ok(());
+		}
+
+		let parent_hash = header.prev_hash();
+		let mtp = self
+			.median_time_past_for_head(parent_hash)
+			.ok_or_else(|| anyhow!("failed to compute MTP for parent {parent_hash}"))?;
+
+		let max_future = Self::max_future_time(height, self.params.v2_fork_height);
+		Self::check_timestamp(header.timestamp(), mtp, adjusted_time, max_future)
+	}
+
+	/// Checks that `timestamp` is strictly after `mtp` and not more than
+	/// `max_future` seconds past `adjusted_time`
+	fn check_timestamp(timestamp: u32, mtp: u32, adjusted_time: u32, max_future: u32) -> Result<()> {
+		if timestamp <= mtp {
+			bail!("time-too-old: header timestamp {timestamp} <= MTP {mtp}");
+		}
+		let max_time = adjusted_time.saturating_add(max_future);
+		if timestamp > max_time {
+			bail!("time-too-new: header timestamp {timestamp} > adjusted_time + {max_future} ({max_time})");
+		}
+		Ok(())
+	}
+
+	/// Returns the future-time limit that applies at `height`
+	const fn max_future_time(height: u32, fork_height: u32) -> u32 {
+		if height >= fork_height {
+			V2_MAX_FUTURE_BLOCK_TIME
+		} else {
+			V1_MAX_FUTURE_BLOCK_TIME
+		}
+	}
+
 	/// Creates a new header store initialized with the genesis block at height 0
 	///
 	/// The LRU cache is unbounded (no backend), so nothing gets evicted.
@@ -639,6 +710,14 @@ impl HeaderStore {
 	/// If a backend is configured, the header is persisted BEFORE being added
 	/// to in-memory state. A persist failure prevents the in-memory insert
 	pub fn add_header(&mut self, header: &BlockHeader) -> Result<u32> {
+		self.add_header_with_time(header, Self::current_adjusted_time())
+	}
+
+	/// Adds a single block header to the active chain using the provided adjusted time
+	///
+	/// This is used by network handlers and tests that need deterministic
+	/// timestamp validation
+	pub fn add_header_with_time(&mut self, header: &BlockHeader, adjusted_time: u32) -> Result<u32> {
 		let (hash, height) = self.validate_header(header)?;
 
 		// Validate difficulty target matches expected value
@@ -658,6 +737,9 @@ impl HeaderStore {
 				header.bits()
 			);
 		}
+
+		self.validate_header_time(header, height, adjusted_time)
+			.with_context(|| format!("header at height {height} fails contextual time checks"))?;
 
 		self.validate_pow_and_checkpoint(hash, header, height)?;
 
@@ -688,7 +770,12 @@ impl HeaderStore {
 	/// If a backend is configured, the entire batch is persisted in a single
 	/// transaction BEFORE being added to in-memory state
 	pub fn add_headers(&mut self, headers: &[BlockHeader]) -> Result<u32> {
-		let validated = self.validate_batch(headers)?;
+		self.add_headers_with_time(headers, Self::current_adjusted_time())
+	}
+
+	/// Adds multiple block headers in sequence using the provided adjusted time
+	pub fn add_headers_with_time(&mut self, headers: &[BlockHeader], adjusted_time: u32) -> Result<u32> {
+		let validated = self.validate_batch(headers, adjusted_time)?;
 
 		if validated.is_empty() {
 			return Ok(0);
@@ -724,7 +811,16 @@ impl HeaderStore {
 	/// call `persist_and_activate_batch` outside the write lock to avoid
 	/// blocking readers during disk I/O
 	pub fn validate_and_commit(&mut self, headers: &[BlockHeader]) -> Result<Vec<(Hash256, BlockHeader, u32, U256)>> {
-		let validated = self.validate_batch(headers)?;
+		self.validate_and_commit_with_time(headers, Self::current_adjusted_time())
+	}
+
+	/// Validates and commits headers using the provided adjusted time
+	pub fn validate_and_commit_with_time(
+		&mut self,
+		headers: &[BlockHeader],
+		adjusted_time: u32,
+	) -> Result<Vec<(Hash256, BlockHeader, u32, U256)>> {
+		let validated = self.validate_batch(headers, adjusted_time)?;
 
 		if validated.is_empty() {
 			return Ok(Vec::new());
@@ -765,7 +861,11 @@ impl HeaderStore {
 	/// in parallel using rayon, since each SHA-256d call is independent and
 	/// CPU-expensive (~2ms per header)
 	#[allow(clippy::too_many_lines)] // validation steps are sequential and splitting would obscure the flow
-	fn validate_batch<'a>(&self, headers: &'a [BlockHeader]) -> Result<Vec<(Hash256, &'a BlockHeader, u32, U256)>> {
+	fn validate_batch<'a>(
+		&self,
+		headers: &'a [BlockHeader],
+		adjusted_time: u32,
+	) -> Result<Vec<(Hash256, &'a BlockHeader, u32, U256)>> {
 		if headers.is_empty() {
 			return Ok(Vec::new());
 		}
@@ -844,6 +944,28 @@ impl HeaderStore {
 			if height >= self.params.auxpow_start_height && header.is_legacy() {
 				bail!("legacy block at height {height} not allowed after auxpow activation");
 			}
+			if !header.is_legacy() && self.params.strict_chain_id && header.chain_id() != self.params.auxpow_chain_id {
+				bail!(
+					"block at height {height} has wrong chain ID {} (expected {})",
+					header.chain_id(),
+					self.params.auxpow_chain_id
+				);
+			}
+
+			let parent_height = height
+				.checked_sub(1)
+				.ok_or_else(|| anyhow!("cannot compute parent height for header at height {height}"))?;
+			let mtp = lookup
+				.header_at(parent_height)
+				.and_then(|_| {
+					self.profile
+						.block_rules
+						.compute_median_time_past(&lookup, parent_height)
+				})
+				.ok_or_else(|| anyhow!("failed to compute MTP for parent {}", header.prev_hash()))?;
+			let max_future = Self::max_future_time(height, self.params.v2_fork_height);
+			Self::check_timestamp(header.timestamp(), mtp, adjusted_time, max_future)
+				.with_context(|| format!("header at height {height} fails contextual time checks"))?;
 
 			// Compute cumulative chainwork
 			let prev_hash = header.prev_hash();
@@ -1085,11 +1207,21 @@ impl HeaderStore {
 		&self.params
 	}
 
+	/// Returns a reference to the active consensus profile
+	pub fn profile(&self) -> &ConsensusProfile {
+		self.profile.as_ref()
+	}
+
 	/// Accepts a single header that may create or extend a fork
 	///
 	/// Unlike `add_header` which only accepts headers extending the active tip,
 	/// this method accepts headers extending any known block. Used post-IBD
 	pub fn accept_header(&mut self, header: BlockHeader) -> Result<AcceptResult> {
+		self.accept_header_with_time(header, Self::current_adjusted_time())
+	}
+
+	/// Accepts a single header using the provided adjusted time
+	pub fn accept_header_with_time(&mut self, header: BlockHeader, adjusted_time: u32) -> Result<AcceptResult> {
 		let hash = header.block_hash();
 
 		// Already known?
@@ -1120,10 +1252,20 @@ impl HeaderStore {
 			bail!("invalid difficulty on fork header at height {height}");
 		}
 
+		self.validate_header_time(&header, height, adjusted_time)
+			.with_context(|| format!("fork header at height {height} fails contextual time checks"))?;
+
 		// After AuxPoW activation, miners must use versioned headers with
 		// a chain ID instead of legacy version==1 blocks
 		if height >= self.params.auxpow_start_height && header.is_legacy() {
 			bail!("legacy fork header at height {height} not allowed after auxpow activation");
+		}
+		if !header.is_legacy() && self.params.strict_chain_id && header.chain_id() != self.params.auxpow_chain_id {
+			bail!(
+				"fork header at height {height} has wrong chain ID {} (expected {})",
+				header.chain_id(),
+				self.params.auxpow_chain_id
+			);
 		}
 
 		// Validate the full merge-mining proof if the AuxPoW flag is set.

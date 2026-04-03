@@ -22,7 +22,7 @@ const GENESIS_HEADER: BlockHeader = BlockHeader::v1(1, Hash256::ZERO, Hash256::Z
 
 /// Builds a fake block header whose `prev_hash` is the given hash
 const fn make_header(prev_hash: Hash256, nonce: u32) -> BlockHeader {
-	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_400_000_000, 0x1d00_ffff, nonce)
+	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_313_458_000 + nonce, 0x1d00_ffff, nonce)
 }
 
 fn genesis_hash() -> Hash256 {
@@ -124,6 +124,96 @@ fn accept_header_rejects_orphan() {
 
 	let orphan = make_header(Hash256::from_bytes([0xAB; 32]), 999);
 	assert!(store.accept_header(orphan).is_err());
+}
+
+#[test]
+fn add_headers_rejects_wrong_chain_id_post_auxpow() {
+	let params = ConsensusParams {
+		auxpow_start_height: 1,
+		..ConsensusParams::testing()
+	};
+	let mut store = HeaderStore::new(GENESIS_HEADER, params, Arc::new(ConsensusProfile::v1()));
+
+	let wrong_chain_id = BlockHeader::v1(
+		0x0003_0002,
+		genesis_hash(),
+		Hash256::ZERO,
+		1_400_000_000,
+		0x1d00_ffff,
+		100,
+	);
+
+	let err = store.add_headers(&[wrong_chain_id]).unwrap_err();
+	assert!(err.to_string().contains("wrong chain ID"), "{err}");
+}
+
+#[test]
+fn accept_header_rejects_wrong_chain_id_on_fork() {
+	let params = ConsensusParams {
+		auxpow_start_height: 1,
+		..ConsensusParams::testing()
+	};
+	let mut store = HeaderStore::new(GENESIS_HEADER, params, Arc::new(ConsensusProfile::v1()));
+
+	// Extend the active chain by one block so genesis becomes a fork point
+	let active = BlockHeader::v1(
+		0x0002_0102,
+		genesis_hash(),
+		Hash256::ZERO,
+		1_313_458_001,
+		0x1d00_ffff,
+		50,
+	);
+	store.add_headers(&[active]).unwrap();
+
+	// Fork from genesis with wrong chain ID
+	let wrong_chain_id = BlockHeader::v1(
+		0x0003_0002,
+		genesis_hash(),
+		Hash256::ZERO,
+		1_400_000_000,
+		0x1d00_ffff,
+		200,
+	);
+
+	let err = store.accept_header(wrong_chain_id).unwrap_err();
+	assert!(err.to_string().contains("wrong chain ID"), "{err}");
+}
+
+#[test]
+fn accept_header_uses_fork_mtp_not_active_chain_mtp() {
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let adjusted_time = 2_000_000_000;
+
+	let mut active_prev = genesis_hash();
+	for i in 1..=11 {
+		let header = BlockHeader::v1(1, active_prev, Hash256::ZERO, 1_313_458_000 + i, 0x1d00_ffff, i * 100);
+		active_prev = header.block_hash();
+		store.add_header_with_time(&header, adjusted_time).unwrap();
+	}
+
+	let mut fork_prev = genesis_hash();
+	for i in 1..=11 {
+		let header = BlockHeader::v1(
+			1,
+			fork_prev,
+			Hash256::ZERO,
+			1_313_459_000 + i,
+			0x1d00_ffff,
+			10_000 + i * 100,
+		);
+		fork_prev = header.block_hash();
+		store.accept_header_with_time(header, adjusted_time).unwrap();
+	}
+
+	let stale_on_fork = BlockHeader::v1(1, fork_prev, Hash256::ZERO, 1_313_459_005, 0x1d00_ffff, 99_999);
+	let err = store.accept_header_with_time(stale_on_fork, adjusted_time).unwrap_err();
+	let msg = format!("{err:#}");
+	assert!(msg.contains("time-too-old"), "{msg}");
 }
 
 // -- find_fork_point tests --

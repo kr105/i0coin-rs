@@ -56,6 +56,7 @@ pub fn activate_best_chain(
 	block_store: &BlockStore,
 	mempool: &mut Mempool,
 	wallet_tx: Option<&tokio::sync::mpsc::UnboundedSender<WalletNotification>>,
+	adjusted_time: u32,
 ) -> Result<ActivateResult> {
 	let (best_hash, _, _) = headers.best_tip();
 	let active_hash = chainstate.tip();
@@ -133,6 +134,19 @@ pub fn activate_best_chain(
 	for &(hash, height) in &connect_path {
 		info!(height, hash = %hash, "connecting block");
 		let block = block_store.load_and_deserialize(&hash)?;
+		let mtp = headers
+			.median_time_past_for_head(block.header.prev_hash())
+			.ok_or_else(|| {
+				anyhow::anyhow!(
+					"failed to compute MTP for reorg block parent {}",
+					block.header.prev_hash()
+				)
+			})?;
+		headers
+			.profile()
+			.block_rules
+			.check_block_context(&block, height, mtp, adjusted_time)
+			.with_context(|| format!("reorg block at height {height} fails contextual validation"))?;
 		match chainstate.connect_block(&block, height, &hash) {
 			Ok(()) => {
 				// Notify wallet of connected block

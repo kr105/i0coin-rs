@@ -292,7 +292,9 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 				return;
 			}
 			let mut mempool_guard = mp.blocking_write();
-			match reorg::activate_best_chain(&mut headers, &cs, &bs, &mut mempool_guard, None) {
+			#[allow(clippy::cast_possible_truncation)] // Unix timestamp fits u32 until 2106
+			let adjusted_time = i0coin_core::utils::unix_now() as u32;
+			match reorg::activate_best_chain(&mut headers, &cs, &bs, &mut mempool_guard, None, adjusted_time) {
 				Ok(reorg::ActivateResult::Reorganized {
 					ref old_tip,
 					ref new_tip,

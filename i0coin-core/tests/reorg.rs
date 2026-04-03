@@ -86,7 +86,7 @@ fn make_coinbase(height: u32, value: i64) -> Transaction {
 
 fn make_block(prev_hash: Hash256, nonce: u32, txs: Vec<Transaction>) -> Block {
 	Block {
-		header: BlockHeader::v1(1, prev_hash, Hash256::ZERO, TEST_TIMESTAMP, TEST_BITS, nonce),
+		header: BlockHeader::v1(1, prev_hash, Hash256::ZERO, TEST_TIMESTAMP + nonce, TEST_BITS, nonce),
 		transactions: txs,
 	}
 }
@@ -256,6 +256,7 @@ fn activate_best_chain_already_best() {
 		&ctx.block_store,
 		&mut ctx.mempool,
 		None,
+		2_000_000_000,
 	)
 	.unwrap();
 	assert!(matches!(result, ActivateResult::AlreadyBest));
@@ -287,6 +288,7 @@ fn activate_best_chain_reorganizes_to_longer_fork() {
 		&ctx.block_store,
 		&mut ctx.mempool,
 		None,
+		2_000_000_000,
 	)
 	.unwrap();
 
@@ -330,6 +332,7 @@ fn activate_best_chain_need_blocks_when_fork_blocks_missing() {
 		&ctx.block_store,
 		&mut ctx.mempool,
 		None,
+		2_000_000_000,
 	)
 	.unwrap();
 
@@ -370,6 +373,7 @@ fn activate_best_chain_need_blocks_partial_availability() {
 		&ctx.block_store,
 		&mut ctx.mempool,
 		None,
+		2_000_000_000,
 	)
 	.unwrap();
 
@@ -410,6 +414,7 @@ fn activate_best_chain_rejects_deep_reorg() {
 		&ctx.block_store,
 		&mut ctx.mempool,
 		None,
+		2_000_000_000,
 	);
 
 	assert!(result.is_err());
@@ -459,6 +464,7 @@ fn activate_best_chain_rolls_back_on_invalid_fork_block() {
 		&ctx.block_store,
 		&mut ctx.mempool,
 		None,
+		2_000_000_000,
 	);
 
 	assert!(result.is_err());
