@@ -98,6 +98,39 @@ pub struct ForkAwareBlockRules {
 }
 
 impl BlockRules for ForkAwareBlockRules {
+	fn check_header_context(
+		&self,
+		header: &BlockHeader,
+		height: u32,
+		median_time_past: u32,
+		adjusted_time: u32,
+		params: &ConsensusParams,
+	) -> Result<()> {
+		match header {
+			BlockHeader::V1(_) if height >= self.fork_height => {
+				warn!(
+					height,
+					fork_height = self.fork_height,
+					"v1 header at or after fork height"
+				);
+				bail!("v1 header at height {height} (fork activates at {})", self.fork_height);
+			}
+			BlockHeader::V2(_) if height < self.fork_height => {
+				warn!(height, fork_height = self.fork_height, "v2 header before fork height");
+				bail!("v2 header at height {height} (fork activates at {})", self.fork_height);
+			}
+			_ => {}
+		}
+
+		if height < self.fork_height {
+			self.v1
+				.check_header_context(header, height, median_time_past, adjusted_time, params)
+		} else {
+			self.v2
+				.check_header_context(header, height, median_time_past, adjusted_time, params)
+		}
+	}
+
 	fn check_block(&self, block: &Block) -> Result<()> {
 		// Structural checks: non-empty, single coinbase first
 		if block.transactions.is_empty() {
@@ -150,7 +183,6 @@ impl BlockRules for ForkAwareBlockRules {
 	}
 
 	fn check_block_context(&self, block: &Block, height: u32, median_time_past: u32, adjusted_time: u32) -> Result<()> {
-		// Enforce header variant matches expected version for this height
 		match &block.header {
 			BlockHeader::V1(_) if height >= self.fork_height => {
 				warn!(

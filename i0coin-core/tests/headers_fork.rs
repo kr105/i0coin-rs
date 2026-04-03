@@ -144,7 +144,8 @@ fn add_headers_rejects_wrong_chain_id_post_auxpow() {
 	);
 
 	let err = store.add_headers(&[wrong_chain_id]).unwrap_err();
-	assert!(err.to_string().contains("wrong chain ID"), "{err}");
+	let msg = format!("{err:#}");
+	assert!(msg.contains("wrong chain ID"), "{msg}");
 }
 
 #[test]
@@ -177,7 +178,8 @@ fn accept_header_rejects_wrong_chain_id_on_fork() {
 	);
 
 	let err = store.accept_header(wrong_chain_id).unwrap_err();
-	assert!(err.to_string().contains("wrong chain ID"), "{err}");
+	let msg = format!("{err:#}");
+	assert!(msg.contains("wrong chain ID"), "{msg}");
 }
 
 #[test]

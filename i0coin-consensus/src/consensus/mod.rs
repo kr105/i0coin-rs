@@ -83,6 +83,16 @@ pub trait SubsidyPolicy: Send + Sync {
 
 /// Block-level validation rules
 pub trait BlockRules: Send + Sync {
+	/// Validate a header against chain context (timestamps, version gating, chain ID)
+	fn check_header_context(
+		&self,
+		header: &crate::types::block::BlockHeader,
+		height: u32,
+		median_time_past: u32,
+		adjusted_time: u32,
+		params: &ConsensusParams,
+	) -> Result<()>;
+
 	/// Validate block structure (no chain context needed)
 	fn check_block(&self, block: &crate::types::block::Block) -> Result<()>;
 

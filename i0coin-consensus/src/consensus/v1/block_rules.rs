@@ -11,8 +11,8 @@ use anyhow::{Context, Result, bail};
 use tracing::warn;
 
 use crate::codec::varint_size;
-use crate::consensus::{BlockRules, ChainLookup};
-use crate::types::block::{Block, HEADER_SIZE};
+use crate::consensus::{BlockRules, ChainLookup, ConsensusParams};
+use crate::types::block::{Block, BlockHeader, HEADER_SIZE};
 use crate::types::transaction::{OutPoint, Transaction};
 
 use super::subsidy::{COIN, MAX_MONEY, get_block_subsidy};
@@ -40,6 +40,17 @@ const MIN_COINBASE_SCRIPTSIG: usize = 2;
 pub struct V1BlockRules;
 
 impl BlockRules for V1BlockRules {
+	fn check_header_context(
+		&self,
+		header: &BlockHeader,
+		height: u32,
+		median_time_past: u32,
+		adjusted_time: u32,
+		params: &ConsensusParams,
+	) -> Result<()> {
+		check_header_context(header, height, median_time_past, adjusted_time, params)
+	}
+
 	fn check_block(&self, block: &Block) -> Result<()> {
 		check_block(block)
 	}
@@ -59,6 +70,50 @@ impl BlockRules for V1BlockRules {
 	fn compute_median_time_past(&self, chain: &dyn ChainLookup, height: u32) -> Option<u32> {
 		crate::consensus::compute_median_time_past(chain, height)
 	}
+}
+
+/// Validates a v1 header against chain-dependent consensus rules
+pub fn check_header_context(
+	header: &BlockHeader,
+	height: u32,
+	median_time_past: u32,
+	adjusted_time: u32,
+	params: &ConsensusParams,
+) -> Result<()> {
+	let timestamp = header.timestamp();
+
+	if timestamp <= median_time_past {
+		warn!(
+			timestamp,
+			mtp = median_time_past,
+			"header timestamp not ahead of median-time-past"
+		);
+		bail!("time-too-old: header timestamp {timestamp} <= MTP {median_time_past}");
+	}
+
+	#[allow(clippy::arithmetic_side_effects)] // MAX_FUTURE_BLOCK_TIME is 150, no overflow risk
+	let max_time = adjusted_time + MAX_FUTURE_BLOCK_TIME;
+	if timestamp > max_time {
+		warn!(timestamp, max_time, "header timestamp too far in the future");
+		bail!("time-too-new: header timestamp {timestamp} > adjusted_time + {MAX_FUTURE_BLOCK_TIME} ({max_time})");
+	}
+
+	if height >= params.auxpow_start_height && header.is_legacy() {
+		bail!(
+			"legacy block at height {height} not allowed (height >= {})",
+			params.auxpow_start_height
+		);
+	}
+
+	if !header.is_legacy() && params.strict_chain_id && header.chain_id() != params.auxpow_chain_id {
+		bail!(
+			"block at height {height} has wrong chain ID {} (expected {})",
+			header.chain_id(),
+			params.auxpow_chain_id
+		);
+	}
+
+	Ok(())
 }
 
 /// Validates a block against chain-dependent consensus rules

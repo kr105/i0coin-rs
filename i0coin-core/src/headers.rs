@@ -11,8 +11,6 @@ use parking_lot::Mutex;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
-	consensus::v1::block_rules::MAX_FUTURE_BLOCK_TIME as V1_MAX_FUTURE_BLOCK_TIME,
-	consensus::v2::difficulty::MAX_FUTURE_BLOCK_TIME as V2_MAX_FUTURE_BLOCK_TIME,
 	consensus::{ChainLookup, ConsensusParams, ConsensusProfile, U256, work_from_bits},
 	storage::header_store_backend::HeaderStoreBackend,
 	types::{block::BlockHeader, hash::Hash256},
@@ -192,46 +190,6 @@ impl HeaderStore {
 		self.profile
 			.block_rules
 			.compute_median_time_past(&fork_lookup, stored.height)
-	}
-
-	/// Validates timestamp rules for a header using the ancestry of its parent
-	///
-	/// Headers must be strictly newer than the parent chain's MTP and not too
-	/// far in the future relative to `adjusted_time`
-	fn validate_header_time(&self, header: &BlockHeader, height: u32, adjusted_time: u32) -> Result<()> {
-		if height == 0 {
-			return Ok(());
-		}
-
-		let parent_hash = header.prev_hash();
-		let mtp = self
-			.median_time_past_for_head(parent_hash)
-			.ok_or_else(|| anyhow!("failed to compute MTP for parent {parent_hash}"))?;
-
-		let max_future = Self::max_future_time(height, self.params.v2_fork_height);
-		Self::check_timestamp(header.timestamp(), mtp, adjusted_time, max_future)
-	}
-
-	/// Checks that `timestamp` is strictly after `mtp` and not more than
-	/// `max_future` seconds past `adjusted_time`
-	fn check_timestamp(timestamp: u32, mtp: u32, adjusted_time: u32, max_future: u32) -> Result<()> {
-		if timestamp <= mtp {
-			bail!("time-too-old: header timestamp {timestamp} <= MTP {mtp}");
-		}
-		let max_time = adjusted_time.saturating_add(max_future);
-		if timestamp > max_time {
-			bail!("time-too-new: header timestamp {timestamp} > adjusted_time + {max_future} ({max_time})");
-		}
-		Ok(())
-	}
-
-	/// Returns the future-time limit that applies at `height`
-	const fn max_future_time(height: u32, fork_height: u32) -> u32 {
-		if height >= fork_height {
-			V2_MAX_FUTURE_BLOCK_TIME
-		} else {
-			V1_MAX_FUTURE_BLOCK_TIME
-		}
 	}
 
 	/// Creates a new header store initialized with the genesis block at height 0
@@ -628,27 +586,6 @@ impl HeaderStore {
 			}
 		}
 
-		// Non-legacy blocks must carry our chain ID. Without this, blocks from
-		// other Namecoin-derived chains could be injected into our chain
-		// (matches CheckBlockHeader in the C++ node)
-		if !header.is_legacy() && self.params.strict_chain_id && header.chain_id() != self.params.auxpow_chain_id {
-			bail!(
-				"block at height {height} has wrong chain ID {} (expected {})",
-				header.chain_id(),
-				self.params.auxpow_chain_id
-			);
-		}
-
-		// After AuxPoW activation, legacy blocks (version == 1) are no longer
-		// accepted. Miners must use versioned headers with a chain ID
-		// (matches ContextualCheckBlockHeader / AllowLegacyBlocks)
-		if height >= self.params.auxpow_start_height && header.is_legacy() {
-			bail!(
-				"legacy block at height {height} not allowed (height >= {})",
-				self.params.auxpow_start_height
-			);
-		}
-
 		// If the AuxPoW flag is set, validate the full merge-mining proof:
 		// merkle branches, coinbase commitment, chain ID exclusion, slot index.
 		// The actual PoW hash check happens below (pow_hash routes to the
@@ -738,8 +675,16 @@ impl HeaderStore {
 			);
 		}
 
-		self.validate_header_time(header, height, adjusted_time)
-			.with_context(|| format!("header at height {height} fails contextual time checks"))?;
+		if height > 0 {
+			let mtp = self
+				.median_time_past_for_head(header.prev_hash())
+				.ok_or_else(|| anyhow!("failed to compute MTP for parent {}", header.prev_hash()))?;
+			self
+				.profile
+				.block_rules
+				.check_header_context(header, height, mtp, adjusted_time, &self.params)
+				.with_context(|| format!("header at height {height} fails contextual time checks"))?;
+		}
 
 		self.validate_pow_and_checkpoint(hash, header, height)?;
 
@@ -939,19 +884,6 @@ impl HeaderStore {
 				}
 			}
 
-			// After AuxPoW activation, miners must use versioned headers with
-			// a chain ID instead of legacy version==1 blocks
-			if height >= self.params.auxpow_start_height && header.is_legacy() {
-				bail!("legacy block at height {height} not allowed after auxpow activation");
-			}
-			if !header.is_legacy() && self.params.strict_chain_id && header.chain_id() != self.params.auxpow_chain_id {
-				bail!(
-					"block at height {height} has wrong chain ID {} (expected {})",
-					header.chain_id(),
-					self.params.auxpow_chain_id
-				);
-			}
-
 			let parent_height = height
 				.checked_sub(1)
 				.ok_or_else(|| anyhow!("cannot compute parent height for header at height {height}"))?;
@@ -963,8 +895,10 @@ impl HeaderStore {
 						.compute_median_time_past(&lookup, parent_height)
 				})
 				.ok_or_else(|| anyhow!("failed to compute MTP for parent {}", header.prev_hash()))?;
-			let max_future = Self::max_future_time(height, self.params.v2_fork_height);
-			Self::check_timestamp(header.timestamp(), mtp, adjusted_time, max_future)
+			self
+				.profile
+				.block_rules
+				.check_header_context(header, height, mtp, adjusted_time, &self.params)
 				.with_context(|| format!("header at height {height} fails contextual time checks"))?;
 
 			// Compute cumulative chainwork
@@ -1252,20 +1186,15 @@ impl HeaderStore {
 			bail!("invalid difficulty on fork header at height {height}");
 		}
 
-		self.validate_header_time(&header, height, adjusted_time)
-			.with_context(|| format!("fork header at height {height} fails contextual time checks"))?;
-
-		// After AuxPoW activation, miners must use versioned headers with
-		// a chain ID instead of legacy version==1 blocks
-		if height >= self.params.auxpow_start_height && header.is_legacy() {
-			bail!("legacy fork header at height {height} not allowed after auxpow activation");
-		}
-		if !header.is_legacy() && self.params.strict_chain_id && header.chain_id() != self.params.auxpow_chain_id {
-			bail!(
-				"fork header at height {height} has wrong chain ID {} (expected {})",
-				header.chain_id(),
-				self.params.auxpow_chain_id
-			);
+		if height > 0 {
+			let mtp = self
+				.median_time_past_for_head(header.prev_hash())
+				.ok_or_else(|| anyhow!("failed to compute MTP for parent {}", header.prev_hash()))?;
+			self
+				.profile
+				.block_rules
+				.check_header_context(&header, height, mtp, adjusted_time, &self.params)
+				.with_context(|| format!("fork header at height {height} fails contextual time checks"))?;
 		}
 
 		// Validate the full merge-mining proof if the AuxPoW flag is set.

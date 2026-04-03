@@ -12,8 +12,8 @@ use tracing::warn;
 
 use crate::codec::varint_size;
 use crate::consensus::fee::{BaseFees, compute_dust_limit};
-use crate::consensus::{BlockRules, ChainLookup};
-use crate::types::block::Block;
+use crate::consensus::{BlockRules, ChainLookup, ConsensusParams};
+use crate::types::block::{Block, BlockHeader};
 use crate::types::transaction::{OutPoint, Transaction};
 
 use super::subsidy::TAIL_EMISSION;
@@ -42,6 +42,17 @@ const MIN_COINBASE_SCRIPTSIG: usize = 2;
 pub struct V2BlockRules;
 
 impl BlockRules for V2BlockRules {
+	fn check_header_context(
+		&self,
+		header: &BlockHeader,
+		height: u32,
+		median_time_past: u32,
+		adjusted_time: u32,
+		params: &ConsensusParams,
+	) -> Result<()> {
+		check_header_context(header, height, median_time_past, adjusted_time, params)
+	}
+
 	fn check_block(&self, block: &Block) -> Result<()> {
 		check_block(block)
 	}
@@ -61,6 +72,50 @@ impl BlockRules for V2BlockRules {
 	fn compute_median_time_past(&self, chain: &dyn ChainLookup, height: u32) -> Option<u32> {
 		crate::consensus::compute_median_time_past(chain, height)
 	}
+}
+
+/// Validates a v2 header against chain-dependent consensus rules
+pub fn check_header_context(
+	header: &BlockHeader,
+	height: u32,
+	median_time_past: u32,
+	adjusted_time: u32,
+	params: &ConsensusParams,
+) -> Result<()> {
+	let timestamp = header.timestamp();
+
+	if timestamp <= median_time_past {
+		warn!(
+			timestamp,
+			mtp = median_time_past,
+			"header timestamp not ahead of median-time-past"
+		);
+		bail!("time-too-old: header timestamp {timestamp} <= MTP {median_time_past}");
+	}
+
+	#[allow(clippy::arithmetic_side_effects)] // MAX_FUTURE_BLOCK_TIME is 300, no overflow risk
+	let max_time = adjusted_time + MAX_FUTURE_BLOCK_TIME;
+	if timestamp > max_time {
+		warn!(timestamp, max_time, "header timestamp too far in the future");
+		bail!("time-too-new: header timestamp {timestamp} > adjusted_time + {MAX_FUTURE_BLOCK_TIME} ({max_time})");
+	}
+
+	if let Some(header_height) = header.height()
+		&& header_height != height
+	{
+		warn!(header_height, expected = height, "v2 header height mismatch");
+		bail!("v2 header height {header_height} does not match expected {height}");
+	}
+
+	if params.strict_chain_id && header.chain_id() != params.auxpow_chain_id {
+		bail!(
+			"block at height {height} has wrong chain ID {} (expected {})",
+			header.chain_id(),
+			params.auxpow_chain_id
+		);
+	}
+
+	Ok(())
 }
 
 /// Validates a v2 block against chain-dependent consensus rules
