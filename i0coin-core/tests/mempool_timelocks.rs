@@ -270,13 +270,36 @@ fn mempool_chained_tx_with_sequence_lock_rejected() {
 	let parent_txid = mempool.accept_tx(parent, &cs).unwrap();
 
 	// Child spends parent's output with relative lock of 5
-	// Parent is unconfirmed, resolve_spent_output uses tip_height=100 as assumed height
-	// depth at next_height = 101 - 100 = 1 < 5 -> rejected
+	// Parent is unconfirmed and can first appear at next_height=101, so the
+	// child sees depth 0 until block 102.
 	let child_outpoint = OutPoint {
 		txid: parent_txid,
 		index: 0,
 	};
 	let child = make_v2_spend(child_outpoint, 800_000, 0, 5);
+	let err = mempool.accept_tx(child, &cs).unwrap_err();
+	assert!(err.to_string().contains("sequence lock"), "{err}");
+}
+
+#[test]
+fn mempool_chained_tx_with_sequence_one_rejected_until_parent_can_confirm() {
+	let dir = tempfile::tempdir().unwrap();
+	let profile = v2_profile();
+	let cs = set_tip_height(dir.path(), 100, Arc::clone(&profile));
+	seed_block_fees(&cs, 100);
+	let mut mempool = Mempool::new(profile);
+
+	let parent_outpoint = test_outpoint(12);
+	seed_utxo(&cs, &parent_outpoint, 1_000_000, 1);
+
+	let parent = make_v2_spend(parent_outpoint, 900_000, 0, 0xFFFF_FFFF);
+	let parent_txid = mempool.accept_tx(parent, &cs).unwrap();
+
+	let child_outpoint = OutPoint {
+		txid: parent_txid,
+		index: 0,
+	};
+	let child = make_v2_spend(child_outpoint, 800_000, 0, 1);
 	let err = mempool.accept_tx(child, &cs).unwrap_err();
 	assert!(err.to_string().contains("sequence lock"), "{err}");
 }

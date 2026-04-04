@@ -1016,7 +1016,8 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 	/// Handles `OP_CHECKLOCKTIMEVERIFY` (0xb1)
 	///
 	/// Peeks top stack value (does NOT pop). Fails if negative, if locktime
-	/// is disabled for this tx, or if `tx.locktime < stack_value`
+	/// is disabled for this tx, if either operand is time-based under V2,
+	/// or if `tx.locktime < stack_value`
 	fn op_cltv(&self) -> Result<(), ScriptError> {
 		let top = self.peek()?;
 		let lock_value = decode_script_number(top)?;
@@ -1041,7 +1042,12 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 		let lock_value = lock_value as u64;
 		let tx_locktime = u64::from(sig_ctx.tx.locktime());
 		let threshold = u64::from(LOCKTIME_THRESHOLD);
-		// Reject type mismatch: one height-based (< 500M) and one time-based (>= 500M)
+		// Post-fork consensus only supports height-based locktimes. Reject any
+		// time-based operand here so script behavior matches chainstate/mempool.
+		if lock_value >= threshold || tx_locktime >= threshold {
+			return Err(ScriptError::TimeBasedLocktimeUnsupported);
+		}
+		// Defense-in-depth for future rule changes that may re-enable time locks.
 		if (lock_value < threshold) != (tx_locktime < threshold) {
 			return Err(ScriptError::LocktimeTypeMismatch);
 		}
@@ -1064,10 +1070,6 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 		// stack_value is non-negative and fits in i64; cast to u32 for bit ops
 		#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
 		let stack_value = stack_value as u32;
-		// If bit 31 of stack value is set: disabled in script, acts as NOP
-		if stack_value & SEQUENCE_LOCKTIME_DISABLE_FLAG != 0 {
-			return Ok(());
-		}
 		let sig_ctx = self
 			.sig_ctx
 			.as_ref()

@@ -383,7 +383,10 @@ impl Mempool {
 			if let Some(output) = parent.tx.vout().get(outpoint.index as usize) {
 				return Ok(ResolvedInput {
 					tx_out: output.clone(),
-					height: chainstate.tip_height(),
+					// Mempool parents are created in the next block, not at the current
+					// tip. Using next_height keeps relative-lock policy aligned with
+					// consensus for parent+child packages.
+					height: chainstate.tip_height().saturating_add(1),
 					is_coinbase: false,
 				});
 			}

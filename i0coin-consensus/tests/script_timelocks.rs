@@ -91,14 +91,22 @@ fn csv_script(value: i64) -> Vec<u8> {
 	script
 }
 
-/// Push a raw u32 onto the script as a 4-byte push (for bit manipulation values
-/// that aren't valid script numbers like 0x80000000)
+/// Push a raw u32 onto the script as a 4-byte push
 fn csv_script_raw(value: u32) -> Vec<u8> {
 	let bytes = value.to_le_bytes();
 	let mut script = Vec::new();
 	script.push(0x04); // push 4 bytes
 	script.extend_from_slice(&bytes);
 	script.push(0xb2); // OP_CHECKSEQUENCEVERIFY
+	script
+}
+
+/// Push a raw byte vector then execute CSV
+fn csv_script_bytes(bytes: &[u8]) -> Vec<u8> {
+	let mut script = Vec::new();
+	script.push(bytes.len() as u8);
+	script.extend_from_slice(bytes);
+	script.push(0xb2);
 	script
 }
 
@@ -242,11 +250,11 @@ fn csv_fails_when_stack_value_negative() {
 }
 
 #[test]
-fn csv_succeeds_when_stack_has_disable_flag() {
-	// Stack value has bit 31 set -> CSV acts as NOP (disabled in script)
-	let script = csv_script_raw(0x8000_0000);
-	let stack = run_csv(&script, 0).unwrap();
-	assert_eq!(stack.len(), 1);
+fn csv_rejects_five_byte_stack_number() {
+	// CSV operands are decoded as script numbers and remain limited to 4 bytes.
+	let script = csv_script_bytes(&[0x00, 0x00, 0x00, 0x00, 0x01]);
+	let err = run_csv(&script, 0).unwrap_err();
+	assert_eq!(err, ScriptError::NumericOverflow);
 }
 
 #[test]
@@ -309,42 +317,39 @@ fn csv_zero_relative_lock_always_passes() {
 
 #[test]
 fn cltv_type_mismatch_height_stack_time_locktime() {
-	// stack < 500M (height), locktime >= 500M (time) -> type mismatch
+	// V2 rejects time-based locktimes entirely
 	let script = cltv_script(100);
 	let err = run_cltv(&script, 500_000_000, 0).unwrap_err();
-	assert_eq!(err, ScriptError::LocktimeTypeMismatch);
+	assert_eq!(err, ScriptError::TimeBasedLocktimeUnsupported);
 }
 
 #[test]
 fn cltv_type_mismatch_time_stack_height_locktime() {
-	// stack >= 500M (time), locktime < 500M (height) -> type mismatch
-	// 500_000_000 fits in 4-byte script number (0x1DCD6500)
+	// Time-based CLTV operands are not supported in V2
 	let script = cltv_script(500_000_000);
 	let err = run_cltv(&script, 100, 0).unwrap_err();
-	assert_eq!(err, ScriptError::LocktimeTypeMismatch);
+	assert_eq!(err, ScriptError::TimeBasedLocktimeUnsupported);
 }
 
 #[test]
-fn cltv_same_type_both_time_based() {
-	// Both >= 500M (time type) -> same type, passes if locktime >= stack
+fn cltv_rejects_time_based_locktime_even_when_both_operands_match() {
 	let script = cltv_script(500_000_000);
-	let stack = run_cltv(&script, 500_000_001, 0).unwrap();
-	assert_eq!(stack.len(), 1);
+	let err = run_cltv(&script, 500_000_001, 0).unwrap_err();
+	assert_eq!(err, ScriptError::TimeBasedLocktimeUnsupported);
 }
 
 #[test]
-fn cltv_at_locktime_boundary() {
-	// stack at max 4-byte script number, locktime at u32 max
-	// 0x7FFFFFFF = 2_147_483_647 -- both >= 500M -> same type
+fn cltv_rejects_time_based_locktime_at_upper_boundary() {
+	// 0x7FFFFFFF is the largest 4-byte script number and is still time-based.
 	let script = cltv_script(0x7FFF_FFFF);
-	let stack = run_cltv(&script, 0xFFFF_FFFF, 0).unwrap();
-	assert_eq!(stack.len(), 1);
+	let err = run_cltv(&script, 0xFFFF_FFFF, 0).unwrap_err();
+	assert_eq!(err, ScriptError::TimeBasedLocktimeUnsupported);
 }
 
 #[test]
 fn cltv_at_threshold_boundary() {
-	// stack=499_999_999, locktime=500_000_000 -> different types
+	// Threshold itself is time-based and therefore rejected in V2
 	let script = cltv_script(499_999_999);
 	let err = run_cltv(&script, 500_000_000, 0).unwrap_err();
-	assert_eq!(err, ScriptError::LocktimeTypeMismatch);
+	assert_eq!(err, ScriptError::TimeBasedLocktimeUnsupported);
 }
