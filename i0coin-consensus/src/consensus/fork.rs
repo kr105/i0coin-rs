@@ -10,7 +10,6 @@
 use anyhow::{Context, Result, bail};
 use tracing::warn;
 
-use crate::codec::varint_size;
 use crate::consensus::fee::BaseFees;
 use crate::consensus::v1::block_rules::{MAX_BLOCK_WEIGHT, V1BlockRules, WITNESS_SCALE_FACTOR};
 use crate::consensus::v1::difficulty::V1Difficulty;
@@ -25,7 +24,7 @@ use crate::consensus::v2::subsidy::V2Subsidy;
 use crate::consensus::{
 	BlockRules, ChainLookup, ConsensusParams, DifficultyPolicy, PowValidator, ScriptConfig, SubsidyPolicy,
 };
-use crate::types::block::{Block, BlockHeader, HEADER_SIZE, V2_HEADER_SIZE};
+use crate::types::block::{Block, BlockHeader};
 use crate::types::transaction::{Transaction, TxOut};
 
 /// Fork-aware subsidy that switches from v1 halving to v2 tail emission
@@ -227,40 +226,14 @@ impl BlockRules for ForkAwareBlockRules {
 	}
 }
 
-/// Computes the serialized size of a v1 block in bytes (80-byte header)
+/// Computes the serialized size of a v1 block in bytes (includes `AuxPoW` if present)
 fn v1_block_serialized_size(block: &Block) -> u64 {
-	// tx_count bounded by available memory; truncation impossible on 64-bit
-	#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
-	let tx_count = block.transactions.len() as u64;
-
-	// Sum of bounded sizes cannot overflow u64
-	#[allow(clippy::arithmetic_side_effects)]
-	let size = HEADER_SIZE as u64
-		+ varint_size(tx_count)
-		+ block
-			.transactions
-			.iter()
-			.map(|tx| tx.to_bytes().len() as u64)
-			.sum::<u64>();
-
-	size
+	block.serialized_size()
 }
 
 /// Computes the serialized size of a v2 block in bytes (256-byte header)
 fn v2_block_serialized_size(block: &Block) -> u64 {
-	#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
-	let tx_count = block.transactions.len() as u64;
-
-	#[allow(clippy::arithmetic_side_effects)]
-	let size = V2_HEADER_SIZE as u64
-		+ varint_size(tx_count)
-		+ block
-			.transactions
-			.iter()
-			.map(|tx| tx.to_bytes().len() as u64)
-			.sum::<u64>();
-
-	size
+	block.serialized_size()
 }
 
 /// Fork-aware `PoW` that dispatches by header variant

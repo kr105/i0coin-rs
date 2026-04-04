@@ -10,7 +10,6 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, bail};
 use tracing::warn;
 
-use crate::codec::varint_size;
 use crate::consensus::fee::{BaseFees, compute_dust_limit};
 use crate::consensus::{BlockRules, ChainLookup, ConsensusParams};
 use crate::types::block::{Block, BlockHeader};
@@ -217,21 +216,7 @@ pub fn check_block(block: &Block) -> Result<()> {
 
 /// Computes the serialized size of a v2 block in bytes
 fn block_serialized_size(block: &Block) -> u64 {
-	// tx_count bounded by available memory; truncation impossible on 64-bit
-	#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation)]
-	let tx_count = block.transactions.len() as u64;
-
-	// Sum of bounded sizes cannot overflow u64
-	#[allow(clippy::arithmetic_side_effects)]
-	let size = crate::types::block::V2_HEADER_SIZE as u64
-		+ varint_size(tx_count)
-		+ block
-			.transactions
-			.iter()
-			.map(|tx| tx.to_bytes().len() as u64)
-			.sum::<u64>();
-
-	size
+	block.serialized_size()
 }
 
 /// Validates a v2 transaction against context-free consensus rules

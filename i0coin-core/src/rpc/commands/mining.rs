@@ -194,12 +194,25 @@ fn handle_getblocktemplate<'a>(
 			longpoll_wait(state, old_count).await;
 		}
 
-		// Gather chain tip info under the header_store lock, then drop it
-		// before any .await (parking_lot guard is !Send)
+		// Anchor to chainstate tip -- the last fully connected block.
+		// Drop the header_store guard before any .await (parking_lot guard is !Send)
 		let (tip_hash, new_height, bits, mtp) = {
+			// Anchor to chainstate tip -- the last fully connected block
+			let cs_tip = state.chainstate.tip();
+			let cs_height = state.chainstate.tip_height();
+			let new_height = cs_height.saturating_add(1);
+
 			let header_store = state.node_manager.header_store.read();
-			let (tip_hash, tip_height, _) = header_store.best_tip();
-			let new_height = tip_height.saturating_add(1);
+
+			// Refuse templates if chainstate is behind header tip (still syncing)
+			let (_, hs_height, _) = header_store.best_tip();
+			if cs_height < hs_height {
+				drop(header_store);
+				return Err(RpcError::new(
+					error::CLIENT_IN_INITIAL_DOWNLOAD,
+					"chainstate is behind header tip, still syncing blocks",
+				));
+			}
 
 			let bits = state
 				.profile
@@ -210,11 +223,11 @@ fn handle_getblocktemplate<'a>(
 			let mtp = state
 				.profile
 				.block_rules
-				.compute_median_time_past(&*header_store, tip_height)
+				.compute_median_time_past(&*header_store, cs_height)
 				.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "failed to compute median time past"))?;
 
 			drop(header_store);
-			(tip_hash, new_height, bits, mtp)
+			(cs_tip, new_height, bits, mtp)
 		};
 
 		// Select mempool transactions
@@ -224,11 +237,16 @@ fn handle_getblocktemplate<'a>(
 		let selected = mempool.select_transactions(max_tx_space);
 
 		let mut total_fees: u64 = 0;
+		let mut miner_fees: u64 = 0;
 		let mut transactions = Vec::new();
 		for sel in &selected {
 			let tx_bytes = sel.entry.tx.to_bytes();
 			let tx_hex = hex_encode(&tx_bytes);
 			total_fees = total_fees.saturating_add(sel.entry.fee);
+			// Miner fee = priority_fee_rate * tx_size (same formula as connect_block)
+			#[allow(clippy::cast_possible_truncation)] // tx size always fits in u64
+			let miner_fee = sel.entry.priority_fee_rate.saturating_mul(sel.entry.size as u64);
+			miner_fees = miner_fees.saturating_add(miner_fee);
 			transactions.push(json!({
 				"data": tx_hex,
 				"hash": sel.entry.tx.txid().to_string(),
@@ -249,8 +267,14 @@ fn handle_getblocktemplate<'a>(
 
 		// Coinbase value = subsidy + fees
 		let subsidy = state.profile.subsidy.block_subsidy(new_height);
-		let fees_i64 =
-			i64::try_from(total_fees).map_err(|_| RpcError::new(error::INTERNAL_ERROR, "total fees overflow i64"))?;
+		// Post-fork: miners claim only priority fees (base fees are burned)
+		let claimable_fees = if new_height >= state.chainstate.fork_height() {
+			miner_fees
+		} else {
+			total_fees
+		};
+		let fees_i64 = i64::try_from(claimable_fees)
+			.map_err(|_| RpcError::new(error::INTERNAL_ERROR, "claimable fees overflow i64"))?;
 		let coinbasevalue = subsidy
 			.checked_add(fees_i64)
 			.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "coinbase value overflow"))?;
@@ -373,16 +397,18 @@ fn handle_proposal(state: &RpcState, request_obj: Option<&serde_json::Map<String
 		Err(e) => return Ok(Value::String(format!("{e:#}"))),
 	};
 
-	// Single lock scope to avoid TOCTOU between tip lookup and MTP calculation
+	// Anchor to chainstate tip -- the last fully connected block
 	let (expected_height, expected_bits, mtp) = {
-		let header_store = state.node_manager.header_store.read();
-		let (tip_hash, tip_height, _) = header_store.best_tip();
+		let cs_tip = state.chainstate.tip();
+		let cs_height = state.chainstate.tip_height();
 
-		if block.header.prev_hash() != tip_hash {
+		if block.header.prev_hash() != cs_tip {
 			return Ok(Value::String("inconclusive-not-best-prevblk".into()));
 		}
 
-		let height = tip_height.saturating_add(1);
+		let height = cs_height.saturating_add(1);
+		let header_store = state.node_manager.header_store.read();
+
 		let bits = state
 			.profile
 			.difficulty
@@ -392,7 +418,7 @@ fn handle_proposal(state: &RpcState, request_obj: Option<&serde_json::Map<String
 		let mtp = state
 			.profile
 			.block_rules
-			.compute_median_time_past(&*header_store, tip_height)
+			.compute_median_time_past(&*header_store, cs_height)
 			.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "failed to compute median time past"))?;
 
 		drop(header_store);
@@ -468,8 +494,8 @@ fn handle_submitblock<'a>(
 
 		let hash = block.header.block_hash();
 
-		// Single lock scope: duplicate check, prev_hash validation,
-		// difficulty, and MTP in one pass to avoid TOCTOU
+		// Duplicate check first, then anchor to chainstate tip for
+		// difficulty/MTP. Two separate read-lock acquisitions is fine
 		let (expected_height, expected_bits, mtp) = {
 			let header_store = state.node_manager.header_store.read();
 			if let Some(stored) = header_store.get(&hash) {
@@ -482,18 +508,19 @@ fn handle_submitblock<'a>(
 				warn!(hash = %hash, status, "submitblock rejected");
 				return Ok(Value::String(status.into()));
 			}
+			drop(header_store);
 
-			let (tip_hash, tip_height, _) = header_store.best_tip();
+			let cs_tip = state.chainstate.tip();
+			let cs_height = state.chainstate.tip_height();
 
-			// Only accept blocks that build on the current tip, consistent
-			// with handle_proposal. Blocks on stale tips would get wrong
-			// MTP/difficulty context
-			if block.header.prev_hash() != tip_hash {
+			if block.header.prev_hash() != cs_tip {
 				warn!(hash = %hash, "submitblock rejected: not building on current tip");
 				return Ok(Value::String("inconclusive-not-best-prevblk".into()));
 			}
 
-			let height = tip_height.saturating_add(1);
+			let height = cs_height.saturating_add(1);
+
+			let header_store = state.node_manager.header_store.read();
 
 			let bits = state
 				.profile
@@ -504,7 +531,7 @@ fn handle_submitblock<'a>(
 			let mtp = state
 				.profile
 				.block_rules
-				.compute_median_time_past(&*header_store, tip_height)
+				.compute_median_time_past(&*header_store, cs_height)
 				.ok_or_else(|| RpcError::new(error::INTERNAL_ERROR, "failed to compute median time past"))?;
 
 			drop(header_store);

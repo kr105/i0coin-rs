@@ -8,7 +8,7 @@ use byteorder::{LittleEndian, ReadBytesExt};
 use super::hash::{HASH_LEN, Hash256, double_sha256};
 use super::transaction::Transaction;
 use crate::auxpow::AuxPow;
-use crate::codec::{decode_varint, write_varint};
+use crate::codec::{decode_varint, varint_size, write_varint};
 use crate::consensus::Hasher;
 use crate::consensus::v1::hash::V1Hasher;
 
@@ -345,6 +345,37 @@ impl BlockHeader {
 		Ok(Self::V1(V1Header { core, auxpow: None }))
 	}
 
+	/// Computes the block hash from a raw network block payload
+	///
+	/// Peeks at the version field (first 4 bytes) to determine V1 vs V2,
+	/// then parses just the header and returns it with its hash. This avoids
+	/// full block parsing when only the hash is needed (e.g. the peer
+	/// block receive path)
+	pub fn hash_from_network_payload(payload: &[u8]) -> Result<(Self, Hash256)> {
+		if payload.len() < HEADER_SIZE {
+			return Err(anyhow!(
+				"block payload too short: {} bytes, need at least {}",
+				payload.len(),
+				HEADER_SIZE
+			));
+		}
+
+		let mut cursor = Cursor::new(payload);
+		let version = cursor
+			.read_i32::<LittleEndian>()
+			.context("failed to read block version")?;
+		cursor.set_position(0);
+
+		let header = if version & 0xFF == 2 && payload.len() >= V2_HEADER_SIZE {
+			Self::from_v2_cursor(&mut cursor)?
+		} else {
+			Self::from_cursor(&mut cursor)?
+		};
+
+		let hash = header.block_hash();
+		Ok((header, hash))
+	}
+
 	/// Deserializes a header from a cursor, advancing it by 80 bytes
 	pub fn from_cursor(cursor: &mut Cursor<&[u8]>) -> Result<Self> {
 		let core = HeaderCore::from_cursor(cursor)?;
@@ -443,6 +474,49 @@ pub struct Block {
 }
 
 impl Block {
+	/// Returns the serialized size of this block in bytes (wire format)
+	///
+	/// Includes the header (with `AuxPoW` for V1), varint tx count, and all
+	/// transactions. Equivalent to `to_bytes().len()` without a single
+	/// full-block allocation (still allocates per-component internally)
+	pub fn serialized_size(&self) -> u64 {
+		#[allow(clippy::cast_possible_truncation)]
+		// tx_count bounded by available memory; truncation impossible on 64-bit
+		let tx_count = self.transactions.len() as u64;
+
+		let header_size: u64 = match &self.header {
+			BlockHeader::V1(h) => {
+				#[allow(clippy::cast_possible_truncation)]
+				// auxpow.to_bytes() is bounded by wire format size; truncation impossible in practice
+				let auxpow_size = h.auxpow.as_ref().map_or(0u64, |ap| ap.to_bytes().len() as u64);
+				#[allow(clippy::arithmetic_side_effects)]
+				// HEADER_SIZE (80) + auxpow_size cannot overflow u64
+				{
+					HEADER_SIZE as u64 + auxpow_size
+				}
+			}
+			BlockHeader::V2(_) => V2_HEADER_SIZE as u64,
+		};
+
+		#[allow(clippy::arithmetic_side_effects)]
+		// sum of bounded sizes cannot overflow u64
+		let size = header_size
+			+ varint_size(tx_count)
+			+ self
+				.transactions
+				.iter()
+				.map(|tx| {
+					#[allow(clippy::cast_possible_truncation)]
+					// tx.to_bytes() bounded by memory; truncation impossible in practice
+					{
+						tx.to_bytes().len() as u64
+					}
+				})
+				.sum::<u64>();
+
+		size
+	}
+
 	/// Serializes a block to its wire format
 	///
 	/// V1: 80-byte header core + `AuxPoW` (if present) + varint tx count + transactions.
@@ -492,6 +566,17 @@ impl Block {
 			let tx =
 				Transaction::from_v2_cursor(&mut cursor).with_context(|| format!("failed to parse transaction {i}"))?;
 			transactions.push(tx);
+		}
+
+		#[allow(clippy::cast_possible_truncation)] // cursor position bounded by input length
+		let consumed = cursor.position() as usize;
+		if consumed != bytes.len() {
+			#[allow(clippy::arithmetic_side_effects)]
+			// consumed < bytes.len() guaranteed by the inequality check above
+			return Err(anyhow!(
+				"v2 block has {} trailing bytes after parsing",
+				bytes.len() - consumed
+			));
 		}
 
 		Ok(Self { header, transactions })
@@ -557,6 +642,17 @@ impl Block {
 			let tx =
 				Transaction::from_cursor(&mut cursor).with_context(|| format!("failed to parse transaction {i}"))?;
 			transactions.push(tx);
+		}
+
+		#[allow(clippy::cast_possible_truncation)] // cursor position bounded by input length
+		let consumed = cursor.position() as usize;
+		if consumed != bytes.len() {
+			#[allow(clippy::arithmetic_side_effects)]
+			// consumed < bytes.len() guaranteed by the inequality check above
+			return Err(anyhow!(
+				"block has {} trailing bytes after parsing",
+				bytes.len() - consumed
+			));
 		}
 
 		Ok(Self { header, transactions })

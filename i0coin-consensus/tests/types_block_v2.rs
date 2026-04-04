@@ -370,3 +370,43 @@ fn v2_byte_layout() {
 	// reserved at offset 184 (72 bytes, all zero)
 	assert_eq!(&bytes[184..256], &[0u8; 72]);
 }
+
+#[test]
+fn v2_block_rejects_trailing_junk() {
+	let block = common::make_v2_block(100, 1_700_000_000);
+	let mut bytes = block.to_bytes();
+	bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+	let result = Block::from_v2_bytes(&bytes);
+	assert!(result.is_err(), "should reject block with trailing bytes");
+	let err_msg = result.unwrap_err().to_string();
+	assert!(
+		err_msg.contains("trailing"),
+		"error should mention trailing, got: {err_msg}"
+	);
+}
+
+#[test]
+fn v2_block_exact_bytes_accepted() {
+	let block = common::make_v2_block(100, 1_700_000_000);
+	let bytes = block.to_bytes();
+	let result = Block::from_v2_bytes(&bytes);
+	assert!(result.is_ok(), "exact bytes should be accepted");
+}
+
+// --- serialized_size tests ---
+
+#[test]
+fn serialized_size_matches_to_bytes_v2() {
+	let block = common::make_v2_block(100, 1_700_000_000);
+	assert_eq!(block.serialized_size(), block.to_bytes().len() as u64);
+}
+
+#[test]
+fn serialized_size_v2_includes_full_header() {
+	let block = common::make_v2_block(0, 1_700_000_000);
+	let size = block.serialized_size();
+	let wire_len = block.to_bytes().len() as u64;
+	assert_eq!(size, wire_len);
+	// V2 header is 256 bytes
+	assert!(size >= V2_HEADER_SIZE as u64);
+}

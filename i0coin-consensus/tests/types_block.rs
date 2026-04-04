@@ -3,9 +3,10 @@
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use i0coin_consensus::auxpow::AuxPow;
 use i0coin_consensus::consensus::v1::hash::V1Hasher;
 use i0coin_consensus::types::{
-	block::{Block, BlockHeader, HEADER_SIZE, compute_merkle_root},
+	block::{Block, BlockHeader, HEADER_SIZE, HeaderCore, V1Header, compute_merkle_root},
 	hash::{Hash256, double_sha256},
 	transaction::{OutPoint, Transaction, TxIn, TxOut},
 };
@@ -265,4 +266,113 @@ fn merkle_mutation_detected_at_inner_level() {
 
 	// Both produce the same root (the attack vector)
 	assert_eq!(root_short, root_long, "mutated tree must produce same root as original");
+}
+
+#[test]
+fn v1_block_rejects_trailing_junk() {
+	let cb = coinbase_tx();
+	let (merkle, _) = compute_merkle_root(&V1Hasher, &[cb.txid()]);
+	let header = BlockHeader::v1(1, Hash256::ZERO, merkle, 1_000_000, 0x1d00_ffff, 42);
+	let mut bytes = serialize_block(&header, &[cb]);
+	bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+	let result = Block::from_bytes(&bytes);
+	assert!(result.is_err(), "should reject block with trailing bytes");
+	let err_msg = result.unwrap_err().to_string();
+	assert!(
+		err_msg.contains("trailing"),
+		"error should mention trailing, got: {err_msg}"
+	);
+}
+
+#[test]
+fn v1_block_exact_bytes_accepted() {
+	let cb = coinbase_tx();
+	let (merkle, _) = compute_merkle_root(&V1Hasher, &[cb.txid()]);
+	let header = BlockHeader::v1(1, Hash256::ZERO, merkle, 1_000_000, 0x1d00_ffff, 42);
+	let bytes = serialize_block(&header, &[cb]);
+	let result = Block::from_bytes(&bytes);
+	assert!(result.is_ok(), "exact bytes should be accepted");
+}
+
+// --- serialized_size tests ---
+
+fn make_test_auxpow() -> AuxPow {
+	let coinbase_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig: vec![0x04, 0xff, 0xff, 0x00, 0x1d],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 5_000_000_000,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14],
+		}],
+		0,
+	);
+
+	let parent_header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_600_000_000, 0x1d00_ffff, 12345);
+
+	AuxPow {
+		coinbase_tx,
+		parent_block_hash: Hash256::ZERO,
+		coinbase_branch: vec![Hash256::ZERO, Hash256::ZERO],
+		coinbase_index: 0,
+		chain_branch: vec![Hash256::ZERO],
+		chain_index: 0,
+		parent_header,
+	}
+}
+
+#[test]
+fn serialized_size_matches_to_bytes_v1_no_auxpow() {
+	let cb = coinbase_tx();
+	let (merkle, _) = compute_merkle_root(&V1Hasher, &[cb.txid()]);
+	let header = BlockHeader::v1(1, Hash256::ZERO, merkle, 1_000_000, 0x1d00_ffff, 42);
+	let block = Block {
+		header,
+		transactions: vec![cb],
+	};
+	assert_eq!(block.serialized_size(), block.to_bytes().len() as u64);
+}
+
+#[test]
+fn serialized_size_matches_to_bytes_v1_with_auxpow() {
+	let cb = coinbase_tx();
+	let (merkle, _) = compute_merkle_root(&V1Hasher, &[cb.txid()]);
+	let auxpow = make_test_auxpow();
+	let header = BlockHeader::V1(V1Header {
+		core: HeaderCore {
+			// version & 0x100 signals auxpow; chain ID 2 (i0coin)
+			version: 0x0002_0100,
+			prev_hash: Hash256::ZERO,
+			merkle_root: merkle,
+			timestamp: 1_000_000,
+			bits: 0x1d00_ffff,
+			nonce: 42,
+		},
+		auxpow: Some(Box::new(auxpow)),
+	});
+	let block = Block {
+		header,
+		transactions: vec![cb],
+	};
+	assert_eq!(block.serialized_size(), block.to_bytes().len() as u64);
+}
+
+#[test]
+fn serialized_size_no_auxpow_matches_header_size() {
+	// Without AuxPoW the header portion should be exactly HEADER_SIZE (80) bytes
+	let cb = coinbase_tx();
+	let header = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0x1d00_ffff, 0);
+	let block = Block {
+		header,
+		transactions: vec![cb],
+	};
+	let size = block.serialized_size();
+	let wire_len = block.to_bytes().len() as u64;
+	assert_eq!(size, wire_len);
+	// Header contributes exactly 80 bytes in the no-auxpow case
+	assert!(size >= HEADER_SIZE as u64);
 }

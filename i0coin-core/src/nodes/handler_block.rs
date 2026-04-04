@@ -16,8 +16,8 @@ use crate::types::block::BlockHeader;
 /// download manager to process. Does not parse transactions or
 /// validate the merkle root
 pub(super) fn handle_block(node_manager: &Arc<NodeManager>, address: &IpAddr, payload: &[u8]) -> Result<()> {
-	let header = BlockHeader::from_bytes(payload).context("failed to parse block header from block message")?;
-	let hash = header.block_hash();
+	let (_header, hash) =
+		BlockHeader::hash_from_network_payload(payload).context("failed to parse block header from block message")?;
 
 	debug!(peer = %address, block = %hash, "received block");
 

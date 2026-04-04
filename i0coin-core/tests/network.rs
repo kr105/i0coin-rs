@@ -9,8 +9,8 @@ use std::{
 };
 
 use i0coin_core::network::{
-	MAX_MESSAGE_SIZE, Message, MessageParseError, NetworkAddress, NetworkQueue, decode_varint, decode_varstr,
-	write_varint, write_varstr,
+	MAX_MESSAGE_SIZE, MAX_PEER_BUFFER, Message, MessageParseError, NetworkAddress, NetworkQueue, decode_varint,
+	decode_varstr, write_varint, write_varstr,
 };
 
 /// Helper to build a varstr for test data (mirrors the cfg(test) `encode_varstr` in src)
@@ -226,4 +226,46 @@ fn network_queue_shrinks_buffer_after_large_drain() {
 	// After processing, the queue's internal buffer should have been consumed
 	let parsed = queue.get_next_message();
 	assert!(parsed.is_some());
+}
+
+// --- Per-peer buffer limit tests ---
+
+#[test]
+fn buffer_rejects_single_feed_exceeding_per_peer_limit() {
+	// A single data chunk larger than MAX_PEER_BUFFER must be rejected before any parsing,
+	// regardless of content. Buffer starts empty so the check fires immediately.
+	let mut queue = NetworkQueue::new();
+	let data = vec![0u8; MAX_PEER_BUFFER + 1];
+	let result = queue.process_incoming_data(&data);
+	assert!(result.is_err(), "should reject data exceeding per-peer buffer limit");
+}
+
+#[test]
+fn buffer_rejects_accumulated_data_exceeding_per_peer_limit() {
+	// Verify the limit applies across multiple calls, not just single large chunks.
+	// Use a valid incomplete message so the first call succeeds and data stays buffered.
+	let mut queue = NetworkQueue::new();
+
+	// Build a header that declares MAX_MESSAGE_SIZE bytes of payload -- the message
+	// won't complete until the full payload arrives, so data stays in the buffer
+	#[allow(clippy::cast_possible_truncation)] // MAX_MESSAGE_SIZE fits in u32
+	let declared_len = MAX_MESSAGE_SIZE as u32;
+	let mut header = Vec::with_capacity(24);
+	header.extend_from_slice(&[0xF1, 0xB2, 0xB3, 0xD4]); // NET_MAGIC
+	header.extend_from_slice(b"block\0\0\0\0\0\0\0"); // command (12 bytes)
+	header.extend_from_slice(&declared_len.to_le_bytes()); // payload length
+	header.extend_from_slice(&[0x00; 4]); // checksum placeholder
+
+	// Feed just the header -- incomplete message stays in buffer (24 bytes)
+	queue.process_incoming_data(&header).unwrap();
+
+	// Now feed enough bytes to push the total over MAX_PEER_BUFFER (header already buffered)
+	// MAX_PEER_BUFFER = MAX_MESSAGE_SIZE + 24, so feeding MAX_MESSAGE_SIZE + 1 bytes pushes
+	// total to 24 + MAX_MESSAGE_SIZE + 1 = MAX_PEER_BUFFER + 1
+	let overflow = vec![0u8; MAX_MESSAGE_SIZE + 1];
+	let result = queue.process_incoming_data(&overflow);
+	assert!(
+		result.is_err(),
+		"should reject data that accumulates past per-peer buffer limit"
+	);
 }

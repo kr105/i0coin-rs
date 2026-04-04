@@ -36,6 +36,13 @@ pub mod message_version;
 /// Maximum allowed size for a network message (32MB to accommodate block headers with `AuxPoW` data)
 pub const MAX_MESSAGE_SIZE: usize = 32_000_000;
 
+/// Maximum buffer size per peer connection
+///
+/// One full message payload plus the 24-byte protocol header is sufficient
+/// for any well-behaved peer. The previous limit of `MAX_MESSAGE_SIZE * 2`
+/// allowed ~64MB per peer, enabling memory exhaustion with many connections
+pub const MAX_PEER_BUFFER: usize = MAX_MESSAGE_SIZE + 24;
+
 /// Length of the command field in the network message
 const COMMAND_LENGTH: usize = 12;
 
@@ -430,9 +437,9 @@ impl NetworkQueue {
 	/// Processes incoming data, extracting complete messages and buffering incomplete ones
 	pub fn process_incoming_data(&mut self, data: &[u8]) -> Result<()> {
 		// Reject data that would push the buffer beyond safety limits
-		// buffer.len() + data.len() is bounded by MAX_MESSAGE_SIZE * 2 (max ~10MB); no overflow
+		// buffer.len() + data.len() is bounded by MAX_PEER_BUFFER; no overflow
 		#[allow(clippy::arithmetic_side_effects)]
-		if self.buffer.len() + data.len() > MAX_MESSAGE_SIZE * 2 {
+		if self.buffer.len() + data.len() > MAX_PEER_BUFFER {
 			return Err(anyhow!("Buffer would exceed safety limit"));
 		}
 
