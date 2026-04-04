@@ -479,39 +479,36 @@ fn handle_getblockbatch<'a>(
 	})
 }
 
-/// Resolves a block filter at the given height and returns its JSON representation
-fn filter_at_height(state: &RpcState, height: u32) -> Result<Value, RpcError> {
-	let header_store = state.node_manager.header_store.read();
-	let hash = header_store
-		.hash_at_height(height)
-		.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {height}")))?;
-
-	let stored = header_store
-		.get(&hash)
-		.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("header not found at height {height}")))?;
-
-	let filter_hash = match &stored.header {
-		crate::types::block::BlockHeader::V2(v2h) => v2h.hash_filter_root.to_string(),
-		crate::types::block::BlockHeader::V1(_) => {
-			return Err(RpcError::new(
-				error::INVALID_PARAMETER,
-				format!("block at height {height} is a V1 block with no filter"),
-			));
-		}
+/// Resolves a block filter for an exact block hash and returns its JSON representation
+fn filter_for_hash(state: &RpcState, hash: Hash256) -> Result<Value, RpcError> {
+	let (height, filter_hash) = {
+		let header_store = state.node_manager.header_store.read();
+		let stored = header_store
+			.get(&hash)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("block {hash} not found")))?;
+		let filter_hash = match &stored.header {
+			crate::types::block::BlockHeader::V2(v2h) => v2h.hash_filter_root.to_string(),
+			crate::types::block::BlockHeader::V1(_) => {
+				return Err(RpcError::new(
+					error::INVALID_PARAMETER,
+					format!("block {hash} is a V1 block with no filter"),
+				));
+			}
+		};
+		(stored.height, filter_hash)
 	};
-	drop(header_store);
 
 	let (n, filter_bytes) = state
 		.chainstate
-		.get_block_filter(height)
+		.get_block_filter_by_hash(&hash)
 		.map_err(|e| {
-			error!(height, error = %e, "failed to load block filter");
+			error!(block = %hash, error = %e, "failed to load block filter by hash");
 			RpcError::new(error::INTERNAL_ERROR, "failed to load block filter")
 		})?
 		.ok_or_else(|| {
 			RpcError::new(
 				error::INVALID_PARAMETER,
-				format!("block filter not available at height {height}"),
+				format!("block filter not available for block {hash}"),
 			)
 		})?;
 
@@ -522,6 +519,17 @@ fn filter_at_height(state: &RpcState, height: u32) -> Result<Value, RpcError> {
 		"n": n,
 		"filter": hex_encode(&filter_bytes),
 	}))
+}
+
+/// Resolves the current active-chain block at a height and returns its filter
+fn filter_at_height(state: &RpcState, height: u32) -> Result<Value, RpcError> {
+	let hash = {
+		let header_store = state.node_manager.header_store.read();
+		header_store
+			.hash_at_height(height)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {height}")))?
+	};
+	filter_for_hash(state, hash)
 }
 
 /// Handler for `getblockfilter`
@@ -547,21 +555,13 @@ fn handle_getblockfilter<'a>(
 				h as u32
 			}
 		} else if let Some(hash_str) = param.as_str() {
-			let hash = parse_hash(hash_str)?;
-			let header_store = state.node_manager.header_store.read();
-			let stored = header_store
-				.get(&hash)
-				.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("block {hash_str} not found")))?;
-			let h = stored.height;
-			drop(header_store);
-			h
+			return filter_for_hash(state, parse_hash(hash_str)?);
 		} else {
 			return Err(RpcError::new(
 				error::INVALID_PARAMETER,
 				"hash_or_height must be a number or hex string",
 			));
 		};
-
 		filter_at_height(state, height)
 	})
 }
@@ -631,9 +631,10 @@ fn handle_getblockfilterbatch<'a>(
 		};
 
 		// Batch-read all filters in a single DB transaction
+		let requested_hashes: Vec<Hash256> = header_data.iter().map(|(_, hash, _)| *hash).collect();
 		let filters = state
 			.chainstate
-			.get_block_filters_batch(start, end)
+			.get_block_filters_by_hashes(&requested_hashes)
 			.map_err(|e| {
 				error!(start, end, error = %e, "failed to load block filters batch");
 				RpcError::new(error::INTERNAL_ERROR, "failed to load block filters")

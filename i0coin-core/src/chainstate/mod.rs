@@ -74,6 +74,8 @@ const BMF_SNAPSHOT_RETENTION: u32 = 1_000;
 
 /// Per-block compact filter storage for light client serving
 const BLOCK_FILTERS: TableDefinition<'static, u32, &[u8]> = TableDefinition::new("block_filters");
+/// Per-block compact filter storage keyed by block hash for exact-hash RPC serving
+const BLOCK_FILTERS_BY_HASH: TableDefinition<'static, &[u8; 32], &[u8]> = TableDefinition::new("block_filters_by_hash");
 
 /// Deserializes a `MuHash` state from a raw database value, validating length
 fn muhash_from_db(value: &[u8]) -> Result<MuHash> {
@@ -258,6 +260,9 @@ impl ChainState {
 			let _t = txn
 				.open_table(BLOCK_FILTERS)
 				.context("failed to open block_filters table")?;
+			let _t = txn
+				.open_table(BLOCK_FILTERS_BY_HASH)
+				.context("failed to open block_filters_by_hash table")?;
 		}
 		txn.commit().context("failed to commit table creation")?;
 
@@ -456,6 +461,9 @@ impl ChainState {
 			let mut fees_table = txn.open_table(BLOCK_FEES).context("open block_fees for read/write")?;
 			let mut bmf_table = txn.open_table(BMF_SNAPSHOTS).context("open bmf_snapshots")?;
 			let mut filter_table = txn.open_table(BLOCK_FILTERS).context("open block_filters")?;
+			let mut filter_hash_table = txn
+				.open_table(BLOCK_FILTERS_BY_HASH)
+				.context("open block_filters_by_hash")?;
 
 			for &(block, height, block_hash) in blocks {
 				// Compute base fees for this block (needed before process_block)
@@ -537,16 +545,6 @@ impl ChainState {
 						.context("failed to insert tx_index entry")?;
 				}
 
-				if !block_undo.tx_undos.is_empty() {
-					let loc = self
-						.undo_store
-						.store_undo_to_file(block_hash, &block_undo)
-						.context("failed to write block undo data to flat file")?;
-					undo_table
-						.insert(&loc.hash, (loc.file_number, loc.offset, loc.size))
-						.context("failed to insert undo index entry")?;
-				}
-
 				// Validate and store compact block filter for V2 blocks.
 				// Must happen after process_block because the filter includes
 				// spent scriptPubKeys from the undo data.
@@ -583,6 +581,19 @@ impl ChainState {
 					filter_table
 						.insert(height, stored.as_slice())
 						.context("store block filter")?;
+					filter_hash_table
+						.insert(block_hash.as_bytes(), stored.as_slice())
+						.context("store block filter by hash")?;
+				}
+
+				if !block_undo.tx_undos.is_empty() {
+					let loc = self
+						.undo_store
+						.store_undo_to_file(block_hash, &block_undo)
+						.context("failed to write block undo data to flat file")?;
+					undo_table
+						.insert(&loc.hash, (loc.file_number, loc.offset, loc.size))
+						.context("failed to insert undo index entry")?;
 				}
 
 				// Extend BMF with this block's hash (post-validation).
@@ -1114,6 +1125,12 @@ impl ChainState {
 			filter_table
 				.remove(height)
 				.context("remove block filter during disconnect")?;
+			let mut filter_hash_table = txn
+				.open_table(BLOCK_FILTERS_BY_HASH)
+				.context("open block_filters_by_hash for disconnect")?;
+			filter_hash_table
+				.remove(block_hash.as_bytes())
+				.context("remove block filter by hash during disconnect")?;
 		}
 
 		// Update tip to previous block
@@ -1264,6 +1281,18 @@ impl ChainState {
 		Self::read_filter_entry(&table, height)
 	}
 
+	/// Returns the stored compact block filter for an exact block hash, if present
+	pub fn get_block_filter_by_hash(&self, block_hash: &Hash256) -> Result<Option<(u32, Vec<u8>)>> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for block filter-by-hash lookup")?;
+		let table = txn
+			.open_table(BLOCK_FILTERS_BY_HASH)
+			.context("failed to open block_filters_by_hash table for lookup")?;
+		Self::read_filter_entry_by_hash(&table, block_hash)
+	}
+
 	/// Returns stored compact block filters for a contiguous height range
 	///
 	/// Uses a single read transaction for snapshot consistency and to avoid
@@ -1286,17 +1315,54 @@ impl ChainState {
 		Ok(results)
 	}
 
+	/// Returns stored compact block filters for the given block hashes
+	///
+	/// Uses a single read transaction so all returned entries come from the same
+	/// database snapshot
+	pub fn get_block_filters_by_hashes(&self, hashes: &[Hash256]) -> Result<Vec<Option<(u32, Vec<u8>)>>> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for batch filter-by-hash lookup")?;
+		let table = txn
+			.open_table(BLOCK_FILTERS_BY_HASH)
+			.context("failed to open block_filters_by_hash table for batch lookup")?;
+
+		let mut results = Vec::with_capacity(hashes.len());
+		for hash in hashes {
+			results.push(Self::read_filter_entry_by_hash(&table, hash)?);
+		}
+		Ok(results)
+	}
+
 	/// Reads and parses a single filter entry from an already-open table
-	fn read_filter_entry(
-		table: &redb::ReadOnlyTable<u32, &[u8]>,
-		height: u32,
-	) -> Result<Option<(u32, Vec<u8>)>> {
+	fn read_filter_entry(table: &redb::ReadOnlyTable<u32, &[u8]>, height: u32) -> Result<Option<(u32, Vec<u8>)>> {
 		let Some(guard) = table.get(height)? else {
 			return Ok(None);
 		};
 		let value = guard.value();
 		anyhow::ensure!(value.len() >= 4, "corrupted block filter at height {height}: too short");
 		// SAFETY of indexing: length >= 4 guaranteed by the ensure! above
+		#[allow(clippy::indexing_slicing)]
+		let n = u32::from_le_bytes(value[..4].try_into()?);
+		#[allow(clippy::indexing_slicing)]
+		let filter = value[4..].to_vec();
+		Ok(Some((n, filter)))
+	}
+
+	/// Reads and parses a single filter entry keyed by block hash
+	fn read_filter_entry_by_hash(
+		table: &redb::ReadOnlyTable<&[u8; 32], &[u8]>,
+		block_hash: &Hash256,
+	) -> Result<Option<(u32, Vec<u8>)>> {
+		let Some(guard) = table.get(block_hash.as_bytes())? else {
+			return Ok(None);
+		};
+		let value = guard.value();
+		anyhow::ensure!(
+			value.len() >= 4,
+			"corrupted block filter for block {block_hash}: too short"
+		);
 		#[allow(clippy::indexing_slicing)]
 		let n = u32::from_le_bytes(value[..4].try_into()?);
 		#[allow(clippy::indexing_slicing)]

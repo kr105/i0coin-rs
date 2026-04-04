@@ -93,6 +93,50 @@ fn make_v2_block(
 	}
 }
 
+fn make_v2_block_with_spend(
+	height: u32,
+	prev_hash: Hash256,
+	utxo_commitment: Hash256,
+	history_root: Hash256,
+	filter_root: Hash256,
+	spend_prev_txid: Hash256,
+) -> Block {
+	let coinbase = v2_coinbase(height, TAIL_EMISSION);
+	let spend_tx = Transaction::v2(
+		vec![TxIn {
+			prev_output: OutPoint {
+				txid: spend_prev_txid,
+				index: 0,
+			},
+			script_sig: vec![0x51],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: TAIL_EMISSION - 1,
+			output_type: 0,
+			script_pubkey: vec![0x51],
+		}],
+		0,
+	);
+	let transactions = vec![coinbase, spend_tx];
+	let txids: Vec<Hash256> = transactions.iter().map(Transaction::txid).collect();
+	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
+	let header = BlockHeader::v2(
+		2,
+		prev_hash,
+		merkle_root,
+		1_700_000_000,
+		0x2100_ffff,
+		0,
+		height,
+		history_root,
+		utxo_commitment,
+		filter_root,
+		0,
+	);
+	Block { header, transactions }
+}
+
 fn block_hash(block: &Block) -> Hash256 {
 	Hash256::from_bytes(*blake3::hash(&block.header.to_bytes()).as_bytes())
 }
@@ -200,12 +244,16 @@ fn coinbase_only_block_produces_small_filter() {
 #[test]
 fn get_block_filter_returns_stored_data() {
 	let (_dir, cs) = open_v2_chainstate();
-	build_and_connect(&cs, 1, Hash256::ZERO);
+	let hash = build_and_connect(&cs, 1, Hash256::ZERO);
 
 	// Verify stored filter matches recomputation
 	let (n, filter_bytes) = cs.get_block_filter(1).unwrap().expect("filter should exist");
 	assert!(n > 0);
 	assert!(!filter_bytes.is_empty());
+	assert_eq!(
+		cs.get_block_filter_by_hash(&hash).unwrap(),
+		Some((n, filter_bytes.clone()))
+	);
 
 	// Verify the stored hash matches the header commitment
 	let computed_hash = filter_hash(n, &filter_bytes);
@@ -230,4 +278,51 @@ fn get_block_filter_returns_none_after_disconnect() {
 	// Disconnect and verify filter is gone
 	cs.disconnect_block(&block2, 2, &hash2).unwrap();
 	assert!(cs.get_block_filter(2).unwrap().is_none());
+	assert!(cs.get_block_filter_by_hash(&hash2).unwrap().is_none());
+}
+
+#[test]
+fn wrong_filter_root_does_not_persist_undo_blob() {
+	let (dir, cs) = open_v2_chainstate();
+	let mut prev = Hash256::ZERO;
+	let mut first_coinbase_txid = Hash256::ZERO;
+	let mut first_coinbase_script = Vec::new();
+
+	for h in 1..=100 {
+		let commitment = cs.utxo_commitment().unwrap();
+		let history = cs.history_root().unwrap();
+		let placeholder = make_v2_block(h, prev, commitment, history, Hash256::ZERO, TAIL_EMISSION);
+		let filter_root = compute_filter_root(&placeholder, prev, &[]);
+		let block = make_v2_block(h, prev, commitment, history, filter_root, TAIL_EMISSION);
+		if h == 1 {
+			first_coinbase_txid = block.transactions[0].txid();
+			first_coinbase_script = block.transactions[0].vout()[0].script_pubkey.clone();
+		}
+		let hash = block_hash(&block);
+		cs.connect_block(&block, h, &hash).unwrap();
+		prev = hash;
+	}
+
+	let rev_path = dir.path().join("blocks").join("rev00000.dat");
+	let before = std::fs::metadata(&rev_path).map(|m| m.len()).unwrap_or(0);
+
+	let commitment = cs.utxo_commitment().unwrap();
+	let history = cs.history_root().unwrap();
+	let placeholder = make_v2_block_with_spend(101, prev, commitment, history, Hash256::ZERO, first_coinbase_txid);
+	let spent_scripts = vec![first_coinbase_script];
+	let _ = compute_filter_root(&placeholder, prev, &spent_scripts);
+	let wrong_block = make_v2_block_with_spend(
+		101,
+		prev,
+		commitment,
+		history,
+		Hash256::from_bytes([0xAA; 32]),
+		first_coinbase_txid,
+	);
+	let wrong_hash = block_hash(&wrong_block);
+	let err = cs.connect_block(&wrong_block, 101, &wrong_hash).unwrap_err();
+	assert!(err.to_string().contains("filter root mismatch"));
+
+	let after = std::fs::metadata(&rev_path).map(|m| m.len()).unwrap_or(0);
+	assert_eq!(after, before, "wrong-root block should not append undo data");
 }
