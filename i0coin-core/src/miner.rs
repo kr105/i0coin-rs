@@ -17,7 +17,7 @@ use crate::chainstate::ChainState;
 use crate::consensus::v2::block_rules::encode_script_height;
 use crate::consensus::v2::hash::{V2Hasher, pow_base_hasher};
 use crate::consensus::v2::subsidy::TAIL_EMISSION;
-use crate::consensus::{ConsensusParams, ConsensusProfile, U256};
+use crate::consensus::{ConsensusParams, ConsensusProfile, U256, V2_BLOCK_VERSION};
 use crate::nodes::NodeManager;
 use crate::types::block::{Block, BlockHeader, V2Header, compute_merkle_root};
 use crate::types::hash::Hash256;
@@ -406,7 +406,7 @@ pub fn assemble_v2_block(
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 
 	let header = BlockHeader::v2(
-		2, // version
+		V2_BLOCK_VERSION,
 		prev_hash,
 		merkle_root,
 		timestamp,

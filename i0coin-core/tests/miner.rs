@@ -15,9 +15,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use i0coin_core::address::Address;
-use i0coin_core::consensus::U256;
 use i0coin_core::consensus::v2::block_rules::check_block;
 use i0coin_core::consensus::v2::subsidy::TAIL_EMISSION;
+use i0coin_core::consensus::{U256, V2_BLOCK_VERSION};
 use i0coin_core::miner::{
 	GrindResult, LastMinedBlock, MinerHandle, MinerStats, assemble_v2_block, format_hashrate, format_u64, grind_nonce,
 	should_mine_at_tip,
@@ -158,6 +158,24 @@ fn assemble_v2_block_correct_height() {
 		Hash256::ZERO, // filter_root
 	);
 	assert_eq!(block.header.height(), Some(500));
+}
+
+#[test]
+fn assemble_v2_block_sets_i0coin_chain_id() {
+	let (cs, cot) = test_coinbase_script();
+	let block = assemble_v2_block(
+		1,
+		Hash256::ZERO,
+		1_700_000_000,
+		0x2100_ffff,
+		&cs,
+		cot,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
+	);
+	assert_eq!(block.header.chain_id(), 0x0002);
+	assert_eq!(block.header.version(), V2_BLOCK_VERSION);
 }
 
 #[test]

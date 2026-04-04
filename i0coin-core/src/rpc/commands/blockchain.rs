@@ -17,6 +17,10 @@ use crate::script_standard;
 use crate::types::hash::Hash256;
 use crate::types::transaction::OutPoint;
 
+/// Number of retries for height-based filter RPCs when the active chain
+/// changes while assembling the response
+const FILTER_LOOKUP_RETRIES: usize = 3;
+
 /// Returns all blockchain RPC commands
 pub fn commands() -> Vec<RpcCommand> {
 	vec![
@@ -480,6 +484,7 @@ fn handle_getblockbatch<'a>(
 }
 
 /// Resolves a block filter for an exact block hash and returns its JSON representation
+#[allow(clippy::significant_drop_tightening)] // header_store dropped at block scope boundary before DB read
 fn filter_for_hash(state: &RpcState, hash: Hash256) -> Result<Value, RpcError> {
 	let (height, filter_hash) = {
 		let header_store = state.node_manager.header_store.read();
@@ -521,15 +526,67 @@ fn filter_for_hash(state: &RpcState, hash: Hash256) -> Result<Value, RpcError> {
 	}))
 }
 
+/// Returns the active-chain block hash and committed filter hash at a height
+#[allow(clippy::significant_drop_tightening)] // header_store borrowed across multiple lookups, dropped at function exit
+fn active_filter_header_at_height(state: &RpcState, height: u32) -> Result<(Hash256, String), RpcError> {
+	let header_store = state.node_manager.header_store.read();
+	let hash = header_store
+		.hash_at_height(height)
+		.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {height}")))?;
+	let stored = header_store
+		.get(&hash)
+		.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("header not found at height {height}")))?;
+	let filter_hash = match &stored.header {
+		crate::types::block::BlockHeader::V2(v2h) => v2h.hash_filter_root.to_string(),
+		crate::types::block::BlockHeader::V1(_) => {
+			return Err(RpcError::new(
+				error::INVALID_PARAMETER,
+				format!("block at height {height} is a V1 block with no filter"),
+			));
+		}
+	};
+	Ok((hash, filter_hash))
+}
+
 /// Resolves the current active-chain block at a height and returns its filter
 fn filter_at_height(state: &RpcState, height: u32) -> Result<Value, RpcError> {
-	let hash = {
-		let header_store = state.node_manager.header_store.read();
-		header_store
-			.hash_at_height(height)
-			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {height}")))?
-	};
-	filter_for_hash(state, hash)
+	for _ in 0..FILTER_LOOKUP_RETRIES {
+		let (hash, filter_hash) = active_filter_header_at_height(state, height)?;
+		let filter = state.chainstate.get_block_filter_by_hash(&hash).map_err(|e| {
+			error!(block = %hash, error = %e, "failed to load block filter by hash");
+			RpcError::new(error::INTERNAL_ERROR, "failed to load block filter")
+		})?;
+
+		let still_active = {
+			let header_store = state.node_manager.header_store.read();
+			header_store
+				.hash_at_height(height)
+				.is_some_and(|current| current == hash)
+		};
+		if !still_active {
+			continue;
+		}
+
+		let (n, filter_bytes) = filter.ok_or_else(|| {
+			RpcError::new(
+				error::INVALID_PARAMETER,
+				format!("block filter not available at height {height}"),
+			)
+		})?;
+
+		return Ok(json!({
+			"blockhash": hash.to_string(),
+			"height": height,
+			"filterhash": filter_hash,
+			"n": n,
+			"filter": hex_encode(&filter_bytes),
+		}));
+	}
+
+	Err(RpcError::new(
+		error::INTERNAL_ERROR,
+		"active chain changed during filter lookup, retry",
+	))
 }
 
 /// Handler for `getblockfilter`
@@ -597,69 +654,88 @@ fn handle_getblockfilterbatch<'a>(
 			.map_err(|_| RpcError::new(error::INVALID_PARAMETER, "start height out of range"))?;
 		let count = u32::try_from(count).map_err(|_| RpcError::new(error::INVALID_PARAMETER, "count out of range"))?;
 
-		// Collect header data (hash + filter_hash) under a single lock
-		let (end, header_data) = {
-			let header_store = state.node_manager.header_store.read();
-			let tip_height = header_store.height();
-			if start > tip_height {
-				return Err(RpcError::new(error::INVALID_PARAMETER, "start height out of range"));
-			}
-			let end = std::cmp::min(start.saturating_add(count).saturating_sub(1), tip_height);
+		for _ in 0..FILTER_LOOKUP_RETRIES {
+			// Collect header data (hash + filter_hash) under a single lock
+			let (end, header_data) = {
+				let header_store = state.node_manager.header_store.read();
+				let tip_height = header_store.height();
+				if start > tip_height {
+					return Err(RpcError::new(error::INVALID_PARAMETER, "start height out of range"));
+				}
+				let end = std::cmp::min(start.saturating_add(count).saturating_sub(1), tip_height);
 
-			#[allow(clippy::arithmetic_side_effects)] // end >= start guaranteed, +1 won't overflow u32
-			let mut data = Vec::with_capacity((end - start + 1) as usize);
-			for h in start..=end {
-				let hash = header_store
-					.hash_at_height(h)
-					.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {h}")))?;
-				let stored = header_store.get(&hash).ok_or_else(|| {
-					RpcError::new(error::INVALID_PARAMETER, format!("header not found at height {h}"))
+				#[allow(clippy::arithmetic_side_effects)] // end >= start guaranteed, +1 won't overflow u32
+				let mut data = Vec::with_capacity((end - start + 1) as usize);
+				for h in start..=end {
+					let hash = header_store
+						.hash_at_height(h)
+						.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {h}")))?;
+					let stored = header_store.get(&hash).ok_or_else(|| {
+						RpcError::new(error::INVALID_PARAMETER, format!("header not found at height {h}"))
+					})?;
+					let filter_hash_str = match &stored.header {
+						crate::types::block::BlockHeader::V2(v2h) => v2h.hash_filter_root.to_string(),
+						crate::types::block::BlockHeader::V1(_) => {
+							return Err(RpcError::new(
+								error::INVALID_PARAMETER,
+								format!("block at height {h} is a V1 block with no filter"),
+							));
+						}
+					};
+					data.push((h, hash, filter_hash_str));
+				}
+				drop(header_store);
+				(end, data)
+			};
+
+			// Batch-read all filters in a single DB transaction
+			let requested_hashes: Vec<Hash256> = header_data.iter().map(|(_, hash, _)| *hash).collect();
+			let filters = state
+				.chainstate
+				.get_block_filters_by_hashes(&requested_hashes)
+				.map_err(|e| {
+					error!(start, end, error = %e, "failed to load block filters batch");
+					RpcError::new(error::INTERNAL_ERROR, "failed to load block filters")
 				})?;
-				let filter_hash_str = match &stored.header {
-					crate::types::block::BlockHeader::V2(v2h) => v2h.hash_filter_root.to_string(),
-					crate::types::block::BlockHeader::V1(_) => {
-						return Err(RpcError::new(
+
+			let still_active = {
+				let header_store = state.node_manager.header_store.read();
+				header_data.iter().all(|(height, hash, _)| {
+					header_store
+						.hash_at_height(*height)
+						.is_some_and(|current| current == *hash)
+				})
+			};
+			if !still_active {
+				continue;
+			}
+
+			return header_data
+				.into_iter()
+				.zip(filters)
+				.map(|((height, hash, filter_hash_str), filter_opt)| {
+					let (n, filter_bytes) = filter_opt.ok_or_else(|| {
+						RpcError::new(
 							error::INVALID_PARAMETER,
-							format!("block at height {h} is a V1 block with no filter"),
-						));
-					}
-				};
-				data.push((h, hash, filter_hash_str));
-			}
-			drop(header_store);
-			(end, data)
-		};
+							format!("block filter not available at height {height}"),
+						)
+					})?;
+					Ok(json!({
+						"blockhash": hash.to_string(),
+						"height": height,
+						"filterhash": filter_hash_str,
+						"n": n,
+						"filter": hex_encode(&filter_bytes),
+					}))
+				})
+				.collect::<Result<Vec<_>, _>>()
+				.map(Value::Array);
+		}
 
-		// Batch-read all filters in a single DB transaction
-		let requested_hashes: Vec<Hash256> = header_data.iter().map(|(_, hash, _)| *hash).collect();
-		let filters = state
-			.chainstate
-			.get_block_filters_by_hashes(&requested_hashes)
-			.map_err(|e| {
-				error!(start, end, error = %e, "failed to load block filters batch");
-				RpcError::new(error::INTERNAL_ERROR, "failed to load block filters")
-			})?;
-
-		header_data
-			.into_iter()
-			.zip(filters)
-			.map(|((height, hash, filter_hash_str), filter_opt)| {
-				let (n, filter_bytes) = filter_opt.ok_or_else(|| {
-					RpcError::new(
-						error::INVALID_PARAMETER,
-						format!("block filter not available at height {height}"),
-					)
-				})?;
-				Ok(json!({
-					"blockhash": hash.to_string(),
-					"height": height,
-					"filterhash": filter_hash_str,
-					"n": n,
-					"filter": hex_encode(&filter_bytes),
-				}))
-			})
-			.collect::<Result<Vec<_>, _>>()
-			.map(Value::Array)
+		Err(RpcError::new(
+			error::INTERNAL_ERROR,
+			"active chain changed during filter lookup, retry",
+		))
 	})
 }
 
@@ -1039,4 +1115,237 @@ fn auxpow_to_json(auxpow: &AuxPow) -> Value {
 		"chainmerklebranch": chain_merkle_branch,
 		"parentblock": hex_encode(&parent_header_bytes),
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use serde_json::json;
+	use tokio::sync::Mutex;
+
+	use super::{handle_getblockfilter, handle_getblockfilterbatch};
+	use crate::chainstate::ChainState;
+	use crate::consensus::v2::hash::V2Hasher;
+	use crate::consensus::v2::subsidy::TAIL_EMISSION;
+	use crate::consensus::{ConsensusParams, ConsensusProfile, V2_BLOCK_VERSION};
+	use crate::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
+	use crate::mempool::Mempool;
+	use crate::nodes::NodeManager;
+	use crate::rpc::RpcState;
+	use crate::storage::block_store::BlockStore;
+	use crate::types::block::{Block, BlockHeader, compute_merkle_root};
+	use crate::types::hash::Hash256;
+	use crate::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
+
+	fn v2_coinbase(height: u32, value: i64) -> Transaction {
+		let mut script_sig = Vec::new();
+		if height == 0 {
+			script_sig.extend_from_slice(&[1, 0]);
+		} else if height <= 0xFF {
+			script_sig.extend_from_slice(&[1, height as u8]);
+		} else if height <= 0xFFFF {
+			script_sig.extend_from_slice(&[2, height as u8, (height >> 8) as u8]);
+		} else {
+			script_sig.extend_from_slice(&[3, height as u8, (height >> 8) as u8, (height >> 16) as u8]);
+		}
+		Transaction::v2(
+			vec![TxIn {
+				prev_output: OutPoint::COINBASE,
+				script_sig,
+				sequence: 0xFFFF_FFFF,
+			}],
+			vec![TxOut {
+				value,
+				output_type: 0,
+				script_pubkey: vec![0x76, 0xa9, 0x14, height as u8],
+			}],
+			0,
+		)
+	}
+
+	fn compute_filter_root(block: &Block, prev_hash: Hash256, spent_scripts: &[Vec<u8>]) -> Hash256 {
+		let sip_key = siphash_key_from_prev_hash(&prev_hash);
+		let (elements, n) = block_filter_elements(block, spent_scripts);
+		let filter_bytes = gcs_build(&elements, sip_key);
+		filter_hash(n, &filter_bytes)
+	}
+
+	fn make_v2_block(
+		height: u32,
+		prev_hash: Hash256,
+		bits: u32,
+		timestamp: u32,
+		utxo_commitment: Hash256,
+		history_root: Hash256,
+		filter_root: Hash256,
+	) -> Block {
+		let coinbase = v2_coinbase(height, TAIL_EMISSION);
+		let txids = vec![coinbase.txid()];
+		let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
+		let header = BlockHeader::v2(
+			V2_BLOCK_VERSION,
+			prev_hash,
+			merkle_root,
+			timestamp,
+			bits,
+			0,
+			height,
+			history_root,
+			utxo_commitment,
+			filter_root,
+			0,
+		);
+		Block {
+			header,
+			transactions: vec![coinbase],
+		}
+	}
+
+	fn block_hash(block: &Block) -> Hash256 {
+		Hash256::from_bytes(*blake3::hash(&block.header.to_bytes()).as_bytes())
+	}
+
+	struct TestContext {
+		_state_dir: tempfile::TempDir,
+		state: RpcState,
+	}
+
+	fn open_rpc_state() -> TestContext {
+		let state_dir = tempfile::tempdir().expect("tempdir");
+		let mut profile = ConsensusProfile::v2();
+		profile.fork_height = 1;
+		let profile = Arc::new(profile);
+		let params = ConsensusParams::testing();
+		let genesis = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0x1d00_ffff, 0);
+		let node_manager = Arc::new(NodeManager::new(genesis, params.clone(), Arc::clone(&profile)));
+		let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new(Arc::clone(&profile))));
+		let block_store = Arc::new(BlockStore::open(state_dir.path()).expect("block_store"));
+		let chainstate =
+			Arc::new(ChainState::open(state_dir.path(), u32::MAX, Arc::clone(&profile)).expect("chainstate"));
+		node_manager.set_mempool(Arc::clone(&mempool));
+		node_manager.set_block_store(Arc::clone(&block_store));
+		node_manager.set_chainstate(Arc::clone(&chainstate));
+		let (shutdown_tx, _shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+		let (_tip_tx, tip_rx) = tokio::sync::watch::channel(0u32);
+
+		TestContext {
+			_state_dir: state_dir,
+			state: RpcState {
+				node_manager,
+				chainstate,
+				mempool,
+				block_store,
+				shutdown_tx: Mutex::new(Some(shutdown_tx)),
+				datadir: std::path::PathBuf::new(),
+				wallet: None,
+				profile,
+				params,
+				tip_rx,
+				mined_tx: None,
+				longpoll_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
+			},
+		}
+	}
+
+	fn connect_v2_block(state: &RpcState) -> (Block, Hash256, u32, String) {
+		let (prev_hash, height, bits, timestamp) = {
+			let headers = state.node_manager.header_store.read();
+			let (tip_hash, tip_height, _) = headers.best_tip();
+			let height = tip_height.saturating_add(1);
+			let bits = state
+				.profile
+				.difficulty
+				.next_work_required(height, &*headers, &state.params)
+				.expect("bits");
+			let mtp = state
+				.profile
+				.block_rules
+				.compute_median_time_past(&*headers, tip_height)
+				.expect("mtp");
+			(tip_hash, height, bits, mtp.saturating_add(1))
+		};
+
+		let utxo_commitment = state.chainstate.utxo_commitment().expect("utxo commitment");
+		let history_root = state.chainstate.history_root().expect("history root");
+		let placeholder = make_v2_block(
+			height,
+			prev_hash,
+			bits,
+			timestamp,
+			utxo_commitment,
+			history_root,
+			Hash256::ZERO,
+		);
+		let filter_root = compute_filter_root(&placeholder, prev_hash, &[]);
+		let block = make_v2_block(
+			height,
+			prev_hash,
+			bits,
+			timestamp,
+			utxo_commitment,
+			history_root,
+			filter_root,
+		);
+		let hash = block_hash(&block);
+		state
+			.chainstate
+			.connect_block(&block, height, &hash)
+			.expect("connect block");
+		state
+			.node_manager
+			.header_store
+			.write()
+			.accept_header_with_time(block.header.clone(), timestamp)
+			.expect("accept header");
+		(block, hash, height, filter_root.to_string())
+	}
+
+	#[tokio::test]
+	async fn getblockfilter_by_height_returns_expected_payload() {
+		let ctx = open_rpc_state();
+		let (_block, hash, height, filter_hash_str) = connect_v2_block(&ctx.state);
+
+		let response = handle_getblockfilter(&ctx.state, &[json!(height)])
+			.await
+			.expect("getblockfilter");
+
+		assert_eq!(response["blockhash"], json!(hash.to_string()));
+		assert_eq!(response["height"], json!(height));
+		assert_eq!(response["filterhash"], json!(filter_hash_str));
+		assert!(response["n"].as_u64().unwrap() > 0);
+		assert!(!response["filter"].as_str().unwrap().is_empty());
+	}
+
+	#[tokio::test]
+	async fn getblockfilter_by_hash_returns_expected_payload() {
+		let ctx = open_rpc_state();
+		let (_block, hash, height, filter_hash_str) = connect_v2_block(&ctx.state);
+
+		let response = handle_getblockfilter(&ctx.state, &[json!(hash.to_string())])
+			.await
+			.expect("getblockfilter by hash");
+
+		assert_eq!(response["blockhash"], json!(hash.to_string()));
+		assert_eq!(response["height"], json!(height));
+		assert_eq!(response["filterhash"], json!(filter_hash_str));
+	}
+
+	#[tokio::test]
+	async fn getblockfilterbatch_returns_multiple_filters() {
+		let ctx = open_rpc_state();
+		let (_block1, hash1, _, filter_hash1) = connect_v2_block(&ctx.state);
+		let (_block2, hash2, _, filter_hash2) = connect_v2_block(&ctx.state);
+
+		let response = handle_getblockfilterbatch(&ctx.state, &[json!(1), json!(2)])
+			.await
+			.expect("getblockfilterbatch");
+		let items = response.as_array().expect("batch array");
+
+		assert_eq!(items.len(), 2);
+		assert_eq!(items[0]["blockhash"], json!(hash1.to_string()));
+		assert_eq!(items[0]["filterhash"], json!(filter_hash1));
+		assert_eq!(items[1]["blockhash"], json!(hash2.to_string()));
+		assert_eq!(items[1]["filterhash"], json!(filter_hash2));
+	}
 }

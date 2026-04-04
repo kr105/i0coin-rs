@@ -12,6 +12,7 @@
 
 mod common;
 
+use i0coin_consensus::consensus::V2_BLOCK_VERSION;
 use i0coin_consensus::consensus::v2::hash::V2Hasher;
 use i0coin_consensus::types::block::{Block, BlockHeader, V2_HEADER_SIZE, compute_merkle_root};
 use i0coin_consensus::types::hash::Hash256;
@@ -20,7 +21,7 @@ use i0coin_consensus::types::transaction::Transaction;
 /// Builds a test V2 header with known values
 const fn test_v2_header() -> BlockHeader {
 	BlockHeader::v2(
-		2,                               // version
+		V2_BLOCK_VERSION,
 		Hash256::from_bytes([0x11; 32]), // prev_hash
 		Hash256::from_bytes([0x22; 32]), // merkle_root
 		1_700_000_000,                   // timestamp
@@ -76,7 +77,7 @@ fn v2_header_rejects_short_input() {
 fn v2_accessors_work_through_enum() {
 	let header = test_v2_header();
 
-	assert_eq!(header.version(), 2);
+	assert_eq!(header.version(), V2_BLOCK_VERSION);
 	assert_eq!(header.prev_hash(), Hash256::from_bytes([0x11; 32]));
 	assert_eq!(header.merkle_root(), Hash256::from_bytes([0x22; 32]));
 	assert_eq!(header.timestamp(), 1_700_000_000);
@@ -133,7 +134,7 @@ fn v2_from_bytes_accepts_trailing_data() {
 #[test]
 fn v2_signal_bits_any_value_accepted() {
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		Hash256::ZERO,
 		Hash256::ZERO,
 		0,
@@ -180,7 +181,7 @@ fn v2_differs_from_v1_serialization() {
 fn v2_core_shared_with_v1() {
 	let v2 = test_v2_header();
 	let core = v2.core();
-	assert_eq!(core.version, 2);
+	assert_eq!(core.version, V2_BLOCK_VERSION);
 	assert_eq!(core.timestamp, 1_700_000_000);
 	assert_eq!(core.bits, 0x1C00_FFFF);
 	assert_eq!(core.nonce, 42);
@@ -279,7 +280,7 @@ fn v2_block_validate_rejects_wrong_merkle() {
 	let mut block = common::make_v2_block(100, 1_700_000_000);
 	// Corrupt the merkle root in the header
 	block.header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		block.header.prev_hash(),
 		Hash256::from_bytes([0xFF; 32]), // wrong merkle root
 		block.header.timestamp(),
@@ -330,7 +331,7 @@ fn from_bytes_and_validate_at_height_dispatches_v1_for_pre_fork() {
 #[test]
 fn v2_byte_layout() {
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		Hash256::ZERO,
 		Hash256::ZERO,
 		1_000_000,
@@ -345,7 +346,7 @@ fn v2_byte_layout() {
 	let bytes = header.to_bytes();
 
 	// version at offset 0 (4 bytes LE)
-	assert_eq!(&bytes[0..4], &2i32.to_le_bytes());
+	assert_eq!(&bytes[0..4], &V2_BLOCK_VERSION.to_le_bytes());
 	// prev_hash at offset 4 (32 bytes)
 	assert_eq!(&bytes[4..36], &[0u8; 32]);
 	// merkle_root at offset 36 (32 bytes)

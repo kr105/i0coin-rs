@@ -18,7 +18,7 @@ mod common;
 use common::{make_v1_block, make_v2_block, v1_coinbase, v2_coinbase};
 use i0coin_consensus::consensus::v1::subsidy::{self, INITIAL_SUBSIDY};
 use i0coin_consensus::consensus::v2::subsidy::TAIL_EMISSION;
-use i0coin_consensus::consensus::{ConsensusParams, ConsensusProfile};
+use i0coin_consensus::consensus::{ConsensusParams, ConsensusProfile, V2_BLOCK_VERSION};
 use i0coin_consensus::types::block::BlockHeader;
 use i0coin_consensus::types::hash::Hash256;
 use i0coin_consensus::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
@@ -151,7 +151,7 @@ fn pow_dispatches_by_header_variant() {
 
 	// V2 header with easy target passes v2 PoW
 	let v2_header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		Hash256::ZERO,
 		Hash256::ZERO,
 		0,

@@ -15,7 +15,7 @@ use i0coin_consensus::consensus::v2::block_rules::{
 use i0coin_consensus::consensus::v2::hash::V2Hasher;
 use i0coin_consensus::consensus::v2::pow::V2Pow;
 use i0coin_consensus::consensus::v2::subsidy::TAIL_EMISSION;
-use i0coin_consensus::consensus::{BlockRules, ConsensusProfile, Hasher, PowValidator};
+use i0coin_consensus::consensus::{BlockRules, ConsensusProfile, Hasher, PowValidator, V2_BLOCK_VERSION};
 use i0coin_consensus::types::block::{Block, BlockHeader, compute_merkle_root};
 use i0coin_consensus::types::hash::Hash256;
 use i0coin_consensus::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
@@ -65,7 +65,7 @@ fn assemble_v2_block(height: u32, prev_hash: Hash256, timestamp: u32) -> Block {
 	let bits = 0x2100_ffff;
 
 	let header = BlockHeader::v2(
-		2, // version
+		V2_BLOCK_VERSION,
 		prev_hash,
 		merkle_root,
 		timestamp,
@@ -141,7 +141,7 @@ fn v2_block_uses_blake3_not_sha256d() {
 fn v2_rejects_empty_transactions() {
 	let block = Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			Hash256::ZERO,
 			Hash256::ZERO,
 			0,
@@ -186,7 +186,7 @@ fn v2_rejects_no_coinbase() {
 
 	let block = Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			Hash256::ZERO,
 			Hash256::ZERO,
 			0,
@@ -239,7 +239,7 @@ fn v2_rejects_wrong_coinbase_height() {
 	let mut block = assemble_v2_block(500, Hash256::ZERO, 1_700_000_100);
 	// Swap the header to claim height 1000
 	block.header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		Hash256::ZERO,
 		block.header.merkle_root(),
 		1_700_000_100,
@@ -377,7 +377,7 @@ fn v2_pow_rejects_hard_target() {
 	// Use a very hard target where the hash won't meet it
 	let block = Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			Hash256::ZERO,
 			Hash256::ZERO,
 			1_700_000_000,
@@ -398,7 +398,7 @@ fn v2_pow_rejects_hard_target() {
 fn v2_pow_rejects_zero_target() {
 	let block = Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			Hash256::ZERO,
 			Hash256::ZERO,
 			0,

@@ -7,6 +7,7 @@
 )]
 
 use i0coin_core::script::opcodes::Opcode;
+use i0coin_core::consensus::V2_BLOCK_VERSION;
 use i0coin_core::types::block::{Block, BlockHeader};
 use i0coin_core::types::hash::Hash256;
 use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
@@ -89,7 +90,7 @@ pub fn make_spending_tx(
 pub const fn make_block(transactions: Vec<Transaction>, timestamp: u32) -> Block {
 	Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			Hash256::ZERO,
 			Hash256::ZERO,
 			timestamp,

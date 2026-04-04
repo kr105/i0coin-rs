@@ -29,6 +29,21 @@ construct_uint! {
 	pub struct U256(4);
 }
 
+/// Encodes a block version from the base version and chain ID.
+///
+/// The base version occupies the low 8 bits. The chain ID occupies bits 16+,
+/// matching the legacy AuxPoW/i0coin version encoding rules.
+#[allow(clippy::cast_possible_wrap)]
+pub const fn encode_block_version(base_version: u8, chain_id: u32) -> i32 {
+	((chain_id << 16) | base_version as u32) as i32
+}
+
+/// Base version number for post-fork V2 block headers.
+pub const V2_BASE_VERSION: u8 = 2;
+
+/// Canonical V2 block version used by i0coin post-fork blocks.
+pub const V2_BLOCK_VERSION: i32 = encode_block_version(V2_BASE_VERSION, AUXPOW_CHAIN_ID);
+
 /// Provides access to historical block header data for difficulty algorithms
 ///
 /// Implementations must return `(timestamp, bits)` for any height in the

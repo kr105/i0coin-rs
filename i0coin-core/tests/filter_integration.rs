@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use i0coin_core::chainstate::ChainState;
-use i0coin_core::consensus::ConsensusProfile;
+use i0coin_core::consensus::{ConsensusProfile, V2_BLOCK_VERSION};
 use i0coin_core::consensus::v2::hash::V2Hasher;
 use i0coin_core::consensus::v2::subsidy::TAIL_EMISSION;
 use i0coin_core::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
@@ -75,7 +75,7 @@ fn make_v2_block(
 	let txids = vec![coinbase.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		prev_hash,
 		merkle_root,
 		1_700_000_000,
@@ -122,7 +122,7 @@ fn make_v2_block_with_spend(
 	let txids: Vec<Hash256> = transactions.iter().map(Transaction::txid).collect();
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		prev_hash,
 		merkle_root,
 		1_700_000_000,

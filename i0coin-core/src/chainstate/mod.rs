@@ -74,8 +74,9 @@ const BMF_SNAPSHOT_RETENTION: u32 = 1_000;
 
 /// Per-block compact filter storage for light client serving
 const BLOCK_FILTERS: TableDefinition<'static, u32, &[u8]> = TableDefinition::new("block_filters");
-/// Per-block compact filter storage keyed by block hash for exact-hash RPC serving
-const BLOCK_FILTERS_BY_HASH: TableDefinition<'static, &[u8; 32], &[u8]> = TableDefinition::new("block_filters_by_hash");
+/// Block hash -> height index for filter lookup by hash.
+/// The actual filter data lives in `BLOCK_FILTERS` (by height) to avoid duplication
+const BLOCK_FILTERS_BY_HASH: TableDefinition<'static, &[u8; 32], u32> = TableDefinition::new("block_filters_by_hash");
 
 /// Deserializes a `MuHash` state from a raw database value, validating length
 fn muhash_from_db(value: &[u8]) -> Result<MuHash> {
@@ -582,7 +583,7 @@ impl ChainState {
 						.insert(height, stored.as_slice())
 						.context("store block filter")?;
 					filter_hash_table
-						.insert(block_hash.as_bytes(), stored.as_slice())
+						.insert(block_hash.as_bytes(), height)
 						.context("store block filter by hash")?;
 				}
 
@@ -1281,16 +1282,25 @@ impl ChainState {
 		Self::read_filter_entry(&table, height)
 	}
 
-	/// Returns the stored compact block filter for an exact block hash, if present
+	/// Returns the stored compact block filter for an exact block hash, if present.
+	/// Resolves hash -> height via the index, then reads the filter by height
 	pub fn get_block_filter_by_hash(&self, block_hash: &Hash256) -> Result<Option<(u32, Vec<u8>)>> {
 		let txn = self
 			.db
 			.begin_read()
 			.context("failed to begin read txn for block filter-by-hash lookup")?;
-		let table = txn
+		let hash_table = txn
 			.open_table(BLOCK_FILTERS_BY_HASH)
 			.context("failed to open block_filters_by_hash table for lookup")?;
-		Self::read_filter_entry_by_hash(&table, block_hash)
+		let Some(height_guard) = hash_table.get(block_hash.as_bytes())? else {
+			return Ok(None);
+		};
+		let height = height_guard.value();
+		drop(height_guard);
+		let filter_table = txn
+			.open_table(BLOCK_FILTERS)
+			.context("failed to open block_filters table for hash lookup")?;
+		Self::read_filter_entry(&filter_table, height)
 	}
 
 	/// Returns stored compact block filters for a contiguous height range
@@ -1315,22 +1325,33 @@ impl ChainState {
 		Ok(results)
 	}
 
-	/// Returns stored compact block filters for the given block hashes
-	///
-	/// Uses a single read transaction so all returned entries come from the same
-	/// database snapshot
+	/// Returns stored compact block filters for the given block hashes.
+	/// Resolves each hash -> height, then batch-reads filters by height.
+	/// Uses a single read transaction for snapshot consistency
+	#[allow(clippy::type_complexity)] // return type mirrors get_block_filter, wrapping in a type alias would obscure it
 	pub fn get_block_filters_by_hashes(&self, hashes: &[Hash256]) -> Result<Vec<Option<(u32, Vec<u8>)>>> {
 		let txn = self
 			.db
 			.begin_read()
 			.context("failed to begin read txn for batch filter-by-hash lookup")?;
-		let table = txn
+		let hash_table = txn
 			.open_table(BLOCK_FILTERS_BY_HASH)
 			.context("failed to open block_filters_by_hash table for batch lookup")?;
+		let filter_table = txn
+			.open_table(BLOCK_FILTERS)
+			.context("failed to open block_filters table for batch hash lookup")?;
 
 		let mut results = Vec::with_capacity(hashes.len());
 		for hash in hashes {
-			results.push(Self::read_filter_entry_by_hash(&table, hash)?);
+			let entry = match hash_table.get(hash.as_bytes())? {
+				Some(height_guard) => {
+					let height = height_guard.value();
+					drop(height_guard);
+					Self::read_filter_entry(&filter_table, height)?
+				}
+				None => None,
+			};
+			results.push(entry);
 		}
 		Ok(results)
 	}
@@ -1343,26 +1364,6 @@ impl ChainState {
 		let value = guard.value();
 		anyhow::ensure!(value.len() >= 4, "corrupted block filter at height {height}: too short");
 		// SAFETY of indexing: length >= 4 guaranteed by the ensure! above
-		#[allow(clippy::indexing_slicing)]
-		let n = u32::from_le_bytes(value[..4].try_into()?);
-		#[allow(clippy::indexing_slicing)]
-		let filter = value[4..].to_vec();
-		Ok(Some((n, filter)))
-	}
-
-	/// Reads and parses a single filter entry keyed by block hash
-	fn read_filter_entry_by_hash(
-		table: &redb::ReadOnlyTable<&[u8; 32], &[u8]>,
-		block_hash: &Hash256,
-	) -> Result<Option<(u32, Vec<u8>)>> {
-		let Some(guard) = table.get(block_hash.as_bytes())? else {
-			return Ok(None);
-		};
-		let value = guard.value();
-		anyhow::ensure!(
-			value.len() >= 4,
-			"corrupted block filter for block {block_hash}: too short"
-		);
 		#[allow(clippy::indexing_slicing)]
 		let n = u32::from_le_bytes(value[..4].try_into()?);
 		#[allow(clippy::indexing_slicing)]

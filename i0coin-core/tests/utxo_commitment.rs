@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use i0coin_consensus::muhash::MuHash;
 use i0coin_core::chainstate::ChainState;
-use i0coin_core::consensus::ConsensusProfile;
+use i0coin_core::consensus::{ConsensusProfile, V2_BLOCK_VERSION};
 use i0coin_core::consensus::v2::hash::V2Hasher;
 use i0coin_core::consensus::v2::subsidy::TAIL_EMISSION;
 use i0coin_core::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
@@ -90,7 +90,7 @@ fn make_v2_block(
 	// Build with placeholder filter root to compute txids/scripts
 	let placeholder = Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			prev_hash,
 			merkle_root,
 			1_700_000_000,
@@ -107,7 +107,7 @@ fn make_v2_block(
 	let filter_root = compute_filter_root(&placeholder, prev_hash, &[]);
 
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		prev_hash,
 		merkle_root,
 		1_700_000_000,
@@ -353,7 +353,7 @@ fn make_v2_block_with_spend(
 	];
 	let placeholder = Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			prev_hash,
 			merkle_root,
 			1_700_000_000,
@@ -370,7 +370,7 @@ fn make_v2_block_with_spend(
 	let filter_root = compute_filter_root(&placeholder, prev_hash, &spent_scripts);
 
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		prev_hash,
 		merkle_root,
 		1_700_000_000,
@@ -439,7 +439,7 @@ fn make_v2_block_with_op_return(
 
 	let placeholder = Block {
 		header: BlockHeader::v2(
-			2,
+			V2_BLOCK_VERSION,
 			prev_hash,
 			merkle_root,
 			1_700_000_000,
@@ -456,7 +456,7 @@ fn make_v2_block_with_op_return(
 	let filter_root = compute_filter_root(&placeholder, prev_hash, &[]);
 
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		prev_hash,
 		merkle_root,
 		1_700_000_000,

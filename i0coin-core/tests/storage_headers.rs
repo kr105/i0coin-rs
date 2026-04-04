@@ -19,9 +19,11 @@ use i0coin_core::{
 /// Test genesis block header (not real i0coin genesis, just for test isolation)
 const GENESIS_HEADER: BlockHeader = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_313_457_620, 0x1d00_ffff, 42);
 
-/// Builds a fake block header whose `prev_hash` is the given hash
+/// Builds a fake block header whose `prev_hash` is the given hash.
+/// Timestamp increments with nonce so MTP always advances
+#[allow(clippy::arithmetic_side_effects)] // test helper, nonce values are small
 const fn make_header(prev_hash: Hash256, nonce: u32) -> BlockHeader {
-	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_400_000_000, 0x1d00_ffff, nonce)
+	BlockHeader::v1(1, prev_hash, Hash256::ZERO, 1_400_000_000 + nonce, 0x1d00_ffff, nonce)
 }
 
 fn genesis_hash() -> Hash256 {

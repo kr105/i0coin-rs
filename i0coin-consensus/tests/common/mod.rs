@@ -8,6 +8,7 @@
 	dead_code
 )]
 
+use i0coin_consensus::consensus::V2_BLOCK_VERSION;
 use i0coin_consensus::consensus::v1::subsidy;
 use i0coin_consensus::consensus::v2::block_rules::encode_script_height;
 use i0coin_consensus::consensus::v2::hash::V2Hasher;
@@ -244,7 +245,7 @@ pub fn make_v2_block(height: u32, timestamp: u32) -> Block {
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		Hash256::ZERO,
 		merkle_root,
 		timestamp,

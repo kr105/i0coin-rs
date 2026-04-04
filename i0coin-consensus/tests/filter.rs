@@ -11,6 +11,7 @@
 	clippy::cast_possible_truncation
 )]
 
+use i0coin_consensus::consensus::V2_BLOCK_VERSION;
 use i0coin_consensus::filter::{block_filter_elements, filter_hash, gcs_build, gcs_match, gcs_match_any};
 use i0coin_consensus::types::block::{Block, BlockHeader};
 use i0coin_consensus::types::hash::Hash256;
@@ -182,7 +183,7 @@ fn make_block(coinbase: Transaction) -> Block {
 	let txids = vec![coinbase.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 	let header = BlockHeader::v2(
-		2,
+		V2_BLOCK_VERSION,
 		Hash256::ZERO,
 		merkle_root,
 		1_700_000_000,
