@@ -54,6 +54,7 @@ fn grind_nonce_finds_valid_nonce_easy_target() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
@@ -79,6 +80,7 @@ fn grind_nonce_respects_cancel_flag() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
@@ -105,6 +107,7 @@ fn grind_nonce_produces_valid_pow_hash() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
@@ -135,6 +138,7 @@ fn assemble_v2_block_valid() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	assert!(check_block(&block).is_ok());
 }
@@ -151,6 +155,7 @@ fn assemble_v2_block_correct_height() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	assert_eq!(block.header.height(), Some(500));
 }
@@ -167,6 +172,7 @@ fn assemble_v2_block_correct_subsidy() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	assert_eq!(block.transactions[0].vout()[0].value, TAIL_EMISSION);
 }
@@ -183,6 +189,7 @@ fn assemble_v2_block_has_coinbase() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	assert_eq!(block.transactions.len(), 1);
 	assert!(block.transactions[0].is_coinbase());
@@ -203,6 +210,7 @@ fn assemble_v2_block_merkle_root_matches() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let txids: Vec<Hash256> = block.transactions.iter().map(Transaction::txid).collect();
 	let (computed, mutated) = compute_merkle_root(&V2Hasher, &txids);
@@ -223,6 +231,7 @@ fn assemble_v2_block_prev_hash_preserved() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	assert_eq!(block.header.prev_hash(), prev);
 }
@@ -239,6 +248,7 @@ fn assemble_v2_block_bits_preserved() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	assert_eq!(block.header.bits(), 0x1e0f_ffff);
 }
@@ -265,6 +275,7 @@ fn assemble_v2_block_with_mining_address() {
 		ot.as_u8(),
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let vout = match &block.transactions[0] {
 		Transaction::V2(v2) => &v2.vout,
@@ -293,6 +304,7 @@ fn assemble_v2_block_with_ecdsa_address() {
 		ot.as_u8(),
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let vout = match &block.transactions[0] {
 		Transaction::V2(v2) => &v2.vout,
@@ -351,6 +363,7 @@ fn assembled_v2_block_survives_roundtrip() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let bytes = block.to_bytes();
 	let parsed = Block::from_v2_bytes_and_validate(&bytes).unwrap();
@@ -502,6 +515,7 @@ fn grind_nonce_updates_external_hashes() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");
@@ -528,6 +542,7 @@ fn grind_nonce_resets_work_on_cancel() {
 		cot,
 		Hash256::ZERO,
 		Hash256::ZERO,
+		Hash256::ZERO, // filter_root
 	);
 	let BlockHeader::V2(ref mut header) = block.header else {
 		panic!("expected V2");

@@ -18,6 +18,7 @@ i0coin-rs is an independent full node implementation that doesn't share code wit
 - Block and transaction validation (structural, contextual, and script verification)
 - Script engine with P2SH support, 45+ opcodes, ECDSA and BIP-340 Schnorr signature verification
 - Chainstate with UTXO tracking, coinbase maturity, and undo data for reorg support
+- Compact block filters (BIP-158 variant with BLAKE3) for light wallet scanning via RPC
 - Chain reorganization with cumulative chainwork tracking, fork detection, and atomic disconnect/connect
 - Transaction mempool with fee-based eviction, script verification, and parent chain resolution
 - Persistent storage for headers, blocks, peers, bans, and chainstate across restarts

@@ -16,6 +16,7 @@ use i0coin_core::chainstate::ChainState;
 use i0coin_core::consensus::ConsensusProfile;
 use i0coin_core::consensus::v2::hash::V2Hasher;
 use i0coin_core::consensus::v2::subsidy::TAIL_EMISSION;
+use i0coin_core::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
 use i0coin_core::types::block::{Block, BlockHeader, compute_merkle_root};
 use i0coin_core::types::hash::Hash256;
 use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
@@ -26,6 +27,15 @@ const TEST_FORK_HEIGHT: u32 = 1;
 /// Returns the UTXO commitment for an empty set (`MuHash` identity)
 fn empty_commitment() -> Hash256 {
 	MuHash::new().commitment()
+}
+
+/// Computes the correct filter root for a block
+/// `spent_scripts` are the scriptPubKeys of spent inputs (empty for coinbase-only)
+fn compute_filter_root(block: &Block, prev_hash: Hash256, spent_scripts: &[Vec<u8>]) -> Hash256 {
+	let sip_key = siphash_key_from_prev_hash(&prev_hash);
+	let (elements, n) = block_filter_elements(block, spent_scripts);
+	let filter_bytes = gcs_build(&elements, sip_key);
+	filter_hash(n, &filter_bytes)
 }
 
 /// Creates a V2 coinbase with BIP34 height encoding
@@ -75,6 +85,25 @@ fn make_v2_block(
 	let txids = vec![coinbase.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 
+	// Build with placeholder filter root to compute txids/scripts
+	let placeholder = Block {
+		header: BlockHeader::v2(
+			2,
+			prev_hash,
+			merkle_root,
+			1_700_000_000,
+			0x2100_ffff,
+			0,
+			height,
+			history_root,
+			utxo_commitment,
+			Hash256::ZERO,
+			0,
+		),
+		transactions: vec![coinbase.clone()],
+	};
+	let filter_root = compute_filter_root(&placeholder, prev_hash, &[]);
+
 	let header = BlockHeader::v2(
 		2,
 		prev_hash,
@@ -85,7 +114,7 @@ fn make_v2_block(
 		height,
 		history_root,
 		utxo_commitment,
-		Hash256::ZERO,
+		filter_root,
 		0,
 	);
 

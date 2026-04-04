@@ -679,8 +679,7 @@ impl HeaderStore {
 			let mtp = self
 				.median_time_past_for_head(header.prev_hash())
 				.ok_or_else(|| anyhow!("failed to compute MTP for parent {}", header.prev_hash()))?;
-			self
-				.profile
+			self.profile
 				.block_rules
 				.check_header_context(header, height, mtp, adjusted_time, &self.params)
 				.with_context(|| format!("header at height {height} fails contextual time checks"))?;
@@ -895,8 +894,7 @@ impl HeaderStore {
 						.compute_median_time_past(&lookup, parent_height)
 				})
 				.ok_or_else(|| anyhow!("failed to compute MTP for parent {}", header.prev_hash()))?;
-			self
-				.profile
+			self.profile
 				.block_rules
 				.check_header_context(header, height, mtp, adjusted_time, &self.params)
 				.with_context(|| format!("header at height {height} fails contextual time checks"))?;
@@ -1190,8 +1188,7 @@ impl HeaderStore {
 			let mtp = self
 				.median_time_past_for_head(header.prev_hash())
 				.ok_or_else(|| anyhow!("failed to compute MTP for parent {}", header.prev_hash()))?;
-			self
-				.profile
+			self.profile
 				.block_rules
 				.check_header_context(&header, height, mtp, adjusted_time, &self.params)
 				.with_context(|| format!("fork header at height {height} fails contextual time checks"))?;

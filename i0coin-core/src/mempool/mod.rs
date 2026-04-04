@@ -290,6 +290,7 @@ impl Mempool {
 			priority_fee_rate,
 			added_at: std::time::Instant::now(),
 			added_time: crate::utils::unix_now(),
+			spent_outputs: spent_tx_outs,
 		};
 
 		// Update spends index

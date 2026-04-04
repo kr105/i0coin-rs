@@ -17,6 +17,7 @@ use crate::consensus::ConsensusProfile;
 use crate::consensus::fee::{
 	BaseFees, BlockUsage, DimensionLimits, compute_tx_fees, next_base_fees, validate_fee_caps,
 };
+use crate::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
 use crate::muhash::MuHash;
 use crate::types::block::{Block, BlockHeader};
 use crate::types::hash::{HASH_LEN, Hash256};
@@ -70,6 +71,9 @@ const BMF_SNAPSHOTS: TableDefinition<'static, u32, &[u8]> = TableDefinition::new
 /// Must be >= `MAX_REORG_DEPTH` (1000) so snapshots are always
 /// available for any valid disconnect sequence
 const BMF_SNAPSHOT_RETENTION: u32 = 1_000;
+
+/// Per-block compact filter storage for light client serving
+const BLOCK_FILTERS: TableDefinition<'static, u32, &[u8]> = TableDefinition::new("block_filters");
 
 /// Deserializes a `MuHash` state from a raw database value, validating length
 fn muhash_from_db(value: &[u8]) -> Result<MuHash> {
@@ -251,6 +255,9 @@ impl ChainState {
 			let _t = txn.open_table(UNDO_INDEX).context("failed to open undo_index table")?;
 			let _t = txn.open_table(TX_INDEX).context("failed to open tx_index table")?;
 			let _t = txn.open_table(BLOCK_FEES).context("failed to open block_fees table")?;
+			let _t = txn
+				.open_table(BLOCK_FILTERS)
+				.context("failed to open block_filters table")?;
 		}
 		txn.commit().context("failed to commit table creation")?;
 
@@ -448,6 +455,7 @@ impl ChainState {
 			let mut tx_idx_table = txn.open_table(TX_INDEX).context("failed to open tx_index table")?;
 			let mut fees_table = txn.open_table(BLOCK_FEES).context("open block_fees for read/write")?;
 			let mut bmf_table = txn.open_table(BMF_SNAPSHOTS).context("open bmf_snapshots")?;
+			let mut filter_table = txn.open_table(BLOCK_FILTERS).context("open block_filters")?;
 
 			for &(block, height, block_hash) in blocks {
 				// Compute base fees for this block (needed before process_block)
@@ -537,6 +545,37 @@ impl ChainState {
 					undo_table
 						.insert(&loc.hash, (loc.file_number, loc.offset, loc.size))
 						.context("failed to insert undo index entry")?;
+				}
+
+				// Validate and store compact block filter for V2 blocks.
+				// Must happen after process_block because the filter includes
+				// spent scriptPubKeys from the undo data
+				if let BlockHeader::V2(ref v2h) = block.header {
+					let spent_scripts: Vec<Vec<u8>> = block_undo
+						.tx_undos
+						.iter()
+						.flat_map(|tu| tu.spent_outputs.iter().map(|c| c.tx_out.script_pubkey.clone()))
+						.collect();
+					let sip_key = siphash_key_from_prev_hash(&block.header.prev_hash());
+					let (elements, n) = block_filter_elements(block, &spent_scripts);
+					let filter_bytes = gcs_build(&elements, sip_key);
+					let computed = filter_hash(n, &filter_bytes);
+					anyhow::ensure!(
+						computed == v2h.hash_filter_root,
+						"filter root mismatch at height {height}: \
+						 header={}, computed={}",
+						v2h.hash_filter_root,
+						computed
+					);
+
+					// Store N || filter_bytes for light client serving
+					#[allow(clippy::arithmetic_side_effects)] // 4 + filter_bytes.len() cannot overflow usize
+					let mut stored = Vec::with_capacity(4 + filter_bytes.len());
+					stored.extend_from_slice(&n.to_le_bytes());
+					stored.extend_from_slice(&filter_bytes);
+					filter_table
+						.insert(height, stored.as_slice())
+						.context("store block filter")?;
 				}
 
 				// Extend BMF with this block's hash (post-validation).
@@ -1060,6 +1099,16 @@ impl ChainState {
 				.context("remove block fees during disconnect")?;
 		}
 
+		// Remove compact block filter for this height
+		if height >= self.profile.fork_height {
+			let mut filter_table = txn
+				.open_table(BLOCK_FILTERS)
+				.context("open block_filters for disconnect")?;
+			filter_table
+				.remove(height)
+				.context("remove block filter during disconnect")?;
+		}
+
 		// Update tip to previous block
 		{
 			let mut meta_table = txn
@@ -1194,6 +1243,29 @@ impl ChainState {
 			}
 			None => Ok(None),
 		}
+	}
+
+	/// Returns the stored compact block filter for a height, if present
+	pub fn get_block_filter(&self, height: u32) -> Result<Option<(u32, Vec<u8>)>> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for block filter lookup")?;
+		let table = txn
+			.open_table(BLOCK_FILTERS)
+			.context("failed to open block_filters table for lookup")?;
+
+		let Some(guard) = table.get(height)? else {
+			return Ok(None);
+		};
+		let value = guard.value();
+		anyhow::ensure!(value.len() >= 4, "corrupted block filter at height {height}: too short");
+		// SAFETY of indexing: length >= 4 guaranteed by the ensure! above
+		#[allow(clippy::indexing_slicing)]
+		let n = u32::from_le_bytes(value[..4].try_into()?);
+		#[allow(clippy::indexing_slicing)]
+		let filter = value[4..].to_vec();
+		Ok(Some((n, filter)))
 	}
 
 	/// Looks up which block contains a transaction by its txid

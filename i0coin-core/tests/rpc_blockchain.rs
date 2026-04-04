@@ -189,3 +189,29 @@ async fn getblockbatch_invalid_verbose_type() {
 	assert_eq!(resp["error"]["code"], -8);
 	assert!(resp["result"].is_null());
 }
+
+// -- getblockfilter tests --
+
+#[tokio::test]
+async fn getblockfilter_missing_block_returns_error() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockfilter", "params": [999]});
+	let resp = rpc_request(&client, addr, &req).await;
+	assert!(!resp["error"].is_null(), "should error for non-existent block");
+}
+
+// -- getblockfilterbatch tests --
+
+#[tokio::test]
+async fn getblockfilterbatch_invalid_count_returns_error() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getblockfilterbatch", "params": [0, 1001]});
+	let resp = rpc_request(&client, addr, &req).await;
+	assert!(!resp["error"].is_null(), "should error for count > 1000");
+}

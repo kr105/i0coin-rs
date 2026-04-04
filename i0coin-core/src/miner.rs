@@ -362,8 +362,9 @@ pub fn grind_nonce(
 /// the specified height encoded in scriptSig. Computes the BLAKE3
 /// merkle root and builds a 256-byte V2 header.
 /// `utxo_commitment` is the BLAKE3 Merkle root of the pre-state UTXO set.
-/// `history_root` is the BMF root of the block history up to the previous block
-#[allow(clippy::too_many_arguments)] // all 8 params are distinct header fields, no sensible grouping
+/// `history_root` is the BMF root of the block history up to the previous block.
+/// `filter_root` is the BLAKE3 hash of the block's compact filter
+#[allow(clippy::too_many_arguments)] // all 9 params are distinct header fields, no sensible grouping
 pub fn assemble_v2_block(
 	height: u32,
 	prev_hash: Hash256,
@@ -373,6 +374,7 @@ pub fn assemble_v2_block(
 	coinbase_output_type: u8,
 	utxo_commitment: Hash256,
 	history_root: Hash256,
+	filter_root: Hash256,
 ) -> Block {
 	// Build coinbase scriptSig with height encoding, padded to minimum 2 bytes
 	let mut script_sig = encode_script_height(height);
@@ -413,7 +415,7 @@ pub fn assemble_v2_block(
 		height,
 		history_root,    // hash_history_root
 		utxo_commitment, // hash_utxo_commitment
-		Hash256::ZERO,   // hash_filter_root
+		filter_root,     // hash_filter_root
 		0,               // signal_bits
 	);
 
@@ -650,6 +652,30 @@ impl Miner {
 				}
 			};
 
+			// Compute filter root for the coinbase-only block.
+			// Build a throwaway block to reuse block_filter_elements, avoiding
+			// duplicated exclusion logic. filter_root is in the header (not the
+			// tx), so it does not affect the txid -- a placeholder header is fine
+			let filter_root = {
+				use crate::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
+
+				let placeholder = assemble_v2_block(
+					new_height,
+					tip_hash,
+					timestamp,
+					bits,
+					&self.coinbase_script,
+					self.coinbase_output_type,
+					utxo_commitment,
+					history_root,
+					Hash256::ZERO, // placeholder filter_root
+				);
+				let sip_key = siphash_key_from_prev_hash(&tip_hash);
+				let (elements, n) = block_filter_elements(&placeholder, &[]);
+				let filter_bytes = gcs_build(&elements, sip_key);
+				filter_hash(n, &filter_bytes)
+			};
+
 			let mut block = assemble_v2_block(
 				new_height,
 				tip_hash,
@@ -659,6 +685,7 @@ impl Miner {
 				self.coinbase_output_type,
 				utxo_commitment,
 				history_root,
+				filter_root,
 			);
 
 			let target = {

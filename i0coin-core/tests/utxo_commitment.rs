@@ -16,6 +16,7 @@ use i0coin_core::chainstate::ChainState;
 use i0coin_core::consensus::ConsensusProfile;
 use i0coin_core::consensus::v2::hash::V2Hasher;
 use i0coin_core::consensus::v2::subsidy::TAIL_EMISSION;
+use i0coin_core::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
 use i0coin_core::types::block::{Block, BlockHeader, compute_merkle_root};
 use i0coin_core::types::hash::Hash256;
 use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
@@ -23,6 +24,15 @@ use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Tran
 /// The UTXO commitment for an empty UTXO set (`MuHash` identity)
 fn empty_commitment() -> Hash256 {
 	MuHash::new().commitment()
+}
+
+/// Computes the correct filter root for a block
+/// `spent_scripts` are the scriptPubKeys of spent inputs (empty for coinbase-only)
+fn compute_filter_root(block: &Block, prev_hash: Hash256, spent_scripts: &[Vec<u8>]) -> Hash256 {
+	let sip_key = siphash_key_from_prev_hash(&prev_hash);
+	let (elements, n) = block_filter_elements(block, spent_scripts);
+	let filter_bytes = gcs_build(&elements, sip_key);
+	filter_hash(n, &filter_bytes)
 }
 
 /// Fork height used for all tests. Matches the first block height connected
@@ -77,6 +87,25 @@ fn make_v2_block(
 	let txids = vec![coinbase.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 
+	// Build with placeholder filter root to compute txids/scripts
+	let placeholder = Block {
+		header: BlockHeader::v2(
+			2,
+			prev_hash,
+			merkle_root,
+			1_700_000_000,
+			0x2100_ffff,
+			0,
+			height,
+			history_root,
+			utxo_commitment,
+			Hash256::ZERO,
+			0,
+		),
+		transactions: vec![coinbase.clone()],
+	};
+	let filter_root = compute_filter_root(&placeholder, prev_hash, &[]);
+
 	let header = BlockHeader::v2(
 		2,
 		prev_hash,
@@ -85,9 +114,9 @@ fn make_v2_block(
 		0x2100_ffff,
 		0,
 		height,
-		history_root, // hash_history_root
+		history_root,
 		utxo_commitment,
-		Hash256::ZERO, // hash_filter_root
+		filter_root,
 		0,
 	);
 
@@ -312,6 +341,33 @@ fn make_v2_block_with_spend(
 
 	let txids = vec![coinbase.txid(), spend_tx.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
+	let transactions = vec![coinbase, spend_tx];
+
+	// Build with placeholder to compute filter root.
+	// Derive the spent script from the same helper that created the UTXO
+	// being spent, instead of hardcoding bytes
+	let spent_scripts = vec![
+		v2_coinbase(height.saturating_sub(1), TAIL_EMISSION).vout()[0]
+			.script_pubkey
+			.clone(),
+	];
+	let placeholder = Block {
+		header: BlockHeader::v2(
+			2,
+			prev_hash,
+			merkle_root,
+			1_700_000_000,
+			0x2100_ffff,
+			0,
+			height,
+			history_root,
+			utxo_commitment,
+			Hash256::ZERO,
+			0,
+		),
+		transactions: transactions.clone(),
+	};
+	let filter_root = compute_filter_root(&placeholder, prev_hash, &spent_scripts);
 
 	let header = BlockHeader::v2(
 		2,
@@ -323,14 +379,11 @@ fn make_v2_block_with_spend(
 		height,
 		history_root,
 		utxo_commitment,
-		Hash256::ZERO,
+		filter_root,
 		0,
 	);
 
-	Block {
-		header,
-		transactions: vec![coinbase, spend_tx],
-	}
+	Block { header, transactions }
 }
 
 /// Creates a V2 coinbase with an `OP_RETURN` output alongside the normal reward
@@ -384,6 +437,24 @@ fn make_v2_block_with_op_return(
 	let txids = vec![coinbase.txid()];
 	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
 
+	let placeholder = Block {
+		header: BlockHeader::v2(
+			2,
+			prev_hash,
+			merkle_root,
+			1_700_000_000,
+			0x2100_ffff,
+			0,
+			height,
+			history_root,
+			utxo_commitment,
+			Hash256::ZERO,
+			0,
+		),
+		transactions: vec![coinbase.clone()],
+	};
+	let filter_root = compute_filter_root(&placeholder, prev_hash, &[]);
+
 	let header = BlockHeader::v2(
 		2,
 		prev_hash,
@@ -394,7 +465,7 @@ fn make_v2_block_with_op_return(
 		height,
 		history_root,
 		utxo_commitment,
-		Hash256::ZERO,
+		filter_root,
 		0,
 	);
 

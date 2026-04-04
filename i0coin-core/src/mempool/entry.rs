@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use crate::types::transaction::Transaction;
+use crate::types::transaction::{Transaction, TxOut};
 
 /// A transaction in the mempool with associated fee metadata
 pub struct MempoolEntry {
@@ -22,4 +22,7 @@ pub struct MempoolEntry {
 	pub added_at: Instant,
 	/// Unix timestamp (seconds) when this entry was added (for RPC display)
 	pub added_time: u64,
+	/// Resolved prevout `TxOut`s for each input (same order as vin),
+	/// retained for compact block filter construction in `getblocktemplate`
+	pub spent_outputs: Vec<TxOut>,
 }

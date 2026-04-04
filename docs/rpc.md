@@ -74,6 +74,8 @@ On error, `result` is `null` and `error` is `{"code": <int>, "message": <string>
 | `getblockhash` | `height` | Hash of the block at the given height |
 | `getblockheader` | `"hash"` `(verbose)` | Header data. Verbose (default true) returns JSON object; false returns hex |
 | `getblock` | `"hash"` `(verbosity)` | Block data. 0 = raw hex, 1 (default) = JSON with txids, 2 = JSON with full transactions |
+| `getblockfilter` | `hash_or_height` | Compact block filter for the specified V2 block |
+| `getblockfilterbatch` | `startheight` `count` | Batch of compact block filters (max 1000) for light wallet sync |
 
 ### Mempool
 

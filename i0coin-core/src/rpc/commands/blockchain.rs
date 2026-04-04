@@ -69,6 +69,18 @@ pub fn commands() -> Vec<RpcCommand> {
 			help: "getblockbatch startheight count ( verbose )\n\nReturns an array of blocks starting at startheight.\n\nArguments:\n1. startheight  (numeric, required) The starting block height\n2. count        (numeric, required) Number of blocks to return (max 1000)\n3. verbose      (boolean, optional, default=true) true includes decoded transactions\n\nResult:\n[  (array of block objects, same format as getblock with verbosity 1 or 2)  ]",
 		},
 		RpcCommand {
+			category: "blockchain",
+			name: "getblockfilter",
+			handler: handle_getblockfilter,
+			help: "getblockfilter \"hash_or_height\"\n\nReturns the compact block filter and metadata for the specified block.",
+		},
+		RpcCommand {
+			category: "blockchain",
+			name: "getblockfilterbatch",
+			handler: handle_getblockfilterbatch,
+			help: "getblockfilterbatch startheight count\n\nReturns compact block filters for a contiguous height range (max 1000).",
+		},
+		RpcCommand {
 			category: "rawtransactions",
 			name: "getrawtransaction",
 			handler: handle_getrawtransaction,
@@ -462,6 +474,135 @@ fn handle_getblockbatch<'a>(
 					.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {h}")))?;
 				block_to_json(state, &hash, verbose_tx)
 			})
+			.collect::<Result<Vec<_>, _>>()
+			.map(Value::Array)
+	})
+}
+
+/// Resolves a block filter at the given height and returns its JSON representation
+fn filter_at_height(state: &RpcState, height: u32) -> Result<Value, RpcError> {
+	let header_store = state.node_manager.header_store.read();
+	let hash = header_store
+		.hash_at_height(height)
+		.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {height}")))?;
+
+	let stored = header_store
+		.get(&hash)
+		.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("header not found at height {height}")))?;
+
+	let filter_hash = match &stored.header {
+		crate::types::block::BlockHeader::V2(v2h) => v2h.hash_filter_root.to_string(),
+		crate::types::block::BlockHeader::V1(_) => {
+			return Err(RpcError::new(
+				error::INVALID_PARAMETER,
+				format!("block at height {height} is a V1 block with no filter"),
+			));
+		}
+	};
+	drop(header_store);
+
+	let (n, filter_bytes) = state
+		.chainstate
+		.get_block_filter(height)
+		.map_err(|e| {
+			error!(height, error = %e, "failed to load block filter");
+			RpcError::new(error::INTERNAL_ERROR, "failed to load block filter")
+		})?
+		.ok_or_else(|| {
+			RpcError::new(
+				error::INVALID_PARAMETER,
+				format!("block filter not available at height {height}"),
+			)
+		})?;
+
+	Ok(json!({
+		"blockhash": hash.to_string(),
+		"height": height,
+		"filterhash": filter_hash,
+		"n": n,
+		"filter": hex_encode(&filter_bytes),
+	}))
+}
+
+/// Handler for `getblockfilter`
+///
+/// Returns the compact block filter and metadata for a single block,
+/// identified by hash or height
+fn handle_getblockfilter<'a>(
+	state: &'a RpcState,
+	params: &'a [Value],
+) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
+	Box::pin(async move {
+		let param = params
+			.first()
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing hash_or_height parameter"))?;
+
+		// Try as numeric height first
+		let height = if let Some(h) = param.as_u64() {
+			if h > u64::from(u32::MAX) {
+				return Err(RpcError::new(error::INVALID_PARAMETER, "block height out of range"));
+			}
+			#[allow(clippy::cast_possible_truncation)] // validated above
+			{
+				h as u32
+			}
+		} else if let Some(hash_str) = param.as_str() {
+			let hash = parse_hash(hash_str)?;
+			let header_store = state.node_manager.header_store.read();
+			let stored = header_store
+				.get(&hash)
+				.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("block {hash_str} not found")))?;
+			let h = stored.height;
+			drop(header_store);
+			h
+		} else {
+			return Err(RpcError::new(
+				error::INVALID_PARAMETER,
+				"hash_or_height must be a number or hex string",
+			));
+		};
+
+		filter_at_height(state, height)
+	})
+}
+
+/// Handler for `getblockfilterbatch`
+///
+/// Returns compact block filters for a contiguous height range (max 1000)
+fn handle_getblockfilterbatch<'a>(
+	state: &'a RpcState,
+	params: &'a [Value],
+) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
+	Box::pin(async move {
+		let start_height = params
+			.first()
+			.and_then(Value::as_u64)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing or invalid startheight parameter"))?;
+
+		let count = params
+			.get(1)
+			.and_then(Value::as_u64)
+			.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, "missing or invalid count parameter"))?;
+
+		if !(1..=1000).contains(&count) {
+			return Err(RpcError::new(
+				error::INVALID_PARAMETER,
+				"count must be between 1 and 1000",
+			));
+		}
+
+		let start = u32::try_from(start_height)
+			.map_err(|_| RpcError::new(error::INVALID_PARAMETER, "start height out of range"))?;
+		let count = u32::try_from(count).map_err(|_| RpcError::new(error::INVALID_PARAMETER, "count out of range"))?;
+
+		let tip_height = state.node_manager.header_store.read().height();
+		if start > tip_height {
+			return Err(RpcError::new(error::INVALID_PARAMETER, "start height out of range"));
+		}
+		let end = std::cmp::min(start.saturating_add(count).saturating_sub(1), tip_height);
+
+		(start..=end)
+			.map(|h| filter_at_height(state, h))
 			.collect::<Result<Vec<_>, _>>()
 			.map(Value::Array)
 	})

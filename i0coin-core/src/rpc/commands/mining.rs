@@ -235,6 +235,12 @@ fn handle_getblocktemplate<'a>(
 				"fee": sel.entry.fee,
 				"depends": sel.depends,
 				"sigops": 0,
+				"prevoutscripts": sel
+					.entry
+					.spent_outputs
+					.iter()
+					.map(|txout| hex_encode(&txout.script_pubkey))
+					.collect::<Vec<_>>(),
 			}));
 		}
 
@@ -273,6 +279,12 @@ fn handle_getblocktemplate<'a>(
 		let curtime = crate::utils::unix_now();
 		let longpollid = format!("{tip_hash}{update_count}");
 
+		// Compact filter notes:
+		// - The final hash_filter_root depends on the miner's actual coinbase tx
+		//   and the prevout scriptPubKeys of all template transactions.
+		// - `previousblockhash` provides the SipHash key material (first 16 bytes).
+		// - `transactions[*].prevoutscripts` provides the spent scripts needed to
+		//   reconstruct the filter exactly
 		Ok(json!({
 			"capabilities": ["proposal"],
 			"version": 2,
