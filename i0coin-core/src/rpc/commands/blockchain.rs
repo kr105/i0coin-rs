@@ -568,7 +568,9 @@ fn handle_getblockfilter<'a>(
 
 /// Handler for `getblockfilterbatch`
 ///
-/// Returns compact block filters for a contiguous height range (max 1000)
+/// Returns compact block filters for a contiguous height range (max 1000).
+/// Collects header data under a single lock and reads all filters in one
+/// DB transaction for snapshot consistency and reduced overhead
 fn handle_getblockfilterbatch<'a>(
 	state: &'a RpcState,
 	params: &'a [Value],
@@ -595,14 +597,66 @@ fn handle_getblockfilterbatch<'a>(
 			.map_err(|_| RpcError::new(error::INVALID_PARAMETER, "start height out of range"))?;
 		let count = u32::try_from(count).map_err(|_| RpcError::new(error::INVALID_PARAMETER, "count out of range"))?;
 
-		let tip_height = state.node_manager.header_store.read().height();
-		if start > tip_height {
-			return Err(RpcError::new(error::INVALID_PARAMETER, "start height out of range"));
-		}
-		let end = std::cmp::min(start.saturating_add(count).saturating_sub(1), tip_height);
+		// Collect header data (hash + filter_hash) under a single lock
+		let (end, header_data) = {
+			let header_store = state.node_manager.header_store.read();
+			let tip_height = header_store.height();
+			if start > tip_height {
+				return Err(RpcError::new(error::INVALID_PARAMETER, "start height out of range"));
+			}
+			let end = std::cmp::min(start.saturating_add(count).saturating_sub(1), tip_height);
 
-		(start..=end)
-			.map(|h| filter_at_height(state, h))
+			#[allow(clippy::arithmetic_side_effects)] // end >= start guaranteed, +1 won't overflow u32
+			let mut data = Vec::with_capacity((end - start + 1) as usize);
+			for h in start..=end {
+				let hash = header_store
+					.hash_at_height(h)
+					.ok_or_else(|| RpcError::new(error::INVALID_PARAMETER, format!("no block at height {h}")))?;
+				let stored = header_store.get(&hash).ok_or_else(|| {
+					RpcError::new(error::INVALID_PARAMETER, format!("header not found at height {h}"))
+				})?;
+				let filter_hash_str = match &stored.header {
+					crate::types::block::BlockHeader::V2(v2h) => v2h.hash_filter_root.to_string(),
+					crate::types::block::BlockHeader::V1(_) => {
+						return Err(RpcError::new(
+							error::INVALID_PARAMETER,
+							format!("block at height {h} is a V1 block with no filter"),
+						));
+					}
+				};
+				data.push((h, hash, filter_hash_str));
+			}
+			drop(header_store);
+			(end, data)
+		};
+
+		// Batch-read all filters in a single DB transaction
+		let filters = state
+			.chainstate
+			.get_block_filters_batch(start, end)
+			.map_err(|e| {
+				error!(start, end, error = %e, "failed to load block filters batch");
+				RpcError::new(error::INTERNAL_ERROR, "failed to load block filters")
+			})?;
+
+		header_data
+			.into_iter()
+			.zip(filters)
+			.map(|((height, hash, filter_hash_str), filter_opt)| {
+				let (n, filter_bytes) = filter_opt.ok_or_else(|| {
+					RpcError::new(
+						error::INVALID_PARAMETER,
+						format!("block filter not available at height {height}"),
+					)
+				})?;
+				Ok(json!({
+					"blockhash": hash.to_string(),
+					"height": height,
+					"filterhash": filter_hash_str,
+					"n": n,
+					"filter": hex_encode(&filter_bytes),
+				}))
+			})
 			.collect::<Result<Vec<_>, _>>()
 			.map(Value::Array)
 	})

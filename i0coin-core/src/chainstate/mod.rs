@@ -549,8 +549,15 @@ impl ChainState {
 
 				// Validate and store compact block filter for V2 blocks.
 				// Must happen after process_block because the filter includes
-				// spent scriptPubKeys from the undo data
+				// spent scriptPubKeys from the undo data.
+				// BlockUndo.tx_undos excludes the coinbase (it has no real
+				// inputs), so every entry here is a non-coinbase spend
 				if let BlockHeader::V2(ref v2h) = block.header {
+					debug_assert_eq!(
+						block_undo.tx_undos.len(),
+						block.transactions.len().saturating_sub(1),
+						"tx_undos should have one entry per non-coinbase tx"
+					);
 					let spent_scripts: Vec<Vec<u8>> = block_undo
 						.tx_undos
 						.iter()
@@ -1254,7 +1261,36 @@ impl ChainState {
 		let table = txn
 			.open_table(BLOCK_FILTERS)
 			.context("failed to open block_filters table for lookup")?;
+		Self::read_filter_entry(&table, height)
+	}
 
+	/// Returns stored compact block filters for a contiguous height range
+	///
+	/// Uses a single read transaction for snapshot consistency and to avoid
+	/// per-height lock/transaction overhead. Returns one `Option` per height
+	/// in the range `start..=end`
+	#[allow(clippy::type_complexity)] // return type mirrors get_block_filter, wrapping in a type alias would obscure it
+	pub fn get_block_filters_batch(&self, start: u32, end: u32) -> Result<Vec<Option<(u32, Vec<u8>)>>> {
+		let txn = self
+			.db
+			.begin_read()
+			.context("failed to begin read txn for batch filter lookup")?;
+		let table = txn
+			.open_table(BLOCK_FILTERS)
+			.context("failed to open block_filters table for batch lookup")?;
+
+		let mut results = Vec::with_capacity(end.saturating_sub(start).saturating_add(1) as usize);
+		for h in start..=end {
+			results.push(Self::read_filter_entry(&table, h)?);
+		}
+		Ok(results)
+	}
+
+	/// Reads and parses a single filter entry from an already-open table
+	fn read_filter_entry(
+		table: &redb::ReadOnlyTable<u32, &[u8]>,
+		height: u32,
+	) -> Result<Option<(u32, Vec<u8>)>> {
 		let Some(guard) = table.get(height)? else {
 			return Ok(None);
 		};
