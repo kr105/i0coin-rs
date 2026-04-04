@@ -292,6 +292,26 @@ fn v2_rejects_negative_output_value() {
 }
 
 #[test]
+fn v2_rejects_v1_transaction_variant() {
+	let tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig: vec![0x01, 0x00],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 1,
+			output_type: 0,
+			script_pubkey: vec![0x51],
+		}],
+		0,
+	);
+	let err = check_transaction(&tx).unwrap_err();
+	assert!(err.to_string().contains("requires v2"), "{err}");
+}
+
+#[test]
 fn v2_rejects_duplicate_inputs() {
 	let outpoint = OutPoint {
 		txid: Hash256::from_bytes([0xaa; 32]),

@@ -472,7 +472,7 @@ impl V2Transaction {
 /// V1 transactions use the original Bitcoin format. V2 transactions extend
 /// the format with data inputs. The parser dispatches based on the version
 /// field: version 2 parses as V2, all other versions parse as V1.
-/// Post-fork consensus rejects versions other than 1 and 2
+/// Post-fork consensus requires the V2 transaction variant
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transaction {
 	/// Pre-fork transaction format

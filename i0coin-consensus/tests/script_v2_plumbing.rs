@@ -4,7 +4,7 @@
 //!
 //! Validates that `V2ScriptConfig` correctly builds `SighashContext` from spent
 //! outputs, extracts `OutputType` from the UTXO, and delegates to
-//! `verify_script::<V2Rules>`. Also tests fork dispatch and V1 tx post-fork
+//! `verify_script::<V2Rules>`. Also tests fork dispatch and post-fork V1 rejection
 
 #![allow(
 	clippy::unwrap_used,
@@ -16,7 +16,8 @@
 mod common;
 
 use i0coin_consensus::consensus::v2::script_config::V2ScriptConfig;
-use i0coin_consensus::consensus::{ConsensusParams, ConsensusProfile, ScriptConfig};
+use i0coin_consensus::consensus::v2::block_rules::V2BlockRules;
+use i0coin_consensus::consensus::{BlockRules, ConsensusParams, ConsensusProfile, ScriptConfig};
 use i0coin_consensus::script::sighash_v2::{SighashContext, SpentUtxo};
 use i0coin_consensus::types::hash::Hash256;
 use i0coin_consensus::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
@@ -379,21 +380,11 @@ fn fork_dispatch_v1_below_v2_at_fork() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 8: V1 tx at post-fork height -- V2Rules, legacy sighash, output_type from UTXO
+// Test 8: post-fork consensus rejects V1 transactions
 // ---------------------------------------------------------------------------
 
 #[test]
-fn v1_tx_post_fork_uses_v2_rules_legacy_sighash() {
-	let profile = fork_profile();
-
-	let (sk, pk) = common::gen_keypair(&[0x80; 32]);
-
-	// P2PK: <compressed-pubkey> OP_CHECKSIG
-	let mut script_pubkey = vec![pk.len() as u8];
-	script_pubkey.extend_from_slice(&pk);
-	script_pubkey.push(0xac);
-
-	// Build a V1 transaction
+fn v1_tx_post_fork_is_rejected() {
 	let tx = Transaction::v1(
 		1,
 		vec![TxIn {
@@ -411,45 +402,8 @@ fn v1_tx_post_fork_uses_v2_rules_legacy_sighash() {
 		}],
 		0,
 	);
-
-	let spent_outputs = vec![TxOut {
-		value: 50_0000_0000,
-		output_type: 0, // ECDSA from UTXO
-		script_pubkey: script_pubkey.clone(),
-	}];
-
-	// Sign with legacy sighash (V1 tx uses legacy sighash even post-fork)
-	let sig = common::sign_tx(&sk, &tx, 0, &script_pubkey);
-	let mut script_sig = vec![sig.len() as u8];
-	script_sig.extend_from_slice(&sig);
-
-	// Mutate the tx to include the scriptSig
-	let tx = Transaction::v1(
-		1,
-		vec![TxIn {
-			prev_output: OutPoint {
-				txid: Hash256::from_bytes([0xbb; 32]),
-				index: 0,
-			},
-			script_sig: script_sig.clone(),
-			sequence: 0xFFFF_FFFF,
-		}],
-		vec![TxOut {
-			value: 49_0000_0000,
-			output_type: 0,
-			script_pubkey: vec![],
-		}],
-		0,
-	);
-
-	// Post-fork height: V2Rules apply, but V1 tx uses legacy sighash (SighashContext=None)
-	let result = profile
-		.script_config
-		.verify_script(&script_sig, &script_pubkey, &tx, 0, &spent_outputs, FORK_HEIGHT);
-	assert!(
-		result.is_ok(),
-		"V1 tx at post-fork should verify with V2Rules + legacy sighash: {result:?}"
-	);
+	let err = V2BlockRules.check_transaction(&tx).unwrap_err();
+	assert!(err.to_string().contains("requires v2"), "{err}");
 }
 
 // ---------------------------------------------------------------------------

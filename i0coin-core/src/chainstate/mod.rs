@@ -329,6 +329,11 @@ impl ChainState {
 		self.tip.read().1
 	}
 
+	/// Returns the height at which post-fork V2 consensus activates
+	pub fn fork_height(&self) -> u32 {
+		self.profile.fork_height
+	}
+
 	/// Fsyncs the undo flat file to ensure data is durable on disk
 	pub fn fsync_undo(&self) -> Result<()> {
 		self.undo_store.fsync()
@@ -704,6 +709,10 @@ impl ChainState {
 		for tx in &block.transactions {
 			let txid = tx.txid();
 
+			if is_post_fork && !matches!(tx, Transaction::V2(_)) {
+				anyhow::bail!("post-fork block contains non-v2 transaction {txid}");
+			}
+
 			if tx.is_coinbase() {
 				insert_outputs(utxo_table, muhash, &txid, tx.vout(), height, true)?;
 				total_outputs = total_outputs.saturating_add(tx.vout().len());
@@ -860,19 +869,7 @@ impl ChainState {
 								v2.max_fee_cpu,
 								v2.priority_fee_rate,
 							),
-							Transaction::V1(_) => {
-								// V1: no caps, derive priority fee rate from total fee / bandwidth
-								#[allow(clippy::cast_possible_truncation)] // intentional truncation for fee rate derivation
-								#[allow(clippy::cast_sign_loss)] // fee is non-negative (output_sum <= input_sum verified above)
-								#[allow(clippy::arithmetic_side_effects)]
-								// division by non-zero value, guarded by if
-								let pfr = if tx_bytes_len > 0 {
-									(fee as u64 / tx_bytes_len) as u32
-								} else {
-									0
-								};
-								(u32::MAX, u32::MAX, u32::MAX, pfr)
-							}
+							Transaction::V1(_) => anyhow::bail!("post-fork V1 transaction reached fee accounting"),
 						};
 
 						if !validate_fee_caps(max_bw, max_st, max_cpu, base) {

@@ -52,29 +52,20 @@ impl ScriptConfig for V2ScriptConfig {
 		let output_type = OutputType::from_byte(utxo.output_type)
 			.ok_or_else(|| ScriptError::Eval(format!("unknown output_type {}", utxo.output_type)))?;
 
-		// Build sighash context only for V2 transactions.
-		// V1 transactions at post-fork heights use V2Rules but legacy sighash.
-		// spent_utxos allocated outside the match so SighashContext can borrow it
-		let is_v2 = matches!(tx, Transaction::V2(_));
-		let spent_utxos: Vec<SpentUtxo<'_>> = if is_v2 {
-			spent_outputs
-				.iter()
-				.map(|o| SpentUtxo {
-					value: o.value,
-					script_pubkey: &o.script_pubkey,
-				})
-				.collect()
-		} else {
-			Vec::new()
+		let Transaction::V2(v2_tx) = tx else {
+			return Err(ScriptError::Eval("V2ScriptConfig requires a V2 transaction".into()));
 		};
 
-		let sighash_ctx = match tx {
-			Transaction::V2(v2_tx) => Some(
-				SighashContext::new(v2_tx, &spent_utxos)
-					.map_err(|e| ScriptError::Eval(format!("sighash context: {e}")))?,
-			),
-			Transaction::V1(_) => None,
-		};
+		let spent_utxos: Vec<SpentUtxo<'_>> = spent_outputs
+			.iter()
+			.map(|o| SpentUtxo {
+				value: o.value,
+				script_pubkey: &o.script_pubkey,
+			})
+			.collect();
+
+		let sighash_ctx = SighashContext::new(v2_tx, &spent_utxos)
+			.map_err(|e| ScriptError::Eval(format!("sighash context: {e}")))?;
 
 		crate::script::verify::verify_script_with_cost::<V2Rules>(
 			script_sig,
@@ -82,7 +73,7 @@ impl ScriptConfig for V2ScriptConfig {
 			tx,
 			input_idx,
 			output_type,
-			sighash_ctx.as_ref(),
+			Some(&sighash_ctx),
 		)
 	}
 }

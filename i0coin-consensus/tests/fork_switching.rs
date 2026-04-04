@@ -208,19 +208,19 @@ fn script_config_dispatches_by_height() {
 	// OP_1 with empty scriptSig succeeds (P2SH not triggered)
 	assert!(result.is_ok());
 
-	// Post-fork: V1 tx under V2Rules, legacy sighash, output_type from UTXO
+	// Post-fork: V2ScriptConfig rejects V1 transactions
 	let result = profile
 		.script_config
 		.verify_script(&[], &[0x51], &tx, 0, &spent_outputs, FORK_HEIGHT);
-	// OP_1 with empty scriptSig still succeeds (no sig to check)
-	assert!(result.is_ok());
+	assert!(result.is_err(), "V1 tx should be rejected post-fork");
 }
 
 #[test]
 fn check_transaction_v1_variant() {
 	let profile = fork_profile();
 
-	// Valid v1 transaction
+	// ForkAwareBlockRules::check_transaction() has no height parameter, so it
+	// can only do structural validation for the transaction variant itself.
 	let tx = v1_coinbase(5, subsidy::get_block_subsidy(5));
 	profile.block_rules.check_transaction(&tx).unwrap();
 

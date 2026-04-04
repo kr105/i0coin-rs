@@ -236,11 +236,15 @@ fn block_serialized_size(block: &Block) -> u64 {
 
 /// Validates a v2 transaction against context-free consensus rules
 pub fn check_transaction(tx: &Transaction) -> Result<()> {
-	// Post-fork consensus only allows version 1 and 2
-	let version = tx.version();
-	if version != 1 && version != 2 {
-		warn!(version, "invalid transaction version post-fork");
-		bail!("invalid transaction version {version}: only 1 and 2 are allowed post-fork");
+	let Transaction::V2(v2_tx) = tx else {
+		warn!("non-v2 transaction under post-fork consensus");
+		bail!("post-fork consensus requires v2 transactions");
+	};
+
+	let version = v2_tx.version;
+	if version != 2 {
+		warn!(version, "invalid v2 transaction version post-fork");
+		bail!("invalid transaction version {version}: post-fork consensus requires version 2");
 	}
 
 	if tx.vin().is_empty() {

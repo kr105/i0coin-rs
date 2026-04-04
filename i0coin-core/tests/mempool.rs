@@ -18,6 +18,11 @@ fn test_chainstate(dir: &Path) -> Arc<ChainState> {
 	Arc::new(ChainState::open(dir, 0, Arc::new(ConsensusProfile::v1())).unwrap())
 }
 
+/// Creates a temporary chainstate with the provided consensus profile
+fn test_chainstate_with_profile(dir: &Path, profile: Arc<ConsensusProfile>) -> Arc<ChainState> {
+	Arc::new(ChainState::open(dir, 0, profile).unwrap())
+}
+
 /// Creates a simple transaction spending the given outpoint
 fn make_tx(inputs: Vec<OutPoint>, outputs: Vec<i64>) -> Transaction {
 	Transaction::v1(
@@ -118,6 +123,25 @@ fn accept_rejects_coinbase() {
 
 	let result = mempool.accept_tx(coinbase, &cs);
 	assert!(result.is_err(), "coinbase should be rejected");
+}
+
+#[test]
+fn accept_rejects_v1_transaction_post_fork() {
+	let dir = tempfile::tempdir().unwrap();
+	let profile = Arc::new(ConsensusProfile::v2());
+	let cs = test_chainstate_with_profile(dir.path(), Arc::clone(&profile));
+	let mut mempool = Mempool::new(profile);
+
+	let tx = make_tx(
+		vec![OutPoint {
+			txid: Hash256::from_bytes([1u8; 32]),
+			index: 0,
+		}],
+		vec![90_000],
+	);
+
+	let err = mempool.accept_tx(tx, &cs).unwrap_err();
+	assert!(err.to_string().contains("requires v2"), "{err}");
 }
 
 #[test]

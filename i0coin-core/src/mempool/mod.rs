@@ -184,6 +184,11 @@ impl Mempool {
 		}
 
 		let txid = tx.txid();
+		let next_height = chainstate.tip_height().saturating_add(1);
+
+		if next_height >= chainstate.fork_height() && !matches!(tx, Transaction::V2(_)) {
+			bail!("post-fork mempool only accepts v2 transactions");
+		}
 
 		// Reject duplicates
 		if self.txs.contains_key(&txid) {
@@ -193,8 +198,6 @@ impl Mempool {
 		// Resolve inputs: check for double-spends, collect spent TxOuts, calculate fee
 		let mut input_sum: i64 = 0;
 		let mut spent_tx_outs = Vec::with_capacity(tx.vin().len());
-		let next_height = chainstate.tip_height().saturating_add(1);
-
 		for (i, input) in tx.vin().iter().enumerate() {
 			// Check for double-spend within mempool
 			if self.spends.contains_key(&input.prev_output) {
@@ -247,11 +250,7 @@ impl Mempool {
 					}
 					u64::from(v2.priority_fee_rate)
 				}
-				Transaction::V1(_) => {
-					// Derive priority_fee_rate from total fee / bandwidth for ordering
-					#[allow(clippy::arithmetic_side_effects)] // guarded by size > 0
-					if size > 0 { fee / size as u64 } else { 0 }
-				}
+				Transaction::V1(_) => bail!("post-fork V1 transaction reached fee checks"),
 			};
 
 			// Dust limit check (v2 only, v1 is a no-op)
