@@ -24,6 +24,24 @@ const MAX_TX_IN_OUT: u64 = 50_000;
 /// Maximum number of data inputs in a V2 transaction
 const MAX_DATA_INPUTS: u64 = 256;
 
+/// Boundary between height-based and time-based locktimes.
+///
+/// Values below this are block heights; values at or above would be UNIX
+/// timestamps. V2 transactions reject locktime >= this threshold since
+/// only height-based locks are supported
+pub const LOCKTIME_THRESHOLD: u32 = 500_000_000;
+
+/// Bit 31: disables relative lock for this input
+pub const SEQUENCE_LOCKTIME_DISABLE_FLAG: u32 = 1 << 31;
+
+/// Mask for the relative lock height (bits 0-15)
+pub const SEQUENCE_LOCKTIME_MASK: u32 = 0x0000_FFFF;
+
+/// Mask for reserved bits (16-30) that must be zero when lock is active.
+/// This intentionally covers the BIP68 type flag (bit 22) because V2
+/// only supports height-based relative locks, not time-based
+pub const SEQUENCE_LOCKTIME_RESERVED_MASK: u32 = 0x7FFF_0000;
+
 /// A reference to a specific output of a previous transaction
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OutPoint {
@@ -74,6 +92,23 @@ pub struct TxIn {
 }
 
 impl TxIn {
+	/// Returns true if the sequence number disables relative lock (bit 31 set)
+	pub const fn is_sequence_lock_disabled(&self) -> bool {
+		self.sequence & SEQUENCE_LOCKTIME_DISABLE_FLAG != 0
+	}
+
+	/// Returns the relative lock height (bits 0-15), only meaningful when
+	/// `is_sequence_lock_disabled()` is false
+	pub const fn relative_lock_height(&self) -> u32 {
+		self.sequence & SEQUENCE_LOCKTIME_MASK
+	}
+
+	/// Returns true if any reserved bits (16-30) are set when lock is active.
+	/// Always returns false when bit 31 is set (lock disabled)
+	pub const fn has_reserved_sequence_bits(&self) -> bool {
+		!self.is_sequence_lock_disabled() && (self.sequence & SEQUENCE_LOCKTIME_RESERVED_MASK != 0)
+	}
+
 	/// Serializes the input to bytes
 	pub fn to_bytes(&self) -> Vec<u8> {
 		// 36 (outpoint) + varint + script + 4 (sequence)
@@ -345,7 +380,7 @@ pub struct V2Transaction {
 	pub vout: Vec<TxOut>,
 	/// Read-only UTXO references for introspection
 	pub data_inputs: Vec<OutPoint>,
-	/// Block height or timestamp after which this tx is valid
+	/// Block height after which this tx is valid (must be < `LOCKTIME_THRESHOLD`)
 	pub locktime: u32,
 }
 
@@ -531,12 +566,17 @@ impl Transaction {
 		}
 	}
 
-	/// Block height or timestamp after which this tx is valid
+	/// Block height after which this tx is valid
 	pub const fn locktime(&self) -> u32 {
 		match self {
 			Self::V1(tx) => tx.locktime,
 			Self::V2(tx) => tx.locktime,
 		}
+	}
+
+	/// Returns true if locktime is active (at least one input has sequence != 0xFFFFFFFF)
+	pub fn is_locktime_active(&self) -> bool {
+		self.vin().iter().any(|input| input.sequence != 0xFFFF_FFFF)
 	}
 
 	/// Read-only UTXO references (empty for V1)

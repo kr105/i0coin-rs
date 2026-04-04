@@ -13,7 +13,10 @@ use super::signature::{
 	find_and_delete, signature_hash, verify_ecdsa,
 };
 use crate::types::hash::Hash256;
-use crate::types::transaction::Transaction;
+use crate::types::transaction::{
+	LOCKTIME_THRESHOLD, SEQUENCE_LOCKTIME_DISABLE_FLAG, SEQUENCE_LOCKTIME_MASK, SEQUENCE_LOCKTIME_RESERVED_MASK,
+	Transaction,
+};
 
 /// Maximum allowed script size in bytes
 const MAX_SCRIPT_SIZE: usize = 10_000;
@@ -512,9 +515,19 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			}
 
 			// Control
-			// CLTV/CSV treated as NOP -- i0coin has not activated BIP65/BIP112
-			#[allow(clippy::match_same_arms)] // CLTV/CSV are semantically different from NOP, kept separate for clarity
-			Opcode::OpNop(_) | Opcode::OpCheckLockTimeVerify | Opcode::OpCheckSequenceVerify => Ok(()),
+			Opcode::OpNop(_) => Ok(()),
+			Opcode::OpCheckLockTimeVerify => {
+				if R::OP_CLTV {
+					self.op_cltv()?;
+				}
+				Ok(())
+			}
+			Opcode::OpCheckSequenceVerify => {
+				if R::OP_CSV {
+					self.op_csv()?;
+				}
+				Ok(())
+			}
 			Opcode::OpVerify => {
 				let top = self.pop()?;
 				if !is_truthy(&top) {
@@ -997,6 +1010,86 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 	/// Handles `OP_ENDIF`: pops the last condition entry
 	fn op_endif(&mut self) -> Result<(), ScriptError> {
 		self.conditions.pop().ok_or(ScriptError::UnbalancedConditional)?;
+		Ok(())
+	}
+
+	/// Handles `OP_CHECKLOCKTIMEVERIFY` (0xb1)
+	///
+	/// Peeks top stack value (does NOT pop). Fails if negative, if locktime
+	/// is disabled for this tx, or if `tx.locktime < stack_value`
+	fn op_cltv(&self) -> Result<(), ScriptError> {
+		let top = self.peek()?;
+		let lock_value = decode_script_number(top)?;
+		if lock_value < 0 {
+			return Err(ScriptError::NegativeLocktime);
+		}
+		let sig_ctx = self
+			.sig_ctx
+			.as_ref()
+			.ok_or_else(|| ScriptError::Eval("CLTV requires signature context".to_string()))?;
+		// If this input has sequence 0xFFFFFFFF, locktime is disabled for it
+		let input = sig_ctx
+			.tx
+			.vin()
+			.get(sig_ctx.input_idx)
+			.ok_or_else(|| ScriptError::Eval(format!("CLTV input index {} out of range", sig_ctx.input_idx)))?;
+		if input.sequence == 0xFFFF_FFFF {
+			return Err(ScriptError::UnsatisfiedLocktime);
+		}
+		// lock_value is non-negative and fits in i64; locktime is u32
+		#[allow(clippy::cast_sign_loss)] // lock_value >= 0 checked above
+		let lock_value = lock_value as u64;
+		let tx_locktime = u64::from(sig_ctx.tx.locktime());
+		let threshold = u64::from(LOCKTIME_THRESHOLD);
+		// Reject type mismatch: one height-based (< 500M) and one time-based (>= 500M)
+		if (lock_value < threshold) != (tx_locktime < threshold) {
+			return Err(ScriptError::LocktimeTypeMismatch);
+		}
+		if tx_locktime < lock_value {
+			return Err(ScriptError::UnsatisfiedLocktime);
+		}
+		Ok(())
+	}
+
+	/// Handles `OP_CHECKSEQUENCEVERIFY` (0xb2)
+	///
+	/// Peeks top stack value (does NOT pop). Compares against input's
+	/// nSequence for relative lock enforcement
+	fn op_csv(&self) -> Result<(), ScriptError> {
+		let top = self.peek()?;
+		let stack_value = decode_script_number(top)?;
+		if stack_value < 0 {
+			return Err(ScriptError::NegativeLocktime);
+		}
+		// stack_value is non-negative and fits in i64; cast to u32 for bit ops
+		#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+		let stack_value = stack_value as u32;
+		// If bit 31 of stack value is set: disabled in script, acts as NOP
+		if stack_value & SEQUENCE_LOCKTIME_DISABLE_FLAG != 0 {
+			return Ok(());
+		}
+		let sig_ctx = self
+			.sig_ctx
+			.as_ref()
+			.ok_or_else(|| ScriptError::Eval("CSV requires signature context".to_string()))?;
+		let input = sig_ctx
+			.tx
+			.vin()
+			.get(sig_ctx.input_idx)
+			.ok_or_else(|| ScriptError::Eval(format!("CSV input index {} out of range", sig_ctx.input_idx)))?;
+		// If input opted out of relative locks (bit 31 set) but script requires one
+		if input.sequence & SEQUENCE_LOCKTIME_DISABLE_FLAG != 0 {
+			return Err(ScriptError::UnsatisfiedLocktime);
+		}
+		// Reject reserved bits in the stack value
+		if stack_value & SEQUENCE_LOCKTIME_RESERVED_MASK != 0 {
+			return Err(ScriptError::UnsatisfiedLocktime);
+		}
+		let script_lock = stack_value & SEQUENCE_LOCKTIME_MASK;
+		let input_lock = input.sequence & SEQUENCE_LOCKTIME_MASK;
+		if input_lock < script_lock {
+			return Err(ScriptError::UnsatisfiedLocktime);
+		}
 		Ok(())
 	}
 

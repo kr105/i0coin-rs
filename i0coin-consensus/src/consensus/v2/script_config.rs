@@ -64,8 +64,8 @@ impl ScriptConfig for V2ScriptConfig {
 			})
 			.collect();
 
-		let sighash_ctx = SighashContext::new(v2_tx, &spent_utxos)
-			.map_err(|e| ScriptError::Eval(format!("sighash context: {e}")))?;
+		let sighash_ctx =
+			SighashContext::new(v2_tx, &spent_utxos).map_err(|e| ScriptError::Eval(format!("sighash context: {e}")))?;
 
 		crate::script::verify::verify_script_with_cost::<V2Rules>(
 			script_sig,

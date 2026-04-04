@@ -50,6 +50,10 @@ pub trait ScriptRules {
 	/// Enable reactivated opcodes (CAT, SPLIT, AND, OR, XOR, MUL, DIV, MOD, NUM2BIN, BIN2NUM)
 	/// and native V2 opcodes (REVERSEBYTES, SIGHASH, CHECKDATASIG, CHECKDATASIGVERIFY)
 	const REACTIVATED_OPCODES: bool;
+	/// Enable `OP_CHECKLOCKTIMEVERIFY` (0xb1) instead of NOP
+	const OP_CLTV: bool;
+	/// Enable `OP_CHECKSEQUENCEVERIFY` (0xb2) instead of NOP
+	const OP_CSV: bool;
 }
 
 /// V1 rules: all permissive (pre-fork chain compatibility)
@@ -70,6 +74,8 @@ impl ScriptRules for V1Rules {
 	const STRICT_PUBKEY: bool = false;
 	const DISABLE_SHA1: bool = false;
 	const REACTIVATED_OPCODES: bool = false;
+	const OP_CLTV: bool = false;
+	const OP_CSV: bool = false;
 }
 
 /// V2 rules: all strict (post-fork consensus)
@@ -90,6 +96,8 @@ impl ScriptRules for V2Rules {
 	const STRICT_PUBKEY: bool = true;
 	const DISABLE_SHA1: bool = true;
 	const REACTIVATED_OPCODES: bool = true;
+	const OP_CLTV: bool = true;
+	const OP_CSV: bool = true;
 }
 
 // LOW_S requires STRICT_DER -- check_low_s() indexes into the DER

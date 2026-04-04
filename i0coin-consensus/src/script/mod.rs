@@ -42,6 +42,8 @@ pub enum ScriptError {
 	NegativeLocktime,
 	/// Locktime constraint was not satisfied
 	UnsatisfiedLocktime,
+	/// CLTV stack value and tx locktime are different types (height vs time)
+	LocktimeTypeMismatch,
 	/// IF/ELSE/ENDIF blocks are not properly balanced
 	UnbalancedConditional,
 	/// Script completed with a false value on the stack
@@ -93,6 +95,7 @@ impl fmt::Display for ScriptError {
 			Self::InvalidPubKey => write!(f, "invalid public key"),
 			Self::NegativeLocktime => write!(f, "negative locktime"),
 			Self::UnsatisfiedLocktime => write!(f, "unsatisfied locktime"),
+			Self::LocktimeTypeMismatch => write!(f, "locktime type mismatch (height vs time)"),
 			Self::UnbalancedConditional => write!(f, "unbalanced conditional"),
 			Self::FalseReturned => write!(f, "script returned false"),
 			Self::OpReturnEncountered => write!(f, "OP_RETURN encountered"),

@@ -198,6 +198,7 @@ impl Mempool {
 		// Resolve inputs: check for double-spends, collect spent TxOuts, calculate fee
 		let mut input_sum: i64 = 0;
 		let mut spent_tx_outs = Vec::with_capacity(tx.vin().len());
+		let mut input_heights = Vec::with_capacity(tx.vin().len());
 		for (i, input) in tx.vin().iter().enumerate() {
 			// Check for double-spend within mempool
 			if self.spends.contains_key(&input.prev_output) {
@@ -221,7 +222,51 @@ impl Mempool {
 			input_sum = input_sum
 				.checked_add(resolved.tx_out.value)
 				.ok_or_else(|| anyhow::anyhow!("input value overflow"))?;
+			input_heights.push(resolved.height);
 			spent_tx_outs.push(resolved.tx_out);
+		}
+
+		// V2 timelock enforcement (after input resolution, before fee/script checks)
+		if next_height >= chainstate.fork_height() {
+			// V2 only supports height-based locks; reject time-based locktimes
+			if tx.locktime() >= i0coin_consensus::types::transaction::LOCKTIME_THRESHOLD {
+				bail!(
+					"transaction {txid} has time-based locktime {} (must be < {})",
+					tx.locktime(),
+					i0coin_consensus::types::transaction::LOCKTIME_THRESHOLD
+				);
+			}
+
+			// nLockTime: if any input has sequence != 0xFFFFFFFF, locktime is active
+			if tx.is_locktime_active() && next_height < tx.locktime() {
+				bail!(
+					"transaction {txid} has locktime {} but next block height is {}",
+					tx.locktime(),
+					next_height
+				);
+			}
+
+			// Per-input sequence locks
+			for (i, input) in tx.vin().iter().enumerate() {
+				if input.is_sequence_lock_disabled() {
+					continue;
+				}
+				if input.has_reserved_sequence_bits() {
+					bail!(
+						"input {i} of tx {txid} has reserved sequence bits set: 0x{:08x}",
+						input.sequence
+					);
+				}
+				let required = input.relative_lock_height();
+				#[allow(clippy::indexing_slicing)] // input_heights has exactly vin().len() entries
+				let depth = next_height.saturating_sub(input_heights[i]);
+				if depth < required {
+					bail!(
+						"sequence lock not satisfied for input {i} of tx {txid}: \
+						 depth {depth} < required {required}"
+					);
+				}
+			}
 		}
 
 		let output_sum: i64 = tx.vout().iter().map(|o| o.value).sum();

@@ -6,8 +6,8 @@
 	dead_code
 )]
 
-use i0coin_core::script::opcodes::Opcode;
 use i0coin_core::consensus::V2_BLOCK_VERSION;
+use i0coin_core::script::opcodes::Opcode;
 use i0coin_core::types::block::{Block, BlockHeader};
 use i0coin_core::types::hash::Hash256;
 use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};

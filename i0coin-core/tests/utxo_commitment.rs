@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use i0coin_consensus::muhash::MuHash;
 use i0coin_core::chainstate::ChainState;
-use i0coin_core::consensus::{ConsensusProfile, V2_BLOCK_VERSION};
 use i0coin_core::consensus::v2::hash::V2Hasher;
 use i0coin_core::consensus::v2::subsidy::TAIL_EMISSION;
+use i0coin_core::consensus::{ConsensusProfile, V2_BLOCK_VERSION};
 use i0coin_core::filter::{block_filter_elements, filter_hash, gcs_build, siphash_key_from_prev_hash};
 use i0coin_core::types::block::{Block, BlockHeader, compute_merkle_root};
 use i0coin_core::types::hash::Hash256;

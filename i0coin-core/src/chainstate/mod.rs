@@ -766,6 +766,53 @@ impl ChainState {
 					utxo_table.remove(&key).context("failed to remove spent utxo")?;
 				}
 
+				// V2 timelock enforcement (after UTXO lookups, before script verification)
+				if is_post_fork {
+					// V2 only supports height-based locks; reject time-based locktimes
+					if tx.locktime() >= i0coin_consensus::types::transaction::LOCKTIME_THRESHOLD {
+						anyhow::bail!(
+							"transaction {txid} has time-based locktime {} (must be < {})",
+							tx.locktime(),
+							i0coin_consensus::types::transaction::LOCKTIME_THRESHOLD
+						);
+					}
+
+					// nLockTime: if any input has sequence != 0xFFFFFFFF, locktime is active
+					if tx.is_locktime_active() && height < tx.locktime() {
+						anyhow::bail!(
+							"transaction {txid} has locktime {} but block height is {}",
+							tx.locktime(),
+							height
+						);
+					}
+
+					// Per-input sequence locks
+					for (input_idx, input) in tx.vin().iter().enumerate() {
+						if input.is_sequence_lock_disabled() {
+							continue;
+						}
+						if input.has_reserved_sequence_bits() {
+							anyhow::bail!(
+								"input {input_idx} of tx {txid} has reserved sequence bits set: 0x{:08x}",
+								input.sequence
+							);
+						}
+						let required = input.relative_lock_height();
+						let coin = tx_undo
+							.spent_outputs
+							.get(input_idx)
+							.context("spent_outputs index out of range in sequence lock check")?;
+						let coin_height = coin.height;
+						let depth = height.saturating_sub(coin_height);
+						if depth < required {
+							anyhow::bail!(
+								"sequence lock not satisfied for input {input_idx} of tx {txid}: \
+								 depth {depth} < required {required}"
+							);
+						}
+					}
+				}
+
 				let mut tx_cpu: u64 = 0;
 				let scripts_actually_verified = height > self.script_verify_height;
 

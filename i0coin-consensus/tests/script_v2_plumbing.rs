@@ -15,8 +15,8 @@
 
 mod common;
 
-use i0coin_consensus::consensus::v2::script_config::V2ScriptConfig;
 use i0coin_consensus::consensus::v2::block_rules::V2BlockRules;
+use i0coin_consensus::consensus::v2::script_config::V2ScriptConfig;
 use i0coin_consensus::consensus::{BlockRules, ConsensusParams, ConsensusProfile, ScriptConfig};
 use i0coin_consensus::script::sighash_v2::{SighashContext, SpentUtxo};
 use i0coin_consensus::types::hash::Hash256;
