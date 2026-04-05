@@ -9,6 +9,7 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
@@ -27,6 +28,12 @@ use super::RpcState;
 use super::commands::{self, RpcCommand};
 use super::error;
 
+/// Maximum failed auth attempts before lockout activates
+const AUTH_LOCKOUT_THRESHOLD: u32 = 10;
+
+/// Duration of auth lockout in seconds
+const AUTH_LOCKOUT_DURATION_SECS: u64 = 60;
+
 /// Shared server state passed through axum extractors
 struct ServerState {
 	/// The RPC application state
@@ -35,6 +42,10 @@ struct ServerState {
 	commands: &'static [RpcCommand],
 	/// Expected credential string for auth comparison
 	auth_credential: String,
+	/// Global count of recent failed auth attempts
+	failed_auth_count: AtomicU32,
+	/// Timestamp (unix epoch seconds) when the lockout window started
+	lockout_window_start: AtomicU64,
 }
 
 /// Starts the JSON-RPC server on the given address
@@ -55,6 +66,8 @@ pub async fn start(
 		rpc: state,
 		commands: cmds,
 		auth_credential,
+		failed_auth_count: AtomicU32::new(0),
+		lockout_window_start: AtomicU64::new(0),
 	});
 
 	let app = Router::new()
@@ -76,11 +89,36 @@ pub async fn start(
 
 /// Middleware that checks HTTP Basic auth on every request
 ///
-/// Adds a 250ms delay on failed auth attempts to slow brute-force attacks
+/// Adds a 250ms delay on failed auth attempts to slow brute-force attacks.
+/// Implements a global lockout after `AUTH_LOCKOUT_THRESHOLD` failures within
+/// `AUTH_LOCKOUT_DURATION_SECS` to prevent parallel brute-force across connections
 async fn auth_middleware(State(state): State<Arc<ServerState>>, request: Request<Body>, next: Next) -> Response {
+	// Check global lockout
+	let now = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map_or(0, |d| d.as_secs());
+	let window_start = state.lockout_window_start.load(Ordering::Relaxed);
+	let failures = state.failed_auth_count.load(Ordering::Relaxed);
+
+	if failures >= AUTH_LOCKOUT_THRESHOLD && now.saturating_sub(window_start) < AUTH_LOCKOUT_DURATION_SECS {
+		warn!("RPC auth locked out due to too many failed attempts");
+		return (
+			StatusCode::TOO_MANY_REQUESTS,
+			Json(json!({"error": "too many failed auth attempts, try again later"})),
+		)
+			.into_response();
+	}
+
 	match check_auth(request.headers(), &state.auth_credential) {
 		Ok(()) => next.run(request).await,
 		Err(resp) => {
+			// Reset window if it expired
+			if now.saturating_sub(window_start) >= AUTH_LOCKOUT_DURATION_SECS {
+				state.lockout_window_start.store(now, Ordering::Relaxed);
+				state.failed_auth_count.store(1, Ordering::Relaxed);
+			} else {
+				state.failed_auth_count.fetch_add(1, Ordering::Relaxed);
+			}
 			tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 			*resp
 		}

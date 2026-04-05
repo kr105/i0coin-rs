@@ -261,6 +261,11 @@ fn handle_listtransactions<'a>(
 	params: &'a [Value],
 ) -> Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + 'a>> {
 	Box::pin(async move {
+		/// Maximum allowed count for listtransactions to prevent OOM
+		const MAX_LIST_COUNT: u64 = 10_000;
+		/// Maximum allowed skip for listtransactions to prevent OOM
+		const MAX_LIST_SKIP: u64 = 100_000;
+
 		let wallet = require_wallet(state)?;
 
 		// params[0] is label (ignored for now)
@@ -273,6 +278,13 @@ fn handle_listtransactions<'a>(
 			.transpose()?
 			.unwrap_or(10);
 
+		if count > MAX_LIST_COUNT {
+			return Err(RpcError::new(
+				error::INVALID_PARAMETER,
+				format!("count {count} exceeds maximum {MAX_LIST_COUNT}"),
+			));
+		}
+
 		let skip = params
 			.get(2)
 			.map(|v| {
@@ -281,6 +293,13 @@ fn handle_listtransactions<'a>(
 			})
 			.transpose()?
 			.unwrap_or(0);
+
+		if skip > MAX_LIST_SKIP {
+			return Err(RpcError::new(
+				error::INVALID_PARAMETER,
+				format!("skip {skip} exceeds maximum {MAX_LIST_SKIP}"),
+			));
+		}
 
 		let tip_height = state.chainstate.tip_height();
 

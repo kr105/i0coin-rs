@@ -2,6 +2,7 @@
 
 use std::{
 	collections::VecDeque,
+	ffi::CStr,
 	io::{Cursor, Read},
 	net::IpAddr,
 	sync::Arc,
@@ -33,8 +34,8 @@ pub mod message_headers_v2;
 pub mod message_inv;
 pub mod message_version;
 
-/// Maximum allowed size for a network message (32MB to accommodate block headers with `AuxPoW` data)
-pub const MAX_MESSAGE_SIZE: usize = 32_000_000;
+/// Absolute ceiling for any network message (8MB, fits largest V2 block)
+pub const MAX_MESSAGE_SIZE: usize = 8_000_000;
 
 /// Maximum buffer size per peer connection
 ///
@@ -48,6 +49,20 @@ const COMMAND_LENGTH: usize = 12;
 
 /// Network magic bytes for i0coin mainnet
 const NET_MAGIC: [u8; 4] = [0xF1, 0xB2, 0xB3, 0xD4];
+
+/// Returns the maximum allowed payload size for a given command.
+/// Block and headers messages need larger limits due to `AuxPoW` data;
+/// other messages use much smaller limits to prevent memory exhaustion
+pub fn max_payload_size(command: &str) -> usize {
+	match command {
+		"block" => 8_000_000,                // V2 max block size
+		"headers" | "headers2" => 4_000_000, // ~2000 headers with AuxPoW
+		"tx" => 1_000_000,                   // single transaction
+		"getdata" | "inv" | "notfound" => 2_000_000,
+		"addr" => 30_018, // 1000 entries * 30 bytes + overhead
+		_ => 256_000,     // conservative default for other messages
+	}
+}
 
 /// Thread-safe shared TCP writer for sending messages to a peer
 pub type SharedTcpWriter = Arc<Mutex<OwnedWriteHalf>>;
@@ -123,15 +138,20 @@ impl NetworkAddress {
 		}
 
 		// Slicing and try_into below are safe: length == 26 is checked above
-		#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
-		let services = ServiceMask::from_bits_truncate(u64::from_le_bytes(bytes[0..8].try_into().unwrap()));
+		#[allow(clippy::indexing_slicing)]
+		let services = ServiceMask::from_bits_truncate(u64::from_le_bytes(
+			<[u8; 8]>::try_from(&bytes[0..8]).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "services slice"))?,
+		));
 
-		#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
-		let ip_bytes: [u8; 16] = bytes[8..24].try_into().unwrap();
+		#[allow(clippy::indexing_slicing)]
+		let ip_bytes: [u8; 16] = <[u8; 16]>::try_from(&bytes[8..24])
+			.map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "ip slice"))?;
 		let address = IpAddr::from(ip_bytes).to_canonical();
 
-		#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
-		let port = u16::from_be_bytes(bytes[24..26].try_into().unwrap());
+		#[allow(clippy::indexing_slicing)]
+		let port = u16::from_be_bytes(
+			<[u8; 2]>::try_from(&bytes[24..26]).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "port slice"))?,
+		);
 
 		Ok(Self {
 			services,
@@ -269,9 +289,12 @@ impl Message {
 		hasher.update(first_hash);
 		let second_hash = hasher.finalize();
 
-		// SHA256 always produces 32 bytes, so slicing [..4] is always safe
-		#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
-		u32::from_le_bytes(second_hash[..4].try_into().unwrap())
+		// SHA256 produces exactly 32 bytes; [..4] always succeeds
+		#[allow(clippy::indexing_slicing)]
+		{
+			let bytes = &second_hash[..4];
+			u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+		}
 	}
 
 	/// Converts the `NetworkMessage` to a byte vector for network transmission
@@ -319,12 +342,17 @@ impl Message {
 			.read_u32::<LittleEndian>()
 			.map_err(|e| MessageParseError::Corrupt(e.to_string()))?;
 
-		// Validate length before allocating -- prevents a peer from forcing 5MB allocation per connection
-		// length is u32, MAX_MESSAGE_SIZE is usize; compare as usize on 64-bit
+		// Validate length against per-command limit before allocating
+		let cmd_str = CStr::from_bytes_until_nul(&command)
+			.ok()
+			.and_then(|c| c.to_str().ok())
+			.unwrap_or("");
+		let cmd_limit = max_payload_size(cmd_str);
+
 		#[allow(clippy::cast_possible_truncation)]
-		if length as usize > MAX_MESSAGE_SIZE {
+		if length as usize > cmd_limit {
 			return Err(MessageParseError::Corrupt(format!(
-				"declared length {length} exceeds maximum of {MAX_MESSAGE_SIZE}"
+				"declared length {length} for '{cmd_str}' exceeds limit of {cmd_limit}"
 			)));
 		}
 

@@ -8,8 +8,8 @@
 )]
 
 use i0coin_consensus::script::signature::{
-	SigHashType, check_low_s, check_pubkey_encoding, check_signature_encoding, find_and_delete, signature_hash,
-	verify_ecdsa,
+	SigHashType, check_data_low_s, check_low_s, check_pubkey_encoding, check_signature_encoding, find_and_delete,
+	signature_hash, verify_ecdsa,
 };
 
 const SIGHASH_ALL: u8 = 0x01;
@@ -407,6 +407,8 @@ fn find_and_delete_at_75_byte_boundary() {
 
 // --- Tests moved from inline module ---
 
+use i0coin_consensus::script::engine::{Engine, OutputType, SignatureContext};
+use i0coin_consensus::script::rules::{V1Rules, V2Rules};
 use i0coin_consensus::script::signature::{parse_der_lenient, remove_codeseparators, scalar_from_bytes};
 
 #[test]
@@ -518,4 +520,180 @@ fn scalar_from_all_zeros() {
 	let result = scalar_from_bytes(&[0x00, 0x00, 0x00]);
 	assert!(result.is_some());
 	assert_eq!(result.unwrap(), [0u8; 32]);
+}
+
+// ---------------------------------------------------------------------------
+// check_low_s_inner bounds check tests (H7 fix)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn check_low_s_empty_returns_ok() {
+	assert!(check_low_s(&[]).is_ok());
+	assert!(check_data_low_s(&[]).is_ok());
+}
+
+#[test]
+fn check_low_s_1_byte_returns_error() {
+	assert_eq!(check_low_s(&[0x30]).unwrap_err(), ScriptError::InvalidSignatureEncoding);
+}
+
+#[test]
+fn check_low_s_7_bytes_returns_error() {
+	// 7 bytes is below the 8-byte minimum for a valid DER signature
+	let sig = vec![0x30, 0x04, 0x02, 0x01, 0x01, 0x02, 0x01];
+	assert_eq!(check_low_s(&sig).unwrap_err(), ScriptError::InvalidSignatureEncoding);
+}
+
+#[test]
+fn check_low_s_r_len_past_end_returns_error() {
+	// r_len = 0xFF, pointing way past the end of the signature
+	let sig = vec![0x30, 0x06, 0x02, 0xFF, 0x01, 0x02, 0x01, 0x01];
+	assert_eq!(check_low_s(&sig).unwrap_err(), ScriptError::InvalidSignatureEncoding);
+}
+
+#[test]
+fn check_low_s_s_len_past_end_returns_error() {
+	// Valid R section but s_len points past end
+	// 0x30 <len> 0x02 <r_len=1> <R=0x01> 0x02 <s_len=0xFF> <S=0x01>
+	let sig = vec![0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0xFF, 0x01];
+	assert_eq!(check_low_s(&sig).unwrap_err(), ScriptError::InvalidSignatureEncoding);
+}
+
+#[test]
+fn check_low_s_valid_der_still_passes() {
+	// Minimal valid DER with low S value
+	let sig = vec![0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01];
+	assert!(check_low_s(&sig).is_ok());
+}
+
+#[test]
+fn check_data_low_s_malformed_returns_error() {
+	// 1-byte input through check_data_low_s
+	assert_eq!(
+		check_data_low_s(&[0x30]).unwrap_err(),
+		ScriptError::InvalidSignatureEncoding
+	);
+}
+
+// ---------------------------------------------------------------------------
+// M2 fix: V2 tx without sighash_ctx must fail ECDSA checksig
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v2_tx_without_sighash_ctx_fails_ecdsa_checksig() {
+	use k256::ecdsa::{SigningKey, signature::hazmat::PrehashSigner};
+
+	// Build a V2 transaction
+	let tx = Transaction::v2(
+		vec![TxIn {
+			prev_output: OutPoint {
+				txid: Hash256::from_bytes([0xaa; 32]),
+				index: 0,
+			},
+			script_sig: vec![],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 49_0000_0000,
+			output_type: 0,
+			script_pubkey: vec![],
+		}],
+		0,
+	);
+
+	// Generate a valid keypair and signature (using v1 sighash, which is
+	// what the engine would have fallen back to before the fix)
+	let sk = SigningKey::from_bytes(&[0x42; 32].into()).unwrap();
+	let pk = sk.verifying_key().to_sec1_bytes().to_vec();
+	let script_code = vec![0x76, 0xa9, 0x14]; // dummy script code
+	let sighash = i0coin_consensus::script::signature::signature_hash(&tx, 0, &script_code, 0x01);
+	let sig: k256::ecdsa::Signature = sk.sign_prehash(sighash.as_bytes()).unwrap();
+	let sig = sig.normalize_s().unwrap_or(sig);
+	let mut sig_der = sig.to_der().to_bytes().to_vec();
+	sig_der.push(0x01); // SIGHASH_ALL
+
+	// Build P2PK script: <pubkey> OP_CHECKSIG
+	let mut script_pubkey = vec![pk.len() as u8];
+	script_pubkey.extend_from_slice(&pk);
+	script_pubkey.push(0xac); // OP_CHECKSIG
+
+	// Build scriptSig: <sig>
+	let mut script_sig = vec![sig_der.len() as u8];
+	script_sig.extend_from_slice(&sig_der);
+
+	// Execute with V2 tx but no sighash_ctx -- must fail with CheckSigFailed
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None, // deliberately missing for V2 tx
+	};
+	let mut engine = Engine::<V2Rules>::with_sig_context(&script_sig, sig_ctx);
+	let sig_stack = engine.execute().unwrap();
+
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
+	let mut engine2 = Engine::<V2Rules>::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
+	let result = engine2.execute();
+
+	assert!(
+		result.is_err(),
+		"V2 tx without sighash_ctx must fail ECDSA checksig, not fall back to v1 sighash"
+	);
+	assert_eq!(result.unwrap_err(), ScriptError::CheckSigFailed);
+}
+
+#[test]
+fn v1_tx_without_sighash_ctx_still_works() {
+	use k256::ecdsa::{SigningKey, signature::hazmat::PrehashSigner};
+
+	// V1 transactions without sighash_ctx should still use legacy sighash
+	let tx = make_test_tx();
+
+	let sk = SigningKey::from_bytes(&[0x42; 32].into()).unwrap();
+	let pk = sk.verifying_key().to_sec1_bytes().to_vec();
+
+	// P2PK script
+	let mut script_pubkey = vec![pk.len() as u8];
+	script_pubkey.extend_from_slice(&pk);
+	script_pubkey.push(0xac); // OP_CHECKSIG
+
+	let sighash = i0coin_consensus::script::signature::signature_hash(&tx, 0, &script_pubkey, 0x01);
+	let sig: k256::ecdsa::Signature = sk.sign_prehash(sighash.as_bytes()).unwrap();
+	let sig = sig.normalize_s().unwrap_or(sig);
+	let mut sig_der = sig.to_der().to_bytes().to_vec();
+	sig_der.push(0x01);
+
+	let mut script_sig = vec![sig_der.len() as u8];
+	script_sig.extend_from_slice(&sig_der);
+
+	// Execute with V1 tx and no sighash_ctx -- should succeed (legacy path)
+	let sig_ctx = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
+	let mut engine = Engine::<V1Rules>::with_sig_context(&script_sig, sig_ctx);
+	let sig_stack = engine.execute().unwrap();
+
+	let sig_ctx2 = SignatureContext {
+		tx: &tx,
+		input_idx: 0,
+		output_type: OutputType::Ecdsa,
+		sighash_ctx: None,
+	};
+	let mut engine2 = Engine::<V1Rules>::with_stack_and_sig_context(&script_pubkey, sig_stack, sig_ctx2);
+	let final_stack = engine2.execute().unwrap();
+
+	assert!(!final_stack.is_empty());
+	let top = final_stack.last().unwrap();
+	assert!(
+		!top.is_empty() && top.iter().any(|&b| b != 0),
+		"V1 tx without sighash_ctx should succeed using legacy sighash"
+	);
 }

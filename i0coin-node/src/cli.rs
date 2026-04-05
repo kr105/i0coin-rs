@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use clap::Parser;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 
 /// i0coin-rs - i0coin network client
@@ -17,9 +16,9 @@ pub struct Args {
 	#[arg(long, default_value_t = 7333)]
 	pub port: u16,
 
-	/// Seed node address to connect to on startup
-	#[arg(long, default_value = "192.168.1.27:17717")]
-	pub seed: SocketAddr,
+	/// Seed node address to connect to on startup (in addition to DNS seeds)
+	#[arg(long)]
+	pub seed: Option<std::net::SocketAddr>,
 
 	/// Disable DNS seed discovery
 	#[arg(long)]

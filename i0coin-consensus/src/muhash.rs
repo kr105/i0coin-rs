@@ -128,7 +128,8 @@ impl Num3072 {
 	#[allow(
 		clippy::arithmetic_side_effects,
 		clippy::cast_possible_truncation,
-		clippy::indexing_slicing
+		clippy::indexing_slicing,
+		clippy::missing_panics_doc // panic is astronomically unlikely (~2^-3029), not a usage concern
 	)]
 	pub fn mul_mod(&self, other: &Self) -> Self {
 		let mut product = [0u64; LIMBS * 2];
@@ -174,8 +175,9 @@ impl Num3072 {
 				extra_carry = sum >> 64;
 			}
 			// Third-level overflow is astronomically unlikely (~2^-3029) but
-			// would silently produce wrong results. Catch it in debug builds
-			debug_assert!(extra_carry == 0, "mul_mod: third-level carry overflow");
+			// would silently produce wrong results. Hard assert so we crash
+			// rather than compute incorrect UTXO commitments in release builds
+			assert!(extra_carry == 0, "mul_mod: third-level carry overflow");
 		}
 
 		let mut out = Self { limbs: result };

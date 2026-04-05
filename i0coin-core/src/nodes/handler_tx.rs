@@ -28,7 +28,12 @@ pub(super) async fn handle_tx(
 	mempool: &Arc<RwLock<Mempool>>,
 	chainstate: &Arc<ChainState>,
 ) -> Result<()> {
-	let tx = Transaction::from_bytes(payload).context("failed to deserialize tx")?;
+	let is_post_fork = chainstate.tip_height() >= chainstate.fork_height();
+	let tx = if is_post_fork {
+		Transaction::from_v2_bytes(payload).context("failed to deserialize v2 tx")?
+	} else {
+		Transaction::from_bytes(payload).context("failed to deserialize tx")?
+	};
 	let txid = tx.txid();
 
 	// Mark as known so we don't re-request this tx from this peer

@@ -119,7 +119,7 @@ impl Wallet {
 		let addr_str = addr.encode().context("encoding address")?;
 
 		let wallet_key = WalletKey {
-			secret_key: Some(secret_key),
+			secret_key: Some(*secret_key),
 			public_key: Some(public_key),
 			output_type,
 			tracked_since,

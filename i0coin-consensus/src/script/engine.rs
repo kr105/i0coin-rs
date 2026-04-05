@@ -1172,6 +1172,11 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 			ctx.signature_hash(sig_ctx.input_idx, script_code, hash_type)
 				.map_err(|_| ScriptError::CheckSigFailed)?
 		} else {
+			// V2 transactions must always have a sighash context. Silently
+			// falling back to V1 sighash would cause incorrect verification
+			if matches!(sig_ctx.tx, Transaction::V2(_)) {
+				return Err(ScriptError::CheckSigFailed);
+			}
 			// V1 path: legacy sighash with find_and_delete
 			let input_idx = sig_ctx.input_idx;
 			let tx = sig_ctx.tx;

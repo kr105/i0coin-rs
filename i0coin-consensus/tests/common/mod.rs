@@ -238,6 +238,59 @@ pub fn v2_coinbase(height: u32) -> Transaction {
 	})
 }
 
+/// Build a v2 coinbase transaction with a custom output value
+pub fn v2_coinbase_with_value(height: u32, value: i64) -> Transaction {
+	let mut script_sig = encode_script_height(height);
+	while script_sig.len() < 2 {
+		script_sig.push(0x00);
+	}
+	Transaction::V2(V2Transaction {
+		version: 2,
+		max_fee_cpu: u32::MAX,
+		max_fee_storage: u32::MAX,
+		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
+		vin: vec![TxIn {
+			prev_output: OutPoint::COINBASE,
+			script_sig,
+			sequence: 0xFFFF_FFFF,
+		}],
+		vout: vec![TxOut {
+			value,
+			output_type: 0,
+			script_pubkey: vec![0x76, 0xa9, 0x14, 0x01, 0x02, 0x03],
+		}],
+		data_inputs: vec![],
+		locktime: 0,
+	})
+}
+
+/// Assemble a v2 block with a coinbase of the given value
+pub fn make_v2_block_with_coinbase_value(height: u32, timestamp: u32, value: i64) -> Block {
+	let coinbase = v2_coinbase_with_value(height, value);
+	let txids = vec![coinbase.txid()];
+	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
+
+	let header = BlockHeader::v2(
+		V2_BLOCK_VERSION,
+		Hash256::ZERO,
+		merkle_root,
+		timestamp,
+		0x2100_ffff,
+		0,
+		height,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		Hash256::ZERO,
+		0,
+	);
+
+	Block {
+		header,
+		transactions: vec![coinbase],
+	}
+}
+
 /// Assemble a v2 block with BLAKE3 merkle root at the given height
 pub fn make_v2_block(height: u32, timestamp: u32) -> Block {
 	let coinbase = v2_coinbase(height);

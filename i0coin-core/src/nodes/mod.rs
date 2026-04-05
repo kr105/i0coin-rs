@@ -109,6 +109,11 @@ pub const MAX_USER_AGENT_DISPLAY: usize = 256;
 /// Maximum number of entries in the external IP votes map
 const MAX_EXTERNAL_IP_VOTES: usize = 100;
 
+/// Minimum number of peer votes required to establish external IP.
+/// High threshold prevents sybil manipulation where an attacker
+/// controlling a few peers can dictate the node's advertised address
+pub const MIN_EXTERNAL_IP_VOTES: usize = 10;
+
 /// Timeout for the self-connectivity probe
 const REACHABILITY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -138,6 +143,10 @@ pub const BAN_DURATION_SECS: u64 = 24 * 60 * 60;
 
 /// How long a connection can sit idle before being dropped (2x `PING_INTERVAL`)
 const IDLE_TIMEOUT: Duration = Duration::from_secs(360);
+
+/// Maximum getheaders/getblocks requests per peer per minute.
+/// Prevents a peer from forcing expensive chain traversal repeatedly
+pub const MAX_GETHEADERS_PER_MINUTE: u32 = 30;
 
 /// Sender half of the block forwarding channel
 type BlockSender = tokio::sync::mpsc::Sender<(Hash256, Vec<u8>)>;
@@ -171,6 +180,22 @@ impl fmt::Display for BanReason {
 /// All ban reasons share the same duration (`BAN_DURATION_SECS`)
 pub const fn ban_expires_at(created: u64) -> u64 {
 	created.saturating_add(BAN_DURATION_SECS)
+}
+
+/// Returns the ban key for an IP address.
+/// IPv4: exact address. IPv6: /64 prefix (zero out the last 8 bytes)
+pub fn ban_key(ip: &IpAddr) -> IpAddr {
+	match ip {
+		IpAddr::V4(_) => *ip,
+		IpAddr::V6(v6) => {
+			let octets = v6.octets();
+			let mut masked = [0u8; 16];
+			// First 8 bytes are the /64 prefix
+			#[allow(clippy::indexing_slicing)] // fixed-size arrays, indices are in bounds
+			masked[..8].copy_from_slice(&octets[..8]);
+			IpAddr::V6(std::net::Ipv6Addr::from(masked))
+		}
+	}
 }
 
 /// Represents the connection state of a node
@@ -454,6 +479,12 @@ pub struct Node {
 	/// - `Some(true)`: confirmed v2-capable (received valid headers2)
 	/// - `Some(false)`: confirmed v1-only (sent post-fork V1 headers)
 	pub v2_support: Option<bool>,
+
+	/// Start of the current getheaders/getblocks rate limit window
+	pub getheaders_window_start: Option<Instant>,
+
+	/// Number of getheaders/getblocks requests in the current window
+	pub getheaders_count: u32,
 }
 
 impl Node {
@@ -486,6 +517,8 @@ impl Node {
 			last_strike: None,
 			pending_getheaders: None,
 			v2_support: None,
+			getheaders_window_start: None,
+			getheaders_count: 0,
 		}
 	}
 }
@@ -770,6 +803,12 @@ impl NodeManager {
 			return None;
 		}
 
+		// IPv6 subnet-level ban check: reject if any node in the same /64 is banned
+		if self.is_subnet_banned(&address) {
+			debug!(peer = %address, port, "rejecting (subnet banned)");
+			return None;
+		}
+
 		if self.try_insert_or_reactivate(address, port, ConnectionType::Incoming, true) {
 			self.incoming_count.fetch_add(1, Ordering::Release);
 			self.incoming_cooldowns.insert(address, Instant::now());
@@ -834,6 +873,40 @@ impl NodeManager {
 				true
 			}
 		}
+	}
+
+	/// Checks and increments the getheaders/getblocks rate limiter for a peer.
+	/// Returns true if the request should be processed, false if rate limited
+	pub fn check_getheaders_rate(&self, address: &IpAddr) -> bool {
+		let Some(mut node) = self.nodes.get_mut(address) else {
+			return false;
+		};
+
+		let now = Instant::now();
+		let window_expired = node
+			.getheaders_window_start
+			.is_none_or(|start| now.duration_since(start) >= Duration::from_secs(60));
+
+		if window_expired {
+			node.getheaders_window_start = Some(now);
+			node.getheaders_count = 1;
+			return true;
+		}
+
+		if node.getheaders_count >= MAX_GETHEADERS_PER_MINUTE {
+			return false;
+		}
+
+		node.getheaders_count = node.getheaders_count.saturating_add(1);
+		true
+	}
+
+	/// Returns true if any node sharing the same `ban_key` is currently banned
+	pub fn is_subnet_banned(&self, address: &IpAddr) -> bool {
+		let key = ban_key(address);
+		self.nodes
+			.iter()
+			.any(|entry| ban_key(entry.key()) == key && entry.value().state.is_banned())
 	}
 
 	/// Updates the `last_seen` timestamp for a node with the current time
@@ -1379,7 +1452,12 @@ impl NodeManager {
 	pub fn mark_peer_inv_known(&self, peer: &IpAddr, hash: Hash256) {
 		if let Some(mut node) = self.nodes.get_mut(peer) {
 			if node.inv_known.len() >= MAX_INV_KNOWN {
+				// Evict half instead of clearing entirely to avoid re-announcement amplification
+				let to_keep: Vec<Hash256> = node.inv_known.iter().copied().take(MAX_INV_KNOWN / 2).collect();
 				node.inv_known.clear();
+				for hash in to_keep {
+					node.inv_known.insert(hash);
+				}
 			}
 			node.inv_known.insert(hash);
 		}
@@ -1408,11 +1486,16 @@ impl NodeManager {
 			.or_insert(1);
 	}
 
-	/// Returns our external IP if at least 3 peers agree and it has > 50% of votes
+	/// Returns our external IP if enough outgoing peers agree and it has > 50% of votes
 	///
+	/// Requires at least `MIN_EXTERNAL_IP_VOTES` votes and a simple majority.
 	/// Returns the IP with the most votes, or None if no IP meets both thresholds
 	pub fn get_external_ip(&self) -> Option<IpAddr> {
 		let total_votes: u32 = self.external_ip_votes.iter().map(|entry| *entry.value()).sum();
+
+		// MIN_EXTERNAL_IP_VOTES fits in u32 on any platform
+		#[allow(clippy::cast_possible_truncation)]
+		let min_votes = MIN_EXTERNAL_IP_VOTES as u32;
 
 		self.external_ip_votes
 			.iter()
@@ -1421,7 +1504,7 @@ impl NodeManager {
 				// total_votes is always >= votes, so * 2 won't overflow for realistic vote counts
 				#[allow(clippy::arithmetic_side_effects)]
 				let majority = votes * 2 > total_votes;
-				votes >= 3 && majority
+				votes >= min_votes && majority
 			})
 			.max_by_key(|entry| *entry.value())
 			.map(|entry| *entry.key())
@@ -1915,6 +1998,10 @@ async fn parse_incoming_message(
 			handler_headers::handle_headers_v2(node_manager, address, tcp_writer, &message.payload).await
 		}
 		NetworkCommand::GetHeaders => {
+			if !node_manager.check_getheaders_rate(address) {
+				warn!(peer = %address, "rate limiting getheaders");
+				return Ok(());
+			}
 			handler_headers::handle_getheaders(node_manager, address, tcp_writer, &message.payload).await
 		}
 		NetworkCommand::SendHeaders => {
@@ -1942,6 +2029,10 @@ async fn parse_incoming_message(
 			.await
 		}
 		NetworkCommand::GetBlocks => {
+			if !node_manager.check_getheaders_rate(address) {
+				warn!(peer = %address, "rate limiting getblocks");
+				return Ok(());
+			}
 			handler_getblocks::handle_getblocks(node_manager, address, tcp_writer, &message.payload).await
 		}
 		NetworkCommand::Mempool => handler_mempool::handle_mempool(node_manager, address, tcp_writer).await,

@@ -19,6 +19,11 @@ use crate::types::hash::Hash256;
 /// with a single message. Remaining block items are added to notfound
 pub const MAX_BLOCKS_PER_GETDATA: usize = 16;
 
+/// Maximum number of tx getdata items to request per inv message.
+/// Prevents amplification attacks where a peer sends large inv messages
+/// to trigger equally large getdata responses
+pub const MAX_TX_GETDATA_PER_INV: usize = 1000;
+
 /// Handles an incoming inv message from a peer
 ///
 /// Processes block and transaction announcements. Unknown blocks trigger a
@@ -35,7 +40,12 @@ pub async fn handle_inv(
 
 	if let Some(mut node) = node_manager.nodes.get_mut(address) {
 		if node.inv_known.len() >= MAX_INV_KNOWN {
+			// Evict half instead of clearing entirely to avoid re-announcement amplification
+			let to_keep: Vec<Hash256> = node.inv_known.iter().copied().take(MAX_INV_KNOWN / 2).collect();
 			node.inv_known.clear();
+			for hash in to_keep {
+				node.inv_known.insert(hash);
+			}
 		}
 
 		for item in inv.items() {
@@ -83,7 +93,7 @@ pub async fn handle_inv(
 	}
 
 	// Check announced transactions against our mempool
-	let unknown_txids: Vec<InvItem> = if let Some(mempool_arc) = node_manager.mempool() {
+	let mut unknown_txids: Vec<InvItem> = if let Some(mempool_arc) = node_manager.mempool() {
 		let mempool = mempool_arc.read().await;
 		inv.items()
 			.iter()
@@ -93,6 +103,9 @@ pub async fn handle_inv(
 	} else {
 		Vec::new()
 	};
+
+	// Cap outbound getdata to prevent amplification from inv flooding
+	unknown_txids.truncate(MAX_TX_GETDATA_PER_INV);
 
 	if !unknown_txids.is_empty() {
 		let getdata = MessageInv::new(unknown_txids);

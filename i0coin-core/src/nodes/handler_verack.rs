@@ -20,7 +20,7 @@ pub(super) async fn handle_verack(
 	address: &IpAddr,
 	tcp_writer: &SharedTcpWriter,
 ) -> Result<()> {
-	let pending_ip = {
+	let (pending_ip, is_outgoing) = {
 		let mut node = node_manager
 			.nodes
 			.get_mut(address)
@@ -46,18 +46,22 @@ pub(super) async fn handle_verack(
 			"connection ready"
 		);
 
+		let outgoing = node.connection_type == super::ConnectionType::Outgoing;
+
 		node.state = NodeState::Connected {
 			writer: Arc::clone(tcp_writer),
 		};
 		node.conntime = crate::utils::unix_now();
-		node.sent_getaddr = true;
 
-		node.pending_external_ip.take()
+		(node.pending_external_ip.take(), outgoing)
 		// RefMut dropped here
 	};
 
-	// Record external IP vote only after handshake completes
-	if let Some(ip) = pending_ip {
+	// Record external IP vote only after handshake completes.
+	// Only count votes from outgoing peers to prevent sybil manipulation
+	if let Some(ip) = pending_ip
+		&& is_outgoing
+	{
 		let had_consensus = node_manager.get_external_ip().is_some();
 		node_manager.record_external_ip_vote(ip);
 
@@ -92,6 +96,13 @@ pub(super) async fn handle_verack(
 		.send_message("getaddr", &[])
 		.await
 		.context("failed to send getaddr")?;
+
+	// Mark that we sent getaddr so the first bulk addr response is not relayed.
+	// The flag is reset after handling the bulk response so later organic addr
+	// entries ARE relayed
+	if let Some(mut node) = node_manager.nodes.get_mut(address) {
+		node.sent_getaddr = true;
+	}
 
 	// TODO: send sendheaders (BIP 130) once the C++ node supports it
 	// let peer_version = node_manager.nodes.get(address).map_or(0, |n| n.version);

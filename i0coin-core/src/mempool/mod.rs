@@ -226,6 +226,20 @@ impl Mempool {
 			spent_tx_outs.push(resolved.tx_out);
 		}
 
+		// Validate data inputs exist in the UTXO set (read-only, not consumed)
+		if next_height >= chainstate.fork_height() {
+			for (di_idx, di) in tx.data_inputs().iter().enumerate() {
+				let resolved = self.resolve_spent_output(di_idx, di, chainstate);
+				if resolved.is_err() {
+					bail!(
+						"data input {di_idx}: {}:{} not found in UTXO set or mempool",
+						di.txid,
+						di.index
+					);
+				}
+			}
+		}
+
 		// V2 timelock enforcement (after input resolution, before fee/script checks)
 		if next_height >= chainstate.fork_height() {
 			// V2 only supports height-based locks; reject time-based locktimes
@@ -404,17 +418,27 @@ impl Mempool {
 		);
 	}
 
-	/// Evicts lowest fee-rate transactions until under the size limit
+	/// Evicts lowest package-fee-rate transactions until under the size limit
 	///
-	/// When evicting a transaction, all its descendants are also evicted
-	/// since their inputs would become invalid
+	/// Uses package fee rate (ancestor fees / ancestor size) so that a
+	/// low-fee parent with a high-fee child is not evicted prematurely.
+	/// When evicting, all descendants are removed since their inputs
+	/// would become invalid
 	fn evict_if_needed(&mut self) {
 		while self.total_size > self.max_size {
-			// Find the tx with the lowest fee rate
+			// Find the tx with the lowest package fee rate.
+			// Package fee rate = (own fee + descendant fees) / (own size + descendant sizes)
 			let worst_txid = self
 				.txs
 				.iter()
-				.min_by_key(|(_, e)| e.priority_fee_rate)
+				.min_by(|(txid_a, _), (txid_b, _)| {
+					let (fee_a, size_a) = self.package_fee_size(txid_a);
+					let (fee_b, size_b) = self.package_fee_size(txid_b);
+					// Compare fee_a/size_a vs fee_b/size_b without floating point:
+					// fee_a * size_b <=> fee_b * size_a
+					// saturating_mul prevents overflow for large fee*size products
+					fee_a.saturating_mul(size_b as u64).cmp(&fee_b.saturating_mul(size_a as u64))
+				})
 				.map(|(txid, _)| *txid);
 
 			let Some(txid) = worst_txid else {
@@ -424,6 +448,38 @@ impl Mempool {
 			info!(%txid, "evicting tx from mempool (size limit)");
 			self.remove_with_descendants(txid);
 		}
+	}
+
+	/// Computes the total fee and size for a transaction and all its descendants
+	fn package_fee_size(&self, txid: &Hash256) -> (u64, usize) {
+		let mut total_fee: u64 = 0;
+		let mut total_size: usize = 0;
+		let mut stack = vec![*txid];
+		let mut visited = std::collections::HashSet::new();
+
+		while let Some(current) = stack.pop() {
+			if !visited.insert(current) {
+				continue;
+			}
+			if let Some(entry) = self.txs.get(&current) {
+				total_fee = total_fee.saturating_add(entry.fee);
+				total_size = total_size.saturating_add(entry.size);
+
+				// Find children: any mempool tx spending an output of this tx
+				for (idx, _) in entry.tx.vout().iter().enumerate() {
+					#[allow(clippy::cast_possible_truncation)] // vout index fits in u32
+					let child_outpoint = OutPoint {
+						txid: current,
+						index: idx as u32,
+					};
+					if let Some(child_txid) = self.spends.get(&child_outpoint) {
+						stack.push(*child_txid);
+					}
+				}
+			}
+		}
+
+		(total_fee, total_size)
 	}
 
 	/// Removes a transaction and all its descendants from the mempool

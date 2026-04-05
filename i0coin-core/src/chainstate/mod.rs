@@ -277,14 +277,11 @@ impl ChainState {
 				.context("failed to read tip from meta")?
 				.map_or(Hash256::ZERO, |guard| {
 					let bytes = guard.value();
-					if bytes.len() == HASH_LEN {
-						// Length verified by the check above; try_into always succeeds
-						#[allow(clippy::unwrap_used)]
-						let arr: [u8; HASH_LEN] = bytes.try_into().unwrap();
-						Hash256::from_bytes(arr)
-					} else {
-						Hash256::ZERO
-					}
+					// Length check ensures try_into succeeds for [u8; HASH_LEN]
+					let Ok(arr): Result<[u8; HASH_LEN], _> = bytes.try_into() else {
+						return Hash256::ZERO;
+					};
+					Hash256::from_bytes(arr)
 				});
 
 			let tip_height = table
@@ -292,14 +289,11 @@ impl ChainState {
 				.context("failed to read tip_height from meta")?
 				.map_or(0u32, |guard| {
 					let bytes = guard.value();
-					if bytes.len() == 4 {
-						// Length verified by the check above
-						#[allow(clippy::unwrap_used)]
-						let arr: [u8; 4] = bytes.try_into().unwrap();
-						u32::from_le_bytes(arr)
-					} else {
-						0
-					}
+					// Length check ensures try_into succeeds for [u8; 4]
+					let Ok(arr): Result<[u8; 4], _> = bytes.try_into() else {
+						return 0;
+					};
+					u32::from_le_bytes(arr)
 				});
 
 			(tip, tip_height)
@@ -764,6 +758,20 @@ impl ChainState {
 					muhash.remove(&leaf);
 					tx_undo.spent_outputs.push(coin);
 					utxo_table.remove(&key).context("failed to remove spent utxo")?;
+				}
+
+				// Validate data inputs exist in the UTXO set (read-only, not consumed)
+				if is_post_fork {
+					for (di_idx, di) in tx.data_inputs().iter().enumerate() {
+						let key = outpoint_to_key(di);
+						if utxo_table.get(&key).context("failed to look up data input utxo")?.is_none() {
+							anyhow::bail!(
+								"data input {di_idx} references missing utxo: {}:{}",
+								di.txid,
+								di.index
+							);
+						}
+					}
 				}
 
 				// V2 timelock enforcement (after UTXO lookups, before script verification)

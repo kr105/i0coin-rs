@@ -550,6 +550,89 @@ fn accept_header_rejects_extending_invalid() {
 	assert!(result.is_err());
 }
 
+// -- chainwork hysteresis tests (C1 fix) --
+
+#[test]
+fn reorg_hysteresis_fork_exceeding_threshold_triggers_need_reorg() {
+	// With uniform difficulty (0x1d00_ffff), each block adds the same chainwork.
+	// A fork with 1+ extra blocks exceeds the 10% hysteresis easily since
+	// 100% of a block's work >> 10%. Verify NeedReorg still fires
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let _chain = build_chain(&mut store, 3);
+
+	// Fork from genesis with 4 blocks (1 more than active chain)
+	let f1 = make_header(genesis_hash(), 4001);
+	let f1_hash = f1.block_hash();
+	store.accept_header(f1).unwrap();
+	let f2 = make_header(f1_hash, 4002);
+	let f2_hash = f2.block_hash();
+	store.accept_header(f2).unwrap();
+	let f3 = make_header(f2_hash, 4003);
+	let f3_hash = f3.block_hash();
+	store.accept_header(f3).unwrap();
+	let f4 = make_header(f3_hash, 4004);
+	let result = store.accept_header(f4).unwrap();
+	assert!(
+		matches!(result, AcceptResult::NeedReorg),
+		"fork with 1 full block of extra work should exceed 10% hysteresis"
+	);
+}
+
+#[test]
+fn reorg_hysteresis_fork_with_equal_chainwork_does_not_trigger() {
+	// A fork with the same total chainwork as the active chain should NOT
+	// trigger NeedReorg -- the `chainwork > best_known_tip` check fails
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let _chain = build_chain(&mut store, 3);
+
+	// Fork from genesis with exactly 3 blocks (same chainwork as active)
+	let f1 = make_header(genesis_hash(), 5001);
+	let f1_hash = f1.block_hash();
+	let r1 = store.accept_header(f1).unwrap();
+	assert!(matches!(r1, AcceptResult::Accepted));
+
+	let f2 = make_header(f1_hash, 5002);
+	let f2_hash = f2.block_hash();
+	let r2 = store.accept_header(f2).unwrap();
+	assert!(matches!(r2, AcceptResult::Accepted));
+
+	let f3 = make_header(f2_hash, 5003);
+	let r3 = store.accept_header(f3).unwrap();
+	// Equal chainwork, not greater -- should be Accepted, not NeedReorg
+	assert!(
+		matches!(r3, AcceptResult::Accepted),
+		"fork with equal chainwork should not trigger reorg"
+	);
+}
+
+#[test]
+fn direct_chain_extension_not_affected_by_hysteresis() {
+	// Extending the active chain tip directly should always work regardless
+	// of hysteresis (the check only applies to fork tips)
+	let mut store = HeaderStore::new(
+		GENESIS_HEADER,
+		ConsensusParams::testing(),
+		Arc::new(ConsensusProfile::v1()),
+	);
+	let chain = build_chain(&mut store, 3);
+
+	let h4 = make_header(chain[2].0, 6001);
+	let result = store.accept_header(h4).unwrap();
+	assert!(
+		matches!(result, AcceptResult::Accepted),
+		"direct extension should always be Accepted"
+	);
+	assert_eq!(store.height(), 4);
+}
+
 // -- switch_active_chain updates active set --
 
 #[test]

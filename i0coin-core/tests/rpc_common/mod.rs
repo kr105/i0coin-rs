@@ -89,6 +89,65 @@ pub async fn spawn_server(datadir: &Path) -> SocketAddr {
 	addr
 }
 
+/// Spins up an RPC server with wallet on a free port and returns the address
+#[allow(dead_code)]
+pub async fn spawn_server_with_wallet(datadir: &Path) -> SocketAddr {
+	let genesis = test_genesis();
+	let profile = Arc::new(ConsensusProfile::v1());
+	let rpc_profile = Arc::clone(&profile);
+	let node_manager = Arc::new(NodeManager::new(
+		genesis,
+		ConsensusParams::mainnet(),
+		Arc::clone(&profile),
+	));
+
+	let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new(Arc::clone(&profile))));
+	let block_store = Arc::new(BlockStore::open(datadir).unwrap());
+	let chainstate = Arc::new(ChainState::open(datadir, 0, profile).unwrap());
+
+	node_manager.set_mempool(Arc::clone(&mempool));
+	node_manager.set_block_store(Arc::clone(&block_store));
+	node_manager.set_chainstate(Arc::clone(&chainstate));
+
+	let wallet_dir = datadir.join("wallet");
+	std::fs::create_dir_all(&wallet_dir).unwrap();
+	let wallet = i0coin_core::wallet::Wallet::open(&wallet_dir).unwrap();
+
+	let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+	let (_tip_tx, tip_rx) = tokio::sync::watch::channel(0u32);
+
+	let state = Arc::new(RpcState {
+		node_manager,
+		chainstate,
+		mempool,
+		block_store,
+		shutdown_tx: Mutex::new(Some(shutdown_tx)),
+		datadir: datadir.to_path_buf(),
+		wallet: Some(Arc::new(wallet)),
+		profile: rpc_profile,
+		params: ConsensusParams::mainnet(),
+		tip_rx,
+		mined_tx: None,
+		longpoll_semaphore: Arc::new(tokio::sync::Semaphore::new(32)),
+	});
+
+	let addr = free_port();
+
+	let server_state = Arc::clone(&state);
+	tokio::spawn(async move {
+		server::start(server_state, addr, AUTH_CREDENTIAL.to_string(), async {
+			let _ = shutdown_rx.await;
+		})
+		.await
+		.unwrap();
+	});
+
+	// Give the server a moment to bind
+	tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+	addr
+}
+
 /// Sends a JSON-RPC request with Basic auth, returns the parsed JSON response
 #[allow(dead_code)] // not all test binaries use this helper
 pub async fn rpc_request(client: &Client, addr: SocketAddr, body: &Value) -> Value {

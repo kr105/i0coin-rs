@@ -498,3 +498,53 @@ fn cross_val_muhash_interleaved_insert_remove() {
 		"interleaved insert/remove must match equivalent batch"
 	);
 }
+
+// ---------------------------------------------------------------------------
+// M8 fix: assert! instead of debug_assert! in mul_mod
+// These tests verify mul_mod still works correctly after the change
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mul_mod_works_in_release_mode_after_assert_change() {
+	// Basic smoke test that mul_mod produces correct results with the
+	// hard assert (previously debug_assert). If the assert were somehow
+	// triggering incorrectly, this would panic
+	let mut a = [0u8; 384];
+	a[0] = 0xFF;
+	a[8] = 0xAB;
+	let mut b = [0u8; 384];
+	b[0] = 0xCD;
+	b[16] = 0xEF;
+
+	let result = Num3072::from_bytes(&a).mul_mod(&Num3072::from_bytes(&b));
+	// Verify the result is self-consistent: (a*b) * b^-1 = a
+	let a_recovered = result.mul_mod(&Num3072::from_bytes(&b).inverse());
+	// a_recovered should equal a (after reduction)
+	let a_reduced = Num3072::from_bytes(&a).mul_mod(&Num3072::ONE);
+	assert_eq!(a_recovered, a_reduced, "mul_mod must be correct after assert change");
+}
+
+#[test]
+fn mul_mod_moderately_large_values_after_assert_change() {
+	// Test with large (but not near-prime) values to exercise the carry
+	// reduction path. Values near p can trigger the third-level carry,
+	// which is exactly what the assert guards against
+	let mut a = [0u8; 384];
+	for (i, byte) in a.iter_mut().enumerate() {
+		*byte = ((i * 7 + 3) % 256) as u8;
+	}
+	let mut b = [0u8; 384];
+	for (i, byte) in b.iter_mut().enumerate() {
+		*byte = ((i * 13 + 11) % 256) as u8;
+	}
+
+	let x = Num3072::from_bytes(&a);
+	let y = Num3072::from_bytes(&b);
+
+	// x * y should not panic
+	let product = x.mul_mod(&y);
+	// Verify via inverse: product * y^-1 should equal x (after reduction)
+	let x_reduced = x.mul_mod(&Num3072::ONE);
+	let recovered = product.mul_mod(&y.inverse());
+	assert_eq!(recovered, x_reduced, "mul_mod must be correct after assert change");
+}

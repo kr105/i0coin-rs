@@ -11,7 +11,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, Tab
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Maximum allowed label length in bytes when deserializing from storage
 const MAX_LABEL_LEN: u32 = 4096;
@@ -55,12 +55,12 @@ impl Drop for WalletKey {
 ///
 /// Returns (`secret_key`, `public_key`, `pubkey_hash`) where the hash is
 /// blake3 of the public key bytes, matching the address module
-pub fn generate_keypair(output_type: OutputType) -> Result<([u8; 32], WalletPublicKey, [u8; 32])> {
+pub fn generate_keypair(output_type: OutputType) -> Result<(Zeroizing<[u8; 32]>, WalletPublicKey, [u8; 32])> {
 	use k256::ecdsa::SigningKey;
 	use k256::elliptic_curve::rand_core::OsRng;
 
 	let signing_key = SigningKey::random(&mut OsRng);
-	let secret_bytes: [u8; 32] = signing_key.to_bytes().into();
+	let secret_bytes = Zeroizing::new(<[u8; 32]>::from(signing_key.to_bytes()));
 
 	let (public_key, pk_bytes_for_hash) = match output_type {
 		OutputType::Ecdsa => {
@@ -89,6 +89,14 @@ pub fn generate_keypair(output_type: OutputType) -> Result<([u8; 32], WalletPubl
 	let pubkey_hash: [u8; 32] = *blake3::hash(&pk_bytes_for_hash).as_bytes();
 
 	Ok((secret_bytes, public_key, pubkey_hash))
+}
+
+/// Generates a keypair and returns the secret as a plain array for callers
+/// that need owned bytes (e.g. `WalletKey`). The caller is responsible for
+/// zeroizing the returned bytes when done
+pub fn generate_keypair_raw(output_type: OutputType) -> Result<([u8; 32], WalletPublicKey, [u8; 32])> {
+	let (secret, pubkey, hash) = generate_keypair(output_type)?;
+	Ok((*secret, pubkey, hash))
 }
 
 /// Serialization tag: no public key present

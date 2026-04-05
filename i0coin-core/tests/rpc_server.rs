@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use rpc_common::{AUTH_CREDENTIAL, spawn_server};
+use rpc_common::{AUTH_CREDENTIAL, spawn_server, spawn_server_with_wallet};
 
 /// Sends a JSON-RPC request with Basic auth, returns the raw response
 async fn rpc_request_raw(client: &Client, addr: std::net::SocketAddr, body: &Value) -> reqwest::Response {
@@ -178,4 +178,122 @@ async fn help_unknown_command() {
 
 	assert_eq!(resp["error"]["code"], -32601);
 	assert!(resp["result"].is_null());
+}
+
+// ---------------------------------------------------------------------------
+// M7 fix: Global RPC auth brute-force lockout
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn auth_lockout_after_repeated_failures() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let bad_cred = BASE64.encode("wrong:credentials");
+
+	// Send 10 failed auth attempts (AUTH_LOCKOUT_THRESHOLD = 10)
+	for _ in 0..10 {
+		let resp = client
+			.post(format!("http://{addr}/"))
+			.header("Authorization", format!("Basic {bad_cred}"))
+			.json(&json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []}))
+			.send()
+			.await
+			.unwrap();
+		assert_eq!(resp.status().as_u16(), 401);
+	}
+
+	// The 11th attempt should get 429 (Too Many Requests)
+	let resp = client
+		.post(format!("http://{addr}/"))
+		.header("Authorization", format!("Basic {bad_cred}"))
+		.json(&json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []}))
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(
+		resp.status().as_u16(),
+		429,
+		"should return 429 after exceeding auth lockout threshold"
+	);
+}
+
+#[tokio::test]
+async fn valid_auth_still_works_before_lockout() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let bad_cred = BASE64.encode("wrong:credentials");
+
+	// Send a few failed attempts (under threshold)
+	for _ in 0..5 {
+		client
+			.post(format!("http://{addr}/"))
+			.header("Authorization", format!("Basic {bad_cred}"))
+			.json(&json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []}))
+			.send()
+			.await
+			.unwrap();
+	}
+
+	// Valid auth should still work
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []});
+	let resp = rpc_request_raw(&client, addr, &req).await;
+	assert_eq!(resp.status().as_u16(), 200, "valid auth should work before lockout");
+}
+
+// ---------------------------------------------------------------------------
+// L5 fix: Cap listtransactions count/skip parameters
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn listtransactions_rejects_oversized_count() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server_with_wallet(dir.path()).await;
+	let client = Client::new();
+
+	// MAX_LIST_COUNT = 10_000, try 10_001
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "listtransactions", "params": ["*", 10001]});
+	let resp: Value = rpc_request_raw(&client, addr, &req).await.json().await.unwrap();
+
+	assert!(
+		resp["error"].is_object(),
+		"count > 10000 should return an error"
+	);
+	let msg = resp["error"]["message"].as_str().unwrap_or("");
+	assert!(msg.contains("exceeds maximum"), "error should mention exceeds maximum, got: {msg}");
+}
+
+#[tokio::test]
+async fn listtransactions_rejects_oversized_skip() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server_with_wallet(dir.path()).await;
+	let client = Client::new();
+
+	// MAX_LIST_SKIP = 100_000, try 100_001
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "listtransactions", "params": ["*", 10, 100001]});
+	let resp: Value = rpc_request_raw(&client, addr, &req).await.json().await.unwrap();
+
+	assert!(
+		resp["error"].is_object(),
+		"skip > 100000 should return an error"
+	);
+	let msg = resp["error"]["message"].as_str().unwrap_or("");
+	assert!(msg.contains("exceeds maximum"), "error should mention exceeds maximum, got: {msg}");
+}
+
+#[tokio::test]
+async fn listtransactions_accepts_valid_count_and_skip() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server_with_wallet(dir.path()).await;
+	let client = Client::new();
+
+	// Within limits: count=100, skip=0
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "listtransactions", "params": ["*", 100, 0]});
+	let resp: Value = rpc_request_raw(&client, addr, &req).await.json().await.unwrap();
+
+	// Should succeed (empty wallet returns empty array, not an error)
+	assert!(resp["error"].is_null(), "valid count/skip should not error: {:?}", resp["error"]);
 }

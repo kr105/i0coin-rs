@@ -241,6 +241,15 @@ pub(super) async fn handle_addr(node_manager: &Arc<NodeManager>, address: &IpAdd
 	// Only relay small batches from organic gossip (not getaddr responses)
 	let should_relay = node_manager.nodes.get(address).is_some_and(|n| !n.sent_getaddr);
 
+	// If this looks like a bulk getaddr response (> relay threshold), reset the
+	// flag so future organic addr entries from this peer ARE relayed
+	if !should_relay
+		&& msg.entries().len() > ADDR_RELAY_MAX_ENTRIES
+		&& let Some(mut node) = node_manager.nodes.get_mut(address)
+	{
+		node.sent_getaddr = false;
+	}
+
 	if should_relay && msg.entries().len() <= ADDR_RELAY_MAX_ENTRIES {
 		// recently_active_indices already filters by is_recently_active, no re-check needed
 		let relay_entries: Vec<&AddrEntry> = recently_active_indices

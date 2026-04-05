@@ -12,6 +12,7 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::{
 	consensus::{ChainLookup, ConsensusParams, ConsensusProfile, U256, work_from_bits},
+	consensus::v2::difficulty::REORG_CHAINWORK_HYSTERESIS_PERCENT,
 	storage::header_store_backend::HeaderStoreBackend,
 	types::{block::BlockHeader, hash::Hash256},
 	utils::unix_now,
@@ -1225,6 +1226,7 @@ impl HeaderStore {
 
 		// Update tips: remove parent from tips (no longer a tip), add new hash
 		let prev_hash = header.prev_hash();
+		let header_bits = header.bits();
 		self.tips.remove(&prev_hash);
 		self.tips.insert(hash);
 
@@ -1238,12 +1240,25 @@ impl HeaderStore {
 		};
 		self.cache.lock().put(hash, stored);
 
-		// Check if this creates a better chain
+		// Check if this creates a better chain.
+		// For fork tips (not extending the active chain), require a minimum
+		// chainwork advantage to prevent selfish mining timestamp manipulation
 		if chainwork > self.best_known_tip.1 {
+			let old_best = self.best_known_tip.1;
 			self.best_known_tip = (hash, chainwork);
 			// Is this NOT extending the active chain?
 			if self.tip_hash != prev_hash {
-				return Ok(AcceptResult::NeedReorg);
+				// The fork must exceed the previous best tip's chainwork by at
+				// least REORG_CHAINWORK_HYSTERESIS_PERCENT of one block's work
+				let block_work = work_from_bits(header_bits);
+				// U256 arithmetic: constants are small, no overflow risk
+				#[allow(clippy::arithmetic_side_effects)]
+				let threshold = old_best + (block_work * U256::from(REORG_CHAINWORK_HYSTERESIS_PERCENT)) / U256::from(100u32);
+				if chainwork >= threshold {
+					return Ok(AcceptResult::NeedReorg);
+				}
+				// Chainwork is higher but within hysteresis -- accept without reorg
+				return Ok(AcceptResult::Accepted);
 			}
 			// Extends active chain directly -- just update tip and active chain
 			if let Some(ref be) = self.backend

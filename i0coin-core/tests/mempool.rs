@@ -11,7 +11,7 @@ use i0coin_core::consensus::ConsensusProfile;
 use i0coin_core::mempool::Mempool;
 use i0coin_core::types::block::{Block, BlockHeader};
 use i0coin_core::types::hash::Hash256;
-use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
+use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut, V2Transaction};
 
 /// Creates a temporary chainstate for testing
 fn test_chainstate(dir: &Path) -> Arc<ChainState> {
@@ -98,6 +98,47 @@ fn test_chainstate_with_tip(dir: &Path, tip_height: u32) -> Arc<ChainState> {
 	drop(cs);
 	// Reopen so the in-memory tip picks up the new height
 	test_chainstate(dir)
+}
+
+/// Seeds the `BLOCK_FEES` table with initial base fees at the given tip height.
+/// Required for V2 mempool acceptance (3D fee market validation)
+fn seed_block_fees(cs: &ChainState, tip_height: u32) {
+	use redb::TableDefinition;
+	const BLOCK_FEES: TableDefinition<u32, &[u8]> = TableDefinition::new("block_fees");
+
+	// Initial base fees (all 1) + zero usage = 48 bytes
+	let mut data = [0u8; 48];
+	data[0..8].copy_from_slice(&1u64.to_le_bytes());
+	data[8..16].copy_from_slice(&1u64.to_le_bytes());
+	data[16..24].copy_from_slice(&1u64.to_le_bytes());
+
+	let txn = cs.database().begin_write().unwrap();
+	{
+		let mut table = txn.open_table(BLOCK_FEES).unwrap();
+		table.insert(tip_height, data.as_slice()).unwrap();
+	}
+	txn.commit().unwrap();
+}
+
+/// Creates a chainstate with v2 profile and a given tip height, with base fees seeded
+fn test_v2_chainstate_at_height(dir: &Path, tip_height: u32) -> Arc<ChainState> {
+	use redb::TableDefinition;
+	const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+
+	let profile = Arc::new(ConsensusProfile::v2());
+	let cs = test_chainstate_with_profile(dir, profile);
+	let txn = cs.database().begin_write().unwrap();
+	{
+		let mut table = txn.open_table(META).unwrap();
+		table.insert("tip_height", tip_height.to_le_bytes().as_slice()).unwrap();
+	}
+	txn.commit().unwrap();
+	drop(cs);
+
+	let profile = Arc::new(ConsensusProfile::v2());
+	let cs = test_chainstate_with_profile(dir, profile);
+	seed_block_fees(&cs, tip_height);
+	cs
 }
 
 #[test]
@@ -544,6 +585,176 @@ fn select_transactions_includes_child_after_lower_fee_rate_parent() {
 	assert!(!selected[child_pos].depends.is_empty());
 	// Dependency index should be the parent's 1-based position
 	assert_eq!(selected[child_pos].depends[0], parent_pos + 1);
+}
+
+#[test]
+fn data_input_missing_utxo_rejected() {
+	// H2 fix: data_inputs must reference existing UTXOs
+	let dir = tempfile::tempdir().unwrap();
+	let profile = Arc::new(ConsensusProfile::v2());
+	let cs = test_chainstate_with_profile(dir.path(), Arc::clone(&profile));
+	let mut mempool = Mempool::new(profile);
+
+	// Seed the real input UTXO
+	let real_outpoint = OutPoint {
+		txid: Hash256::from_bytes([90u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &real_outpoint, 100_000);
+
+	// Build a V2 transaction with a data_input referencing a non-existent UTXO
+	let missing_outpoint = OutPoint {
+		txid: Hash256::from_bytes([0xDE; 32]),
+		index: 0,
+	};
+	let tx = Transaction::V2(V2Transaction {
+		version: 2,
+		max_fee_cpu: u32::MAX,
+		max_fee_storage: u32::MAX,
+		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
+		vin: vec![TxIn {
+			prev_output: real_outpoint,
+			script_sig: vec![0x01, 0x01],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vout: vec![TxOut {
+			value: 90_000,
+			output_type: 0,
+			script_pubkey: vec![0x51],
+		}],
+		data_inputs: vec![missing_outpoint],
+		locktime: 0,
+	});
+
+	let result = mempool.accept_tx(tx, &cs);
+	assert!(result.is_err(), "tx with missing data_input UTXO should be rejected");
+	let msg = result.unwrap_err().to_string();
+	assert!(
+		msg.contains("data input") && msg.contains("not found"),
+		"expected data input not found error, got: {msg}"
+	);
+}
+
+#[test]
+fn data_input_existing_utxo_accepted() {
+	// Verify that a V2 transaction with valid data_inputs passes
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_v2_chainstate_at_height(dir.path(), 100);
+	let mut mempool = Mempool::new(Arc::new(ConsensusProfile::v2()));
+
+	// Seed the real input UTXO
+	let real_outpoint = OutPoint {
+		txid: Hash256::from_bytes([91u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &real_outpoint, 100_000);
+
+	// Seed the data input UTXO (exists in chainstate)
+	let data_outpoint = OutPoint {
+		txid: Hash256::from_bytes([92u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &data_outpoint, 50_000);
+
+	let tx = Transaction::V2(V2Transaction {
+		version: 2,
+		max_fee_cpu: u32::MAX,
+		max_fee_storage: u32::MAX,
+		max_fee_bandwidth: u32::MAX,
+		priority_fee_rate: 0,
+		vin: vec![TxIn {
+			prev_output: real_outpoint,
+			script_sig: vec![0x01, 0x01],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vout: vec![TxOut {
+			value: 90_000,
+			output_type: 0,
+			script_pubkey: vec![0x51],
+		}],
+		data_inputs: vec![data_outpoint],
+		locktime: 0,
+	});
+
+	let result = mempool.accept_tx(tx, &cs);
+	assert!(
+		result.is_ok(),
+		"V2 tx with existing data_input should be accepted: {}",
+		result.unwrap_err()
+	);
+}
+
+#[test]
+fn package_fee_rate_protects_parent_with_high_fee_child() {
+	// M9 fix: eviction uses package fee rate (total descendant fees / total
+	// descendant size) instead of individual fee. A parent with low fee but a
+	// high-fee child should NOT be evicted because the package fee rate
+	// (parent + child combined) is high
+	let dir = tempfile::tempdir().unwrap();
+	let cs = test_chainstate(dir.path());
+	// Holds parent+child but triggers eviction when competitor is added.
+	// V1 txs with 1 input + 1 output are ~75 bytes each.
+	// 150 = room for 2, eviction fires on the 3rd
+	let mut mempool = Mempool::with_max_size(150, Arc::new(ConsensusProfile::v1()));
+
+	// Seed 3 UTXOs
+	let outpoint_parent = OutPoint {
+		txid: Hash256::from_bytes([80u8; 32]),
+		index: 0,
+	};
+	let outpoint_competitor = OutPoint {
+		txid: Hash256::from_bytes([81u8; 32]),
+		index: 0,
+	};
+	seed_utxo(&cs, &outpoint_parent, 200_000);
+	seed_utxo(&cs, &outpoint_competitor, 200_000);
+
+	// Parent with very low fee (fee = 100)
+	let parent = make_tx(vec![outpoint_parent], vec![199_900]);
+	let parent_txid = mempool.accept_tx(parent, &cs).unwrap();
+
+	// Child with high fee (fee = 99_900), spending parent's output
+	let child = make_tx(
+		vec![OutPoint {
+			txid: parent_txid,
+			index: 0,
+		}],
+		vec![100_000],
+	);
+	let child_txid = mempool.accept_tx(child, &cs).unwrap();
+
+	// Competitor tx with medium fee (fee = 5_000)
+	// This has a higher individual fee than the parent but lower package
+	// fee rate than parent+child combined
+	let competitor = make_tx(vec![outpoint_competitor], vec![195_000]);
+	let competitor_txid = mempool.accept_tx(competitor, &cs).unwrap();
+
+	// If eviction used individual fee rates, the parent (fee=100) would be
+	// evicted. With package fee rates, the parent's effective rate includes
+	// the child's high fee, so the competitor should be evicted instead
+	if mempool.contains(&parent_txid) && mempool.contains(&child_txid) {
+		// Package was preserved -- the competitor was evicted or we had room
+		// Either way, the parent survived eviction
+		assert!(
+			mempool.contains(&parent_txid),
+			"parent should survive eviction due to high package fee rate"
+		);
+		assert!(
+			mempool.contains(&child_txid),
+			"child should survive with parent"
+		);
+	} else if !mempool.contains(&parent_txid) {
+		// If parent was evicted, child should also be gone (cascade)
+		// This would indicate the fix is NOT working -- fail the test
+		panic!("parent was evicted despite high package fee rate (M9 fix not working)");
+	}
+
+	// Verify the competitor was evicted (lowest package fee rate)
+	assert!(
+		!mempool.contains(&competitor_txid),
+		"competitor with lower package fee rate should be evicted"
+	);
 }
 
 #[test]

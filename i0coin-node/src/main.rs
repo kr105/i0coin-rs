@@ -444,7 +444,9 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 					nm.insert_outgoing(addr.ip(), addr.port());
 				}
 			}
-			nm.insert_outgoing(seed.ip(), seed.port());
+			if let Some(seed) = seed {
+				nm.insert_outgoing(seed.ip(), seed.port());
+			}
 		});
 	} else {
 		if !args.no_dns_seed {
@@ -453,7 +455,9 @@ async fn run_core(tui_rx: Option<mpsc::Receiver<TuiLogEntry>>, args: &Args) -> R
 				node_manager.insert_outgoing(addr.ip(), addr.port());
 			}
 		}
-		node_manager.insert_outgoing(args.seed.ip(), args.seed.port());
+		if let Some(seed) = args.seed {
+			node_manager.insert_outgoing(seed.ip(), seed.port());
+		}
 	}
 
 	// Spawn block download manager on blocking pool because the constructor

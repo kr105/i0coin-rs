@@ -4,7 +4,7 @@
 use i0coin_core::address::Address;
 use i0coin_core::script::engine::OutputType;
 use i0coin_core::wallet::Wallet;
-use i0coin_core::wallet::keys::{KeyStore, WalletKey, WalletPublicKey, generate_keypair};
+use i0coin_core::wallet::keys::{KeyStore, WalletKey, WalletPublicKey, generate_keypair, generate_keypair_raw};
 use tempfile::TempDir;
 
 #[test]
@@ -69,7 +69,7 @@ fn key_store_roundtrip() {
 
 	let (secret, pubkey, hash) = generate_keypair(OutputType::Schnorr).unwrap();
 	let key = WalletKey {
-		secret_key: Some(secret),
+		secret_key: Some(*secret),
 		public_key: Some(pubkey),
 		output_type: OutputType::Schnorr,
 		tracked_since: 100,
@@ -123,7 +123,7 @@ fn key_store_contains() {
 
 	let (secret, pubkey, hash) = generate_keypair(OutputType::Ecdsa).unwrap();
 	let key = WalletKey {
-		secret_key: Some(secret),
+		secret_key: Some(*secret),
 		public_key: Some(pubkey),
 		output_type: OutputType::Ecdsa,
 		tracked_since: 0,
@@ -147,7 +147,7 @@ fn key_store_list_all() {
 		.insert(
 			&h1,
 			&WalletKey {
-				secret_key: Some(s1),
+				secret_key: Some(*s1),
 				public_key: Some(p1),
 				output_type: OutputType::Schnorr,
 				tracked_since: 10,
@@ -159,7 +159,7 @@ fn key_store_list_all() {
 		.insert(
 			&h2,
 			&WalletKey {
-				secret_key: Some(s2),
+				secret_key: Some(*s2),
 				public_key: Some(p2),
 				output_type: OutputType::Ecdsa,
 				tracked_since: 20,
@@ -184,7 +184,7 @@ fn key_store_first_key() {
 		.insert(
 			&h1,
 			&WalletKey {
-				secret_key: Some(s1),
+				secret_key: Some(*s1),
 				public_key: Some(p1),
 				output_type: OutputType::Schnorr,
 				tracked_since: 10,
@@ -211,7 +211,7 @@ fn key_store_count_and_watch_only_count() {
 		.insert(
 			&h,
 			&WalletKey {
-				secret_key: Some(s),
+				secret_key: Some(*s),
 				public_key: Some(p),
 				output_type: OutputType::Schnorr,
 				tracked_since: 0,
@@ -300,4 +300,48 @@ fn wallet_get_balance_empty() {
 	let tmp = TempDir::new().unwrap();
 	let wallet = Wallet::open(tmp.path()).unwrap();
 	assert_eq!(wallet.get_balance(1, 100).unwrap(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// L2 fix: generate_keypair returns Zeroizing<[u8; 32]>
+// ---------------------------------------------------------------------------
+
+#[test]
+fn generate_keypair_returns_zeroizing_secret() {
+	// Verify generate_keypair returns a valid secret key wrapped in Zeroizing
+	let (secret, pubkey, hash) = generate_keypair(OutputType::Schnorr).unwrap();
+
+	// The Zeroizing wrapper should dereference to [u8; 32]
+	assert_eq!(secret.len(), 32);
+	// Secret key bytes should not be all zeros (that would be invalid)
+	assert!(secret.iter().any(|&b| b != 0), "secret key should not be all zeros");
+
+	// Public key and hash should still be valid
+	match &pubkey {
+		WalletPublicKey::Schnorr(pk) => assert_eq!(pk.len(), 32),
+		_ => panic!("expected Schnorr key"),
+	}
+	assert_eq!(hash.len(), 32);
+}
+
+#[test]
+fn generate_keypair_raw_returns_plain_bytes() {
+	// generate_keypair_raw should unwrap the Zeroizing and return plain bytes
+	let (secret, _pubkey, _hash) = generate_keypair_raw(OutputType::Ecdsa).unwrap();
+	assert_eq!(secret.len(), 32);
+	assert!(secret.iter().any(|&b| b != 0));
+}
+
+#[test]
+fn generate_keypair_zeroizing_deref_matches_raw() {
+	// Both functions should produce independent keys, but the mechanism should
+	// be the same. Just verify they both produce valid non-zero keys
+	let (zeroized, _, _) = generate_keypair(OutputType::Schnorr).unwrap();
+	let (raw, _, _) = generate_keypair_raw(OutputType::Schnorr).unwrap();
+
+	// Both should be 32 bytes and non-zero
+	assert_eq!(zeroized.len(), 32);
+	assert_eq!(raw.len(), 32);
+	// They should be different keys (random generation)
+	assert_ne!(*zeroized, raw, "two random keys should differ");
 }

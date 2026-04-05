@@ -304,7 +304,7 @@ fn setup_stores() -> (TempDir, KeyStore, TrackerStore, [u8; 32], OutputType) {
 		.insert(
 			&hash,
 			&WalletKey {
-				secret_key: Some(secret),
+				secret_key: Some(*secret),
 				public_key: Some(pubkey),
 				output_type: OutputType::Schnorr,
 				tracked_since: 0,

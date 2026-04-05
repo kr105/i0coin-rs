@@ -533,8 +533,6 @@ pub fn check_low_s(sig: &[u8]) -> Result<(), ScriptError> {
 }
 
 /// Shared low-S check implementation for both transaction and data signatures
-// Byte-level DER extraction with indices guarded by the DER structure
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 fn check_low_s_inner(sig: &[u8]) -> Result<(), ScriptError> {
 	// Half of the secp256k1 group order
 	const HALF_ORDER: [u8; 32] = [
@@ -546,10 +544,33 @@ fn check_low_s_inner(sig: &[u8]) -> Result<(), ScriptError> {
 		return Ok(());
 	}
 
-	// Extract S: skip 0x30, total_len, 0x02, r_len, R bytes, 0x02, s_len
+	// Minimum valid DER signature: 0x30 <len> 0x02 <r_len> <r> 0x02 <s_len> <s>
+	// = at least 8 bytes (1-byte R, 1-byte S)
+	if sig.len() < 8 {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	// Validate R length doesn't go out of bounds
+	// sig[3] is safe: sig.len() >= 8
+	#[allow(clippy::indexing_slicing)]
 	let r_len = sig[3] as usize;
+	// 4 (header) + r_len (R) + 2 (0x02 + s_len) must be within sig
+	if r_len.checked_add(6).is_none_or(|end| end > sig.len()) {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	// r_len + 5 < sig.len() guaranteed by the check above
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 	let s_len = sig[4 + r_len + 1] as usize;
+	// s_start + s_len must be within sig
+	#[allow(clippy::arithmetic_side_effects)] // 4 + r_len + 2 cannot overflow: r_len <= sig.len()
 	let s_start = 4 + r_len + 2;
+	if s_len.checked_add(s_start).is_none_or(|end| end > sig.len()) {
+		return Err(ScriptError::InvalidSignatureEncoding);
+	}
+
+	// Bounds validated above: s_start + s_len <= sig.len()
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 	let s_bytes = &sig[s_start..s_start + s_len];
 
 	// Compare S (big-endian) against half_order
@@ -559,9 +580,13 @@ fn check_low_s_inner(sig: &[u8]) -> Result<(), ScriptError> {
 	}
 
 	let mut s_padded = [0u8; 32];
+	// s_len <= 32 checked above, s_bytes.len() == s_len
+	#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 	s_padded[32 - s_len..].copy_from_slice(s_bytes);
 
 	// If S > half_order, reject
+	// Both arrays are exactly 32 bytes, loop index is bounded
+	#[allow(clippy::indexing_slicing)]
 	for i in 0..32 {
 		match s_padded[i].cmp(&HALF_ORDER[i]) {
 			Ordering::Greater => return Err(ScriptError::InvalidSignatureEncoding),

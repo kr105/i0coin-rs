@@ -165,12 +165,12 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 		.try_fold(0i64, |acc, out| acc.checked_add(out.value))
 		.context("coinbase output total overflow")?;
 
-	// Sanity cap: subsidy + 10 I0C fee margin. The real fee check happens
-	// in connect_block against actual UTXO inputs. Tight cap catches obvious
-	// inflation bugs without blocking legitimate high-fee blocks
-	// saturating_add prevents overflow; constant multiplication is bounded
-	#[allow(clippy::arithmetic_side_effects)]
-	let sanity_cap = TAIL_EMISSION.saturating_add(10 * 100_000_000);
+	// Sanity cap: subsidy + generous fee margin (1000 I0C). The real fee
+	// check happens in connect_block against actual UTXO inputs. This layer
+	// only catches blatant inflation bugs without rejecting legitimate
+	// high-fee blocks
+	#[allow(clippy::arithmetic_side_effects)] // constant multiplication of known values
+	let sanity_cap = TAIL_EMISSION.saturating_add(1000 * 100_000_000);
 	if coinbase_total > sanity_cap {
 		warn!(coinbase_total, sanity_cap, "coinbase output exceeds sanity cap");
 		bail!("coinbase total {coinbase_total} exceeds sanity cap {sanity_cap}");
@@ -262,12 +262,17 @@ pub fn check_transaction(tx: &Transaction) -> Result<()> {
 		}
 	}
 
-	// Total output overflow is caught by checked_add
-	let total: Option<i64> = tx.vout().iter().map(|o| o.value).try_fold(0i64, i64::checked_add);
+	// Total output overflow and MAX_OUTPUT_VALUE cap
+	let total: Option<i64> = tx
+		.vout()
+		.iter()
+		.map(|o| o.value)
+		.try_fold(0i64, i64::checked_add)
+		.filter(|&sum| sum <= MAX_OUTPUT_VALUE);
 
 	if total.is_none() {
-		warn!("total output value overflow");
-		bail!("total output value overflow");
+		warn!("total output value overflow or exceeds maximum");
+		bail!("total output value overflow or exceeds maximum");
 	}
 
 	let mut seen = HashSet::with_capacity(tx.vin().len());

@@ -315,8 +315,6 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 	handles.push(tokio::spawn(storage::persistence_task(nm, dd)));
 
 	// Peer discovery
-	let seed_addr: std::net::SocketAddr =
-		std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 27)), 17717);
 	if loaded_peers > 0 {
 		let nm = Arc::clone(&node_manager);
 		tokio::spawn(async move {
@@ -329,14 +327,12 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 			for addr in &dns_addrs {
 				nm.insert_outgoing(addr.ip(), addr.port());
 			}
-			nm.insert_outgoing(seed_addr.ip(), seed_addr.port());
 		});
 	} else {
 		let dns_addrs = dns::resolve_dns_seeds().await;
 		for addr in &dns_addrs {
 			node_manager.insert_outgoing(addr.ip(), addr.port());
 		}
-		node_manager.insert_outgoing(seed_addr.ip(), seed_addr.port());
 	}
 
 	// Spawn block download manager

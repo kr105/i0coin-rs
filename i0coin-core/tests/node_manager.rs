@@ -12,7 +12,7 @@ use i0coin_core::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin_core::network::{ServiceMask, SharedTcpWriter};
 use i0coin_core::nodes::{
 	ADDR_TOKEN_CAPACITY, ADDR_TOKEN_INITIAL, BACKOFF_MAX_SECS, BanReason, ConnectionType, MAX_USER_AGENT_DISPLAY,
-	NodeManager, NodeState, REAPER_SCAN_INTERVAL, ban_expires_at, calculate_backoff,
+	MIN_EXTERNAL_IP_VOTES, NodeManager, NodeState, REAPER_SCAN_INTERVAL, ban_expires_at, calculate_backoff,
 	handler_addr::{compute_relay_score, refill_addr_tokens},
 	handler_version::sanitize_user_agent,
 };
@@ -155,22 +155,23 @@ fn record_external_ip_vote_counts() {
 		Arc::new(ConsensusProfile::v1()),
 	);
 	let ip: IpAddr = "8.8.8.8".parse().unwrap();
-	nm.record_external_ip_vote(ip);
-	nm.record_external_ip_vote(ip);
-	nm.record_external_ip_vote(ip);
+	for _ in 0..MIN_EXTERNAL_IP_VOTES {
+		nm.record_external_ip_vote(ip);
+	}
 	assert_eq!(nm.get_external_ip(), Some(ip));
 }
 
 #[test]
-fn get_external_ip_requires_three_votes() {
+fn get_external_ip_requires_min_votes() {
 	let nm = NodeManager::new(
 		test_genesis(),
 		ConsensusParams::mainnet(),
 		Arc::new(ConsensusProfile::v1()),
 	);
 	let ip: IpAddr = "8.8.8.8".parse().unwrap();
-	nm.record_external_ip_vote(ip);
-	nm.record_external_ip_vote(ip);
+	for _ in 0..MIN_EXTERNAL_IP_VOTES - 1 {
+		nm.record_external_ip_vote(ip);
+	}
 	assert_eq!(nm.get_external_ip(), None);
 }
 
@@ -183,13 +184,13 @@ fn get_external_ip_returns_majority() {
 	);
 	let ip_a: IpAddr = "8.8.8.8".parse().unwrap();
 	let ip_b: IpAddr = "1.1.1.1".parse().unwrap();
-	nm.record_external_ip_vote(ip_a);
-	nm.record_external_ip_vote(ip_b);
-	nm.record_external_ip_vote(ip_a);
-	nm.record_external_ip_vote(ip_a);
-	nm.record_external_ip_vote(ip_b);
-	nm.record_external_ip_vote(ip_b);
-	nm.record_external_ip_vote(ip_a);
+	// ip_a gets MIN_EXTERNAL_IP_VOTES, ip_b gets fewer
+	for _ in 0..MIN_EXTERNAL_IP_VOTES {
+		nm.record_external_ip_vote(ip_a);
+	}
+	for _ in 0..MIN_EXTERNAL_IP_VOTES / 2 {
+		nm.record_external_ip_vote(ip_b);
+	}
 	assert_eq!(nm.get_external_ip(), Some(ip_a));
 }
 
@@ -252,7 +253,7 @@ async fn probe_reachability_succeeds_against_local_listener() {
 
 	// Inject votes directly since record_external_ip_vote rejects non-routable IPs
 	let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-	nm.external_ip_votes.insert(loopback, 3);
+	nm.external_ip_votes.insert(loopback, MIN_EXTERNAL_IP_VOTES as u32);
 	nm.listen_port = bound_port;
 
 	nm.probe_reachability().await;
@@ -273,7 +274,7 @@ async fn probe_reachability_fails_when_nothing_listening() {
 	drop(listener);
 
 	let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-	nm.external_ip_votes.insert(loopback, 3);
+	nm.external_ip_votes.insert(loopback, MIN_EXTERNAL_IP_VOTES as u32);
 	nm.listen_port = dead_port;
 
 	nm.probe_reachability().await;
@@ -292,7 +293,7 @@ async fn probe_reachability_resets_after_failure() {
 	let port = listener.local_addr().unwrap().port();
 
 	let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-	nm.external_ip_votes.insert(loopback, 3);
+	nm.external_ip_votes.insert(loopback, MIN_EXTERNAL_IP_VOTES as u32);
 	nm.listen_port = port;
 
 	// First probe succeeds
@@ -329,9 +330,9 @@ fn insert_incoming_rejects_own_external_ip() {
 	let external: IpAddr = "8.8.8.8".parse().unwrap();
 
 	// Build consensus on external IP
-	nm.record_external_ip_vote(external);
-	nm.record_external_ip_vote(external);
-	nm.record_external_ip_vote(external);
+	for _ in 0..MIN_EXTERNAL_IP_VOTES {
+		nm.record_external_ip_vote(external);
+	}
 
 	let result = nm.insert_incoming(external, 7333);
 	assert!(result.is_none(), "should reject own external IP");

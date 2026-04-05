@@ -268,3 +268,78 @@ fn check_transaction_v2_variant() {
 	});
 	assert!(profile.block_rules.check_transaction(&bad_tx).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// H1 fix: reject V1 transactions in post-fork V2 blocks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn v2_block_with_all_v2_txs_passes_check_block() {
+	let profile = fork_profile();
+	let height = FORK_HEIGHT;
+	let block = make_v2_block(height, 1_700_000_100);
+	profile.block_rules.check_block(&block).unwrap();
+}
+
+#[test]
+fn v2_block_with_v1_tx_rejected_by_check_block() {
+	use i0coin_consensus::consensus::v2::hash::V2Hasher;
+	use i0coin_consensus::types::block::{Block, compute_merkle_root};
+
+	let profile = fork_profile();
+	let height = FORK_HEIGHT;
+
+	// Build a v2 block but sneak a v1 transaction in
+	let coinbase = v2_coinbase(height);
+	let v1_tx = Transaction::v1(
+		1,
+		vec![TxIn {
+			prev_output: OutPoint {
+				txid: Hash256::from_bytes([0xbb; 32]),
+				index: 0,
+			},
+			script_sig: vec![0x00],
+			sequence: 0xFFFF_FFFF,
+		}],
+		vec![TxOut {
+			value: 100,
+			output_type: 0,
+			script_pubkey: vec![0x51],
+		}],
+		0,
+	);
+
+	let txids = vec![coinbase.txid(), v1_tx.txid()];
+	let (merkle_root, _) = compute_merkle_root(&V2Hasher, &txids);
+
+	let block = Block {
+		header: BlockHeader::v2(
+			V2_BLOCK_VERSION,
+			Hash256::ZERO,
+			merkle_root,
+			1_700_000_100,
+			0x2100_ffff,
+			0,
+			height,
+			Hash256::ZERO,
+			Hash256::ZERO,
+			Hash256::ZERO,
+			0,
+		),
+		transactions: vec![coinbase, v1_tx],
+	};
+
+	let err = profile.block_rules.check_block(&block).unwrap_err();
+	assert!(
+		err.to_string().contains("v1 transaction"),
+		"expected v1 tx rejection, got: {err}"
+	);
+}
+
+#[test]
+fn v1_block_with_v1_txs_passes_check_block() {
+	let profile = fork_profile();
+	let height = FORK_HEIGHT - 1;
+	let block = make_v1_block(height, 2000);
+	profile.block_rules.check_block(&block).unwrap();
+}
