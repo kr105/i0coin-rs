@@ -181,7 +181,7 @@ async fn help_unknown_command() {
 }
 
 // ---------------------------------------------------------------------------
-// M7 fix: Global RPC auth brute-force lockout
+// RPC auth lockout
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -242,6 +242,52 @@ async fn valid_auth_still_works_before_lockout() {
 	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []});
 	let resp = rpc_request_raw(&client, addr, &req).await;
 	assert_eq!(resp.status().as_u16(), 200, "valid auth should work before lockout");
+}
+
+#[tokio::test]
+async fn valid_auth_bypasses_lockout_and_clears_failures() {
+	let dir = tempfile::tempdir().unwrap();
+	let addr = spawn_server(dir.path()).await;
+	let client = Client::new();
+
+	let bad_cred = BASE64.encode("wrong:credentials");
+
+	for _ in 0..10 {
+		let resp = client
+			.post(format!("http://{addr}/"))
+			.header("Authorization", format!("Basic {bad_cred}"))
+			.json(&json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []}))
+			.send()
+			.await
+			.unwrap();
+		assert_eq!(resp.status().as_u16(), 401);
+	}
+
+	let locked = client
+		.post(format!("http://{addr}/"))
+		.header("Authorization", format!("Basic {bad_cred}"))
+		.json(&json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []}))
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(locked.status().as_u16(), 429);
+
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []});
+	let ok = rpc_request_raw(&client, addr, &req).await;
+	assert_eq!(ok.status().as_u16(), 200, "valid auth should bypass lockout");
+
+	let resp = client
+		.post(format!("http://{addr}/"))
+		.header("Authorization", format!("Basic {bad_cred}"))
+		.json(&json!({"jsonrpc": "1.0", "id": 1, "method": "getinfo", "params": []}))
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(
+		resp.status().as_u16(),
+		401,
+		"successful auth should clear the failure window for that source"
+	);
 }
 
 // ---------------------------------------------------------------------------

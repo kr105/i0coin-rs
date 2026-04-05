@@ -5,9 +5,9 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tokio::sync::RwLock;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::NodeManager;
 use crate::chainstate::ChainState;
@@ -30,9 +30,23 @@ pub(super) async fn handle_tx(
 ) -> Result<()> {
 	let is_post_fork = chainstate.tip_height() >= chainstate.fork_height();
 	let tx = if is_post_fork {
-		Transaction::from_v2_bytes(payload).context("failed to deserialize v2 tx")?
+		match Transaction::from_v2_bytes(payload) {
+			Ok(tx) => tx,
+			Err(e) => {
+				node_manager.record_misbehavior(address, "invalid tx payload");
+				warn!(peer = %address, error = %e, "failed to deserialize v2 tx");
+				return Ok(());
+			}
+		}
 	} else {
-		Transaction::from_bytes(payload).context("failed to deserialize tx")?
+		match Transaction::from_bytes(payload) {
+			Ok(tx) => tx,
+			Err(e) => {
+				node_manager.record_misbehavior(address, "invalid tx payload");
+				warn!(peer = %address, error = %e, "failed to deserialize tx");
+				return Ok(());
+			}
+		}
 	};
 	let txid = tx.txid();
 
@@ -46,7 +60,8 @@ pub(super) async fn handle_tx(
 				debug!(peer = %address, %txid, "accepted tx from peer into mempool");
 			}
 			Err(e) => {
-				debug!(peer = %address, %txid, error = %e, "rejected tx from peer");
+				node_manager.record_misbehavior(address, "transaction rejected during mempool admission");
+				warn!(peer = %address, %txid, error = %e, "rejected tx from peer");
 			}
 		}
 	}

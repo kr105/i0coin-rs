@@ -640,7 +640,7 @@ pub struct NodeManager {
 	/// Empty string means loading is complete
 	loading_status: parking_lot::Mutex<String>,
 
-	/// Global getheaders rate limiter (window_start, count_in_window)
+	/// Global getheaders rate limiter (`window_start`, `count_in_window`)
 	global_getheaders: parking_lot::Mutex<(Instant, u32)>,
 }
 
@@ -1061,6 +1061,33 @@ impl NodeManager {
 		node.timeout_strikes = node.timeout_strikes.saturating_add(1);
 		node.last_strike = Some(Instant::now());
 		node.timeout_strikes
+	}
+
+	/// Records peer misbehavior via the existing strike system
+	///
+	/// Repeated invalid data eventually results in a 24-hour ban. This keeps
+	/// the penalty path aligned with timeout strikes instead of adding a second
+	/// parallel scoring mechanism
+	pub fn record_misbehavior(&self, peer: &IpAddr, context: &str) {
+		let strikes = self.increment_strike(peer);
+		if strikes == 0 {
+			return;
+		}
+
+		if strikes >= MAX_TIMEOUT_STRIKES {
+			let now = unix_now();
+			self.set_state(
+				peer,
+				NodeState::Banned {
+					reason: BanReason::Misbehavior,
+					created: now,
+					expires: ban_expires_at(now),
+				},
+			);
+			warn!(peer = %peer, strikes, context, "peer banned for repeated misbehavior");
+		} else {
+			warn!(peer = %peer, strikes, context, "peer misbehavior recorded");
+		}
 	}
 
 	/// Performs one pass of strike decay across all peers

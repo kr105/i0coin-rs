@@ -410,15 +410,27 @@ impl ChainState {
 		}
 
 		let mut expected_height = self.tip.read().1.saturating_add(1);
-		for &(block, height, _) in blocks {
+		let expected_prev_hash = self.tip.read().0;
+		let mut previous_hash = expected_prev_hash;
+		for &(block, height, block_hash) in blocks {
 			if height != expected_height {
 				anyhow::bail!("connect_blocks: expected height {expected_height} but got {height}");
 			}
+			anyhow::ensure!(
+				block.header.prev_hash() == previous_hash,
+				"connect_blocks: block at height {height} does not connect to expected prev_hash {previous_hash}"
+			);
+			let computed_hash = block.header.block_hash();
+			anyhow::ensure!(
+				computed_hash == *block_hash,
+				"connect_blocks: supplied block hash {block_hash} does not match header hash {computed_hash} at height {height}"
+			);
 			anyhow::ensure!(
 				!block.transactions.is_empty(),
 				"block at height {height} has no transactions (missing coinbase)"
 			);
 			expected_height = height.saturating_add(1);
+			previous_hash = *block_hash;
 		}
 
 		let t_start = std::time::Instant::now();

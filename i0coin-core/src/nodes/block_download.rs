@@ -62,7 +62,7 @@ const GAP_TIMEOUT: Duration = Duration::from_secs(4);
 /// and focus entirely on the gap block
 const PENDING_PRESSURE: usize = WINDOW_SIZE / 2;
 
-/// Maximum total bytes buffered in pending_blocks (512 MB)
+/// Maximum total bytes buffered in `pending_blocks` (512 MB)
 const PENDING_BYTES_BUDGET: usize = 512 * 1024 * 1024;
 
 /// Sliding-window block download manager
@@ -130,7 +130,7 @@ pub struct BlockDownloadManager {
 	last_announced: Option<Hash256>,
 	/// Shutdown flag checked in sync-heavy loops
 	shutdown: Arc<AtomicBool>,
-	/// Total bytes currently buffered in pending_blocks
+	/// Total bytes currently buffered in `pending_blocks`
 	pending_bytes: usize,
 }
 
@@ -870,6 +870,8 @@ impl BlockDownloadManager {
 		let block = match Block::from_bytes_and_validate_at_height(&raw_bytes, entry.height, self.profile.fork_height) {
 			Ok(block) => block,
 			Err(e) => {
+				self.node_manager
+					.record_misbehavior(&entry.peer, "invalid block payload");
 				warn!(
 					block = %hash,
 					height = entry.height,
@@ -884,6 +886,8 @@ impl BlockDownloadManager {
 
 		// Structural validation (coinbase, weight, tx checks)
 		if let Err(e) = self.profile.block_rules.check_block(&block) {
+			self.node_manager
+				.record_misbehavior(&entry.peer, "block failed structural validation");
 			warn!(
 				block = %hash,
 				height = entry.height,
@@ -934,6 +938,8 @@ impl BlockDownloadManager {
 				.block_rules
 				.check_block_context(&block, entry.height, mtp, adjusted_time)
 			{
+				self.node_manager
+					.record_misbehavior(&entry.peer, "block failed contextual validation");
 				warn!(
 					block = %hash,
 					height = entry.height,

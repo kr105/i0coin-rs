@@ -88,6 +88,39 @@ async fn increment_strike_unknown_peer_returns_zero() {
 }
 
 #[tokio::test]
+async fn record_misbehavior_increments_strike() {
+	let nm = make_nm();
+	let ip: IpAddr = "10.0.0.1".parse().unwrap();
+	nm.insert_outgoing(ip, 7333);
+
+	nm.record_misbehavior(&ip, "invalid tx");
+
+	let node = nm.nodes.get(&ip).unwrap();
+	assert_eq!(node.timeout_strikes, 1);
+	assert!(node.last_strike.is_some());
+}
+
+#[tokio::test]
+async fn record_misbehavior_bans_at_threshold() {
+	let nm = make_nm();
+	let ip: IpAddr = "10.0.0.1".parse().unwrap();
+	nm.insert_outgoing(ip, 7333);
+
+	for _ in 0..5 {
+		nm.record_misbehavior(&ip, "invalid block");
+	}
+
+	let node = nm.nodes.get(&ip).unwrap();
+	assert!(matches!(
+		node.state,
+		i0coin_core::nodes::NodeState::Banned {
+			reason: i0coin_core::nodes::BanReason::Misbehavior,
+			..
+		}
+	));
+}
+
+#[tokio::test]
 async fn strikes_persist_across_reconnect() {
 	let nm = make_nm();
 	let ip: IpAddr = "10.0.0.1".parse().unwrap();

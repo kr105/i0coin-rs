@@ -7,11 +7,12 @@
 //! when the provided future resolves
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use axum::body::Body;
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::middleware::{self, Next};
@@ -20,6 +21,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use dashmap::DashMap;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tracing::{error, info, warn};
@@ -37,6 +39,14 @@ const AUTH_LOCKOUT_DURATION_SECS: u64 = 60;
 /// Maximum number of requests in a JSON-RPC batch
 const MAX_BATCH_SIZE: usize = 100;
 
+/// Failed auth window tracked per source IP
+struct AuthFailureWindow {
+	/// Number of failed auth attempts in the current window
+	failed_auth_count: u32,
+	/// Timestamp (unix epoch seconds) when the current window started
+	window_start: u64,
+}
+
 /// Shared server state passed through axum extractors
 struct ServerState {
 	/// The RPC application state
@@ -45,10 +55,8 @@ struct ServerState {
 	commands: &'static [RpcCommand],
 	/// Expected credential string for auth comparison
 	auth_credential: String,
-	/// Global count of recent failed auth attempts
-	failed_auth_count: AtomicU32,
-	/// Timestamp (unix epoch seconds) when the lockout window started
-	lockout_window_start: AtomicU64,
+	/// Failed auth windows keyed by source IP
+	auth_failures: DashMap<IpAddr, AuthFailureWindow>,
 }
 
 /// Starts the JSON-RPC server on the given address
@@ -69,8 +77,7 @@ pub async fn start(
 		rpc: state,
 		commands: cmds,
 		auth_credential,
-		failed_auth_count: AtomicU32::new(0),
-		lockout_window_start: AtomicU64::new(0),
+		auth_failures: DashMap::new(),
 	});
 
 	let app = Router::new()
@@ -85,42 +92,85 @@ pub async fn start(
 	let listener = tokio::net::TcpListener::bind(addr).await?;
 	info!(address = %addr, "RPC server listening");
 
-	axum::serve(listener, app).with_graceful_shutdown(shutdown).await?;
+	axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+		.with_graceful_shutdown(shutdown)
+		.await?;
 
 	Ok(())
+}
+
+/// Returns the source IP for the current request if connect info is available
+fn request_source_ip(request: &Request<Body>) -> Option<IpAddr> {
+	request
+		.extensions()
+		.get::<ConnectInfo<SocketAddr>>()
+		.map(|info| info.0.ip())
+}
+
+/// Returns the current Unix time in seconds
+fn unix_now_secs() -> u64 {
+	std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map_or(0, |d| d.as_secs())
+}
+
+/// Returns true if this source is currently locked out for failed auth
+fn source_is_locked(state: &ServerState, source_ip: IpAddr, now: u64) -> bool {
+	let Some(entry) = state.auth_failures.get(&source_ip) else {
+		return false;
+	};
+
+	entry.failed_auth_count >= AUTH_LOCKOUT_THRESHOLD
+		&& now.saturating_sub(entry.window_start) < AUTH_LOCKOUT_DURATION_SECS
+}
+
+/// Records one failed auth attempt for a source IP
+fn record_auth_failure(state: &ServerState, source_ip: IpAddr, now: u64) {
+	if let Some(mut entry) = state.auth_failures.get_mut(&source_ip) {
+		if now.saturating_sub(entry.window_start) >= AUTH_LOCKOUT_DURATION_SECS {
+			entry.window_start = now;
+			entry.failed_auth_count = 1;
+		} else {
+			entry.failed_auth_count = entry.failed_auth_count.saturating_add(1);
+		}
+	} else {
+		state.auth_failures.insert(
+			source_ip,
+			AuthFailureWindow {
+				failed_auth_count: 1,
+				window_start: now,
+			},
+		);
+	}
 }
 
 /// Middleware that checks HTTP Basic auth on every request
 ///
 /// Adds a 250ms delay on failed auth attempts to slow brute-force attacks.
-/// Implements a global lockout after `AUTH_LOCKOUT_THRESHOLD` failures within
-/// `AUTH_LOCKOUT_DURATION_SECS` to prevent parallel brute-force across connections
+/// Implements a per-source lockout after `AUTH_LOCKOUT_THRESHOLD` failures within
+/// `AUTH_LOCKOUT_DURATION_SECS`. Successful auth bypasses lockout and clears the
+/// source's failure window so bad attempts cannot deny service to valid clients
 async fn auth_middleware(State(state): State<Arc<ServerState>>, request: Request<Body>, next: Next) -> Response {
-	// Check global lockout
-	let now = std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.map_or(0, |d| d.as_secs());
-	let window_start = state.lockout_window_start.load(Ordering::SeqCst);
-	let failures = state.failed_auth_count.load(Ordering::SeqCst);
-
-	if failures >= AUTH_LOCKOUT_THRESHOLD && now.saturating_sub(window_start) < AUTH_LOCKOUT_DURATION_SECS {
-		warn!("RPC auth locked out due to too many failed attempts");
-		return (
-			StatusCode::TOO_MANY_REQUESTS,
-			Json(json!({"error": "too many failed auth attempts, try again later"})),
-		)
-			.into_response();
-	}
-
+	let source_ip = request_source_ip(&request);
 	match check_auth(request.headers(), &state.auth_credential) {
-		Ok(()) => next.run(request).await,
+		Ok(()) => {
+			if let Some(source_ip) = source_ip {
+				state.auth_failures.remove(&source_ip);
+			}
+			next.run(request).await
+		}
 		Err(resp) => {
-			// Reset window if it expired
-			if now.saturating_sub(window_start) >= AUTH_LOCKOUT_DURATION_SECS {
-				state.lockout_window_start.store(now, Ordering::SeqCst);
-				state.failed_auth_count.store(1, Ordering::SeqCst);
-			} else {
-				state.failed_auth_count.fetch_add(1, Ordering::SeqCst);
+			let now = unix_now_secs();
+			if let Some(source_ip) = source_ip {
+				if source_is_locked(&state, source_ip, now) {
+					warn!(source = %source_ip, "RPC auth locked out due to repeated failed attempts");
+					return (
+						StatusCode::TOO_MANY_REQUESTS,
+						Json(json!({"error": "too many failed auth attempts, try again later"})),
+					)
+						.into_response();
+				}
+				record_auth_failure(&state, source_ip, now);
 			}
 			tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 			*resp

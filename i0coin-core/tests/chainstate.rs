@@ -232,6 +232,47 @@ fn coinbase_overpay_rejected() {
 }
 
 #[test]
+fn connect_blocks_rejects_non_connecting_prev_hash() {
+	let (_dir, cs) = open_chainstate();
+
+	let block_1 = make_block(Hash256::ZERO, vec![make_coinbase(1, 48 * COIN)]);
+	let hash_1 = block_hash(&block_1);
+	cs.connect_block(&block_1, 1, &hash_1).unwrap();
+
+	let wrong_prev = Hash256::from_bytes([0x55; 32]);
+	let block_2 = make_block(wrong_prev, vec![make_coinbase(2, 48 * COIN)]);
+	let hash_2 = block_hash(&block_2);
+
+	let result = cs.connect_blocks(&[(&block_2, 2, &hash_2)]);
+	assert!(result.is_err());
+	assert!(
+		result
+			.unwrap_err()
+			.to_string()
+			.contains("does not connect to expected prev_hash"),
+		"expected prev_hash continuity error"
+	);
+}
+
+#[test]
+fn connect_blocks_rejects_supplied_hash_mismatch() {
+	let (_dir, cs) = open_chainstate();
+
+	let block_1 = make_block(Hash256::ZERO, vec![make_coinbase(1, 48 * COIN)]);
+	let hash_1 = block_hash(&block_1);
+	let wrong_hash = Hash256::from_bytes([0x99; 32]);
+
+	let result = cs.connect_blocks(&[(&block_1, 1, &wrong_hash)]);
+	assert!(result.is_err());
+	assert!(
+		result.unwrap_err().to_string().contains("does not match header hash"),
+		"expected supplied hash mismatch error"
+	);
+
+	assert_ne!(hash_1, wrong_hash);
+}
+
+#[test]
 fn disconnect_restores_utxo() {
 	let (_dir, cs) = open_chainstate();
 

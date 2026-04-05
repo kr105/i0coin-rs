@@ -27,6 +27,7 @@ Every request must include HTTP Basic authentication.
 **Explicit credentials:** Set both `--rpcuser` and `--rpcpassword`. No cookie file is created. Setting only one of the two is an error.
 
 Credential comparison uses constant-time equality to prevent timing attacks.
+Failed authentication is tracked per source IP. After 10 failed attempts within 60 seconds, further invalid auth from that source is rate limited for 60 seconds. Successful authentication bypasses the lockout and clears that source's failure window.
 
 ## Protocol
 
