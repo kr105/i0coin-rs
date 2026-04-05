@@ -165,12 +165,12 @@ pub fn check_block_context(block: &Block, height: u32, median_time_past: u32, ad
 		.try_fold(0i64, |acc, out| acc.checked_add(out.value))
 		.context("coinbase output total overflow")?;
 
-	// Sanity cap: subsidy + generous fee margin (1000 I0C). The real fee
+	// Sanity cap: subsidy + generous fee margin (50 I0C). The real fee
 	// check happens in connect_block against actual UTXO inputs. This layer
 	// only catches blatant inflation bugs without rejecting legitimate
 	// high-fee blocks
 	#[allow(clippy::arithmetic_side_effects)] // constant multiplication of known values
-	let sanity_cap = TAIL_EMISSION.saturating_add(1000 * 100_000_000);
+	let sanity_cap = TAIL_EMISSION.saturating_add(50 * 100_000_000);
 	if coinbase_total > sanity_cap {
 		warn!(coinbase_total, sanity_cap, "coinbase output exceeds sanity cap");
 		bail!("coinbase total {coinbase_total} exceeds sanity cap {sanity_cap}");

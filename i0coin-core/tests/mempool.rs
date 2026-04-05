@@ -740,10 +740,7 @@ fn package_fee_rate_protects_parent_with_high_fee_child() {
 			mempool.contains(&parent_txid),
 			"parent should survive eviction due to high package fee rate"
 		);
-		assert!(
-			mempool.contains(&child_txid),
-			"child should survive with parent"
-		);
+		assert!(mempool.contains(&child_txid), "child should survive with parent");
 	} else if !mempool.contains(&parent_txid) {
 		// If parent was evicted, child should also be gone (cascade)
 		// This would indicate the fix is NOT working -- fail the test

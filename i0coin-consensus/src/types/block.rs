@@ -366,7 +366,7 @@ impl BlockHeader {
 			.context("failed to read block version")?;
 		cursor.set_position(0);
 
-		let header = if version & 0xFF == 2 && payload.len() >= V2_HEADER_SIZE {
+		let header = if version & 0xFF == 2 && payload.len() >= V2_HEADER_SIZE && is_v2_reserved_zero(payload) {
 			Self::from_v2_cursor(&mut cursor)?
 		} else {
 			Self::from_cursor(&mut cursor)?
@@ -456,6 +456,21 @@ impl BlockHeader {
 			Self::V2(_) => Hash256::from_bytes(*blake3::hash(&self.to_bytes()).as_bytes()),
 		}
 	}
+}
+
+/// Checks if the V2 header reserved field is all zeros
+///
+/// Used by `hash_from_network_payload` to distinguish V1 blocks with
+/// BIP-68 version 2 from actual V2 blocks. The reserved field starts
+/// at byte offset 184 (80 core + 4 height + 32 history + 32 utxo +
+/// 32 filter + 4 `signal_bits`) and is 72 bytes long
+#[allow(clippy::indexing_slicing)] // bounds checked by the len() guard
+fn is_v2_reserved_zero(payload: &[u8]) -> bool {
+	const RESERVED_OFFSET: usize = 184;
+	payload.len() >= RESERVED_OFFSET + V2_RESERVED_SIZE
+		&& payload[RESERVED_OFFSET..RESERVED_OFFSET + V2_RESERVED_SIZE]
+			.iter()
+			.all(|&b| b == 0)
 }
 
 /// Maximum number of transactions in a block

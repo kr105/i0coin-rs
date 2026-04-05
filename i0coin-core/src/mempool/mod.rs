@@ -283,7 +283,11 @@ impl Mempool {
 			}
 		}
 
-		let output_sum: i64 = tx.vout().iter().map(|o| o.value).sum();
+		let output_sum: i64 = tx
+			.vout()
+			.iter()
+			.try_fold(0i64, |acc, o| acc.checked_add(o.value))
+			.ok_or_else(|| anyhow::anyhow!("output value overflow in mempool admission"))?;
 
 		if input_sum < output_sum {
 			bail!("transaction spends more than its inputs: inputs={input_sum}, outputs={output_sum}");
@@ -437,7 +441,9 @@ impl Mempool {
 					// Compare fee_a/size_a vs fee_b/size_b without floating point:
 					// fee_a * size_b <=> fee_b * size_a
 					// saturating_mul prevents overflow for large fee*size products
-					fee_a.saturating_mul(size_b as u64).cmp(&fee_b.saturating_mul(size_a as u64))
+					fee_a
+						.saturating_mul(size_b as u64)
+						.cmp(&fee_b.saturating_mul(size_a as u64))
 				})
 				.map(|(txid, _)| *txid);
 

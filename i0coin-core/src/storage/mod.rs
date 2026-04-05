@@ -65,10 +65,19 @@ where
 		.context("failed to deserialize data")
 }
 
-/// Atomically writes data to a file (write to .tmp, then rename)
+/// Atomically writes data to a file (write to .tmp, fsync, then rename)
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+	use std::io::Write;
+
 	let tmp_path = path.with_extension("tmp");
-	std::fs::write(&tmp_path, data).context("failed to write temp file")?;
+	let file = std::fs::File::create(&tmp_path).context("failed to create temp file")?;
+	let mut writer = std::io::BufWriter::new(file);
+	writer.write_all(data).context("failed to write temp file")?;
+	writer
+		.into_inner()
+		.context("failed to flush buffer")?
+		.sync_all()
+		.context("failed to fsync temp file")?;
 	std::fs::rename(&tmp_path, path).context("failed to rename temp file")?;
 	Ok(())
 }

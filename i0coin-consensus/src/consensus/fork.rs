@@ -182,6 +182,16 @@ impl BlockRules for ForkAwareBlockRules {
 			}
 		}
 
+		// Pre-fork blocks must contain only V1 transactions
+		if matches!(&block.header, BlockHeader::V1(_)) {
+			for (i, tx) in block.transactions.iter().enumerate() {
+				if matches!(tx, Transaction::V2(_)) {
+					warn!(index = i, "v2 transaction in pre-fork v1 block");
+					bail!("v2 transaction at index {i} in pre-fork block");
+				}
+			}
+		}
+
 		// Validate each transaction under its own variant's rules
 		for (i, tx) in block.transactions.iter().enumerate() {
 			self.check_transaction(tx)

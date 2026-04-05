@@ -504,7 +504,7 @@ fn spending_changes_commitment() {
 			txid: spend_txid,
 			index: 0,
 		},
-		TAIL_EMISSION, // spend full value (no fee check with dummy script)
+		TAIL_EMISSION - 10_000, // leave some fee for 3D burn
 	);
 	let hash = block_hash(&block);
 	cs.connect_block(&block, height, &hash).unwrap();

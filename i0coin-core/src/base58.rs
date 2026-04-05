@@ -5,6 +5,7 @@
 
 use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 /// Bitcoin base58 alphabet (no 0, O, I, l)
 const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -180,14 +181,15 @@ pub fn wif_encode(secret: &[u8; 32], compressed: bool) -> String {
 
 /// Decode a WIF string, returning (`secret_key`, compressed)
 pub fn wif_decode(wif: &str) -> Result<([u8; 32], bool)> {
-	let (version, payload) = check_decode(wif)?;
+	let (version, mut payload) = check_decode(wif)?;
 	if version != WIF_VERSION {
+		payload.zeroize();
 		bail!("invalid WIF version byte: 0x{version:02x} (expected 0x{WIF_VERSION:02x})");
 	}
 
 	// Payload length 33 with trailing 0x01 = compressed, 32 = uncompressed
 	#[allow(clippy::indexing_slicing)]
-	match payload.len() {
+	let result = match payload.len() {
 		33 if payload[32] == 0x01 => {
 			let mut secret = [0u8; 32];
 			secret.copy_from_slice(&payload[..32]);
@@ -200,5 +202,7 @@ pub fn wif_decode(wif: &str) -> Result<([u8; 32], bool)> {
 			Ok((secret, false))
 		}
 		n => bail!("invalid WIF payload length: {n} (expected 32 or 33)"),
-	}
+	};
+	payload.zeroize();
+	result
 }

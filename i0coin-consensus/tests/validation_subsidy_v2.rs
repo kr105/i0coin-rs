@@ -64,9 +64,9 @@ fn coinbase_at_tail_emission_passes_context() {
 }
 
 #[test]
-fn coinbase_with_999_i0c_fee_passes_context() {
+fn coinbase_with_49_i0c_fee_passes_context() {
 	let height = 100;
-	let value = TAIL_EMISSION + 999 * COIN;
+	let value = TAIL_EMISSION + 49 * COIN;
 	let block = common::make_v2_block_with_coinbase_value(height, 1_700_000_100, value);
 	block_rules::check_block_context(&block, height, 1_700_000_000, 1_700_000_200).unwrap();
 }
@@ -74,8 +74,8 @@ fn coinbase_with_999_i0c_fee_passes_context() {
 #[test]
 fn coinbase_exceeding_sanity_cap_rejected() {
 	let height = 100;
-	// sanity_cap = TAIL_EMISSION + 1000 * COIN, so cap + 1 should fail
-	let value = TAIL_EMISSION + 1000 * COIN + 1;
+	// sanity_cap = TAIL_EMISSION + 50 * COIN, so cap + 1 should fail
+	let value = TAIL_EMISSION + 50 * COIN + 1;
 	let block = common::make_v2_block_with_coinbase_value(height, 1_700_000_100, value);
 	let err = block_rules::check_block_context(&block, height, 1_700_000_000, 1_700_000_200).unwrap_err();
 	assert!(

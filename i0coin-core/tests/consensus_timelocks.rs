@@ -107,6 +107,10 @@ fn make_v2_block(height: u32, prev_hash: Hash256, utxo_commitment: Hash256, hist
 	}
 }
 
+/// Fee headroom for test spending transactions. Must cover the 3D burn
+/// (bandwidth * base_fee) for the serialized tx size at genesis base fees
+const TEST_FEE: i64 = 10_000;
+
 /// Build a V2 block with a spending transaction that has custom locktime and sequence
 #[allow(clippy::too_many_arguments)] // test builder, clarity over abstraction
 fn make_v2_block_with_timelock_spend(
@@ -119,6 +123,8 @@ fn make_v2_block_with_timelock_spend(
 	sequence: u32,
 	spent_coin_height: u32,
 ) -> Block {
+	// Coinbase stays at TAIL_EMISSION; the fee is burned (not miner income)
+	// since priority_fee_rate is 0
 	let coinbase = v2_coinbase(height, TAIL_EMISSION);
 
 	let spend_tx = Transaction::V2(V2Transaction {
@@ -133,7 +139,7 @@ fn make_v2_block_with_timelock_spend(
 			sequence,
 		}],
 		vout: vec![TxOut {
-			value: spend_value,
+			value: spend_value - TEST_FEE,
 			output_type: 0,
 			script_pubkey: vec![0x76, 0xa9, 0x14],
 		}],
@@ -546,7 +552,7 @@ fn multi_input_mixed_sequence_one_disabled_one_locked() {
 			(outpoint_1, 0x8000_0000, 1), // disabled
 			(outpoint_2, 50, 2),          // lock=50, depth=100
 		],
-		TAIL_EMISSION * 2,
+		TAIL_EMISSION * 2 - TEST_FEE,
 		0,
 	);
 	let hash = block_hash(&block);
@@ -577,7 +583,7 @@ fn multi_input_one_sequence_lock_fails() {
 			(outpoint_1, 10, 1),  // lock=10, depth=101, OK
 			(outpoint_2, 200, 2), // lock=200, depth=100, FAIL
 		],
-		TAIL_EMISSION * 2,
+		TAIL_EMISSION * 2 - TEST_FEE,
 		0,
 	);
 	let hash = block_hash(&block);

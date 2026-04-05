@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use rand::seq::SliceRandom;
 use siphasher::sip::SipHasher13;
 use tokio::time::Instant;
 use tracing::{debug, info};
@@ -312,6 +313,13 @@ pub(super) async fn handle_getaddr(
 			}
 		})
 		.collect();
+
+	// Share only a random ~23% subset to limit network topology leakage
+	let mut filtered_nodes = filtered_nodes;
+	filtered_nodes.shuffle(&mut rand::rng());
+	#[allow(clippy::arithmetic_side_effects)] // 23/100 of a bounded vec
+	let subset_size = (filtered_nodes.len() * 23 / 100).max(1);
+	filtered_nodes.truncate(subset_size);
 
 	if filtered_nodes.is_empty() {
 		debug!(

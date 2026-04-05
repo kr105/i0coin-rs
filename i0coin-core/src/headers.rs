@@ -11,8 +11,8 @@ use parking_lot::Mutex;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
-	consensus::{ChainLookup, ConsensusParams, ConsensusProfile, U256, work_from_bits},
 	consensus::v2::difficulty::REORG_CHAINWORK_HYSTERESIS_PERCENT,
+	consensus::{ChainLookup, ConsensusParams, ConsensusProfile, U256, work_from_bits},
 	storage::header_store_backend::HeaderStoreBackend,
 	types::{block::BlockHeader, hash::Hash256},
 	utils::unix_now,

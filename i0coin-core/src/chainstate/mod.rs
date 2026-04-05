@@ -764,12 +764,12 @@ impl ChainState {
 				if is_post_fork {
 					for (di_idx, di) in tx.data_inputs().iter().enumerate() {
 						let key = outpoint_to_key(di);
-						if utxo_table.get(&key).context("failed to look up data input utxo")?.is_none() {
-							anyhow::bail!(
-								"data input {di_idx} references missing utxo: {}:{}",
-								di.txid,
-								di.index
-							);
+						if utxo_table
+							.get(&key)
+							.context("failed to look up data input utxo")?
+							.is_none()
+						{
+							anyhow::bail!("data input {di_idx} references missing utxo: {}:{}", di.txid, di.index);
 						}
 					}
 				}
@@ -936,11 +936,12 @@ impl ChainState {
 							compute_tx_fees(tx_bytes_len, storage_delta, tx_cpu, priority_fee_rate, base).fee_burn;
 						let fee_total = fee_burn.saturating_add(miner_fee);
 
-						// Only validate fee_total when CPU costs were actually
-						// computed. During IBD with skipped script verification,
-						// tx_cpu is 0 which would understate fee_total
+						// Bandwidth and storage burns are always deterministic;
+						// CPU burn requires script execution so tx_cpu is 0
+						// during IBD, which understates fee_total -- acceptable
+						// because the PoW already proved the block was valid
 						#[allow(clippy::cast_sign_loss)] // fee is non-negative (output_sum <= input_sum)
-						if scripts_actually_verified && (fee as u64) < fee_total {
+						if (fee as u64) < fee_total {
 							anyhow::bail!(
 								"tx {txid} fee {fee} insufficient for 3D fee_total {fee_total} (burn {fee_burn} + miner {miner_fee})"
 							);

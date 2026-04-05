@@ -258,12 +258,12 @@ async fn listtransactions_rejects_oversized_count() {
 	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "listtransactions", "params": ["*", 10001]});
 	let resp: Value = rpc_request_raw(&client, addr, &req).await.json().await.unwrap();
 
-	assert!(
-		resp["error"].is_object(),
-		"count > 10000 should return an error"
-	);
+	assert!(resp["error"].is_object(), "count > 10000 should return an error");
 	let msg = resp["error"]["message"].as_str().unwrap_or("");
-	assert!(msg.contains("exceeds maximum"), "error should mention exceeds maximum, got: {msg}");
+	assert!(
+		msg.contains("exceeds maximum"),
+		"error should mention exceeds maximum, got: {msg}"
+	);
 }
 
 #[tokio::test]
@@ -276,12 +276,12 @@ async fn listtransactions_rejects_oversized_skip() {
 	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "listtransactions", "params": ["*", 10, 100001]});
 	let resp: Value = rpc_request_raw(&client, addr, &req).await.json().await.unwrap();
 
-	assert!(
-		resp["error"].is_object(),
-		"skip > 100000 should return an error"
-	);
+	assert!(resp["error"].is_object(), "skip > 100000 should return an error");
 	let msg = resp["error"]["message"].as_str().unwrap_or("");
-	assert!(msg.contains("exceeds maximum"), "error should mention exceeds maximum, got: {msg}");
+	assert!(
+		msg.contains("exceeds maximum"),
+		"error should mention exceeds maximum, got: {msg}"
+	);
 }
 
 #[tokio::test]
@@ -295,5 +295,9 @@ async fn listtransactions_accepts_valid_count_and_skip() {
 	let resp: Value = rpc_request_raw(&client, addr, &req).await.json().await.unwrap();
 
 	// Should succeed (empty wallet returns empty array, not an error)
-	assert!(resp["error"].is_null(), "valid count/skip should not error: {:?}", resp["error"]);
+	assert!(
+		resp["error"].is_null(),
+		"valid count/skip should not error: {:?}",
+		resp["error"]
+	);
 }

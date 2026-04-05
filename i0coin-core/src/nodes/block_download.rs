@@ -62,6 +62,9 @@ const GAP_TIMEOUT: Duration = Duration::from_secs(4);
 /// and focus entirely on the gap block
 const PENDING_PRESSURE: usize = WINDOW_SIZE / 2;
 
+/// Maximum total bytes buffered in pending_blocks (512 MB)
+const PENDING_BYTES_BUDGET: usize = 512 * 1024 * 1024;
+
 /// Sliding-window block download manager
 ///
 /// Requests blocks by hash from connected peers, validates merkle roots,
@@ -127,6 +130,8 @@ pub struct BlockDownloadManager {
 	last_announced: Option<Hash256>,
 	/// Shutdown flag checked in sync-heavy loops
 	shutdown: Arc<AtomicBool>,
+	/// Total bytes currently buffered in pending_blocks
+	pending_bytes: usize,
 }
 
 /// Tracks a single in-flight block request
@@ -215,6 +220,7 @@ impl BlockDownloadManager {
 			last_checkpoint_height,
 			last_announced: None,
 			shutdown,
+			pending_bytes: 0,
 		}
 	}
 
@@ -943,15 +949,19 @@ impl BlockDownloadManager {
 		// Buffer block for batch connection in drain_pending
 		match entry.height.cmp(&self.next_connect_height) {
 			std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => {
-				if self.pending_blocks.len() >= WINDOW_SIZE {
+				if self.pending_blocks.len() >= WINDOW_SIZE
+					|| self.pending_bytes.saturating_add(raw_bytes.len()) > PENDING_BYTES_BUDGET
+				{
 					debug!(
 						height = entry.height,
 						pending = self.pending_blocks.len(),
-						"pending full, discarding block"
+						pending_bytes = self.pending_bytes,
+						"pending full or byte budget exceeded, discarding block"
 					);
 					self.schedule_redownload(entry.height);
 					return;
 				}
+				self.pending_bytes = self.pending_bytes.saturating_add(raw_bytes.len());
 				self.pending_blocks.insert(entry.height, (hash, block, raw_bytes));
 			}
 			std::cmp::Ordering::Less => {
@@ -1081,6 +1091,7 @@ impl BlockDownloadManager {
 			let Some((hash, block, raw_bytes)) = self.pending_blocks.remove(height) else {
 				continue;
 			};
+			self.pending_bytes = self.pending_bytes.saturating_sub(raw_bytes.len());
 
 			#[allow(clippy::cast_possible_truncation)] // transaction count won't exceed u32
 			self.node_manager
@@ -1349,6 +1360,7 @@ impl BlockDownloadManager {
 		self.next_height = self.next_connect_height;
 		self.in_flight.clear();
 		self.pending_blocks.clear();
+		self.pending_bytes = 0;
 
 		info!(
 			new_tip_height,

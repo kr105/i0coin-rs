@@ -34,6 +34,9 @@ const AUTH_LOCKOUT_THRESHOLD: u32 = 10;
 /// Duration of auth lockout in seconds
 const AUTH_LOCKOUT_DURATION_SECS: u64 = 60;
 
+/// Maximum number of requests in a JSON-RPC batch
+const MAX_BATCH_SIZE: usize = 100;
+
 /// Shared server state passed through axum extractors
 struct ServerState {
 	/// The RPC application state
@@ -97,8 +100,8 @@ async fn auth_middleware(State(state): State<Arc<ServerState>>, request: Request
 	let now = std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
 		.map_or(0, |d| d.as_secs());
-	let window_start = state.lockout_window_start.load(Ordering::Relaxed);
-	let failures = state.failed_auth_count.load(Ordering::Relaxed);
+	let window_start = state.lockout_window_start.load(Ordering::SeqCst);
+	let failures = state.failed_auth_count.load(Ordering::SeqCst);
 
 	if failures >= AUTH_LOCKOUT_THRESHOLD && now.saturating_sub(window_start) < AUTH_LOCKOUT_DURATION_SECS {
 		warn!("RPC auth locked out due to too many failed attempts");
@@ -114,10 +117,10 @@ async fn auth_middleware(State(state): State<Arc<ServerState>>, request: Request
 		Err(resp) => {
 			// Reset window if it expired
 			if now.saturating_sub(window_start) >= AUTH_LOCKOUT_DURATION_SECS {
-				state.lockout_window_start.store(now, Ordering::Relaxed);
-				state.failed_auth_count.store(1, Ordering::Relaxed);
+				state.lockout_window_start.store(now, Ordering::SeqCst);
+				state.failed_auth_count.store(1, Ordering::SeqCst);
 			} else {
-				state.failed_auth_count.fetch_add(1, Ordering::Relaxed);
+				state.failed_auth_count.fetch_add(1, Ordering::SeqCst);
 			}
 			tokio::time::sleep(std::time::Duration::from_millis(250)).await;
 			*resp
@@ -198,6 +201,14 @@ async fn handle_rpc(State(state): State<Arc<ServerState>>, body: String) -> Resp
 
 	// Batch support: JSON array -> array of responses
 	if let Value::Array(requests) = parsed {
+		if requests.len() > MAX_BATCH_SIZE {
+			return Json(json!({
+				"result": null,
+				"error": {"code": error::INVALID_REQUEST, "message": format!("batch too large: {} requests (max {MAX_BATCH_SIZE})", requests.len())},
+				"id": null,
+			}))
+			.into_response();
+		}
 		let mut responses = Vec::with_capacity(requests.len());
 		for req in &requests {
 			responses.push(dispatch_single(&state.rpc, state.commands, req).await);

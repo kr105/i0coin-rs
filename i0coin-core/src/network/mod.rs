@@ -140,7 +140,8 @@ impl NetworkAddress {
 		// Slicing and try_into below are safe: length == 26 is checked above
 		#[allow(clippy::indexing_slicing)]
 		let services = ServiceMask::from_bits_truncate(u64::from_le_bytes(
-			<[u8; 8]>::try_from(&bytes[0..8]).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "services slice"))?,
+			<[u8; 8]>::try_from(&bytes[0..8])
+				.map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "services slice"))?,
 		));
 
 		#[allow(clippy::indexing_slicing)]
@@ -150,7 +151,8 @@ impl NetworkAddress {
 
 		#[allow(clippy::indexing_slicing)]
 		let port = u16::from_be_bytes(
-			<[u8; 2]>::try_from(&bytes[24..26]).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "port slice"))?,
+			<[u8; 2]>::try_from(&bytes[24..26])
+				.map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "port slice"))?,
 		);
 
 		Ok(Self {

@@ -102,6 +102,7 @@ fn make_v2_block_with_spend(
 	spend_prev_txid: Hash256,
 ) -> Block {
 	let coinbase = v2_coinbase(height, TAIL_EMISSION);
+	// Output slightly less than input to cover 3D fee burn (bandwidth component)
 	let spend_tx = Transaction::v2(
 		vec![TxIn {
 			prev_output: OutPoint {
@@ -112,7 +113,7 @@ fn make_v2_block_with_spend(
 			sequence: 0xFFFF_FFFF,
 		}],
 		vec![TxOut {
-			value: TAIL_EMISSION - 1,
+			value: TAIL_EMISSION - 10_000,
 			output_type: 0,
 			script_pubkey: vec![0x51],
 		}],

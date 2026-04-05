@@ -10,7 +10,7 @@ use super::rules::ScriptRules;
 use super::schnorr::{check_schnorr_pubkey_encoding, check_schnorr_signature_encoding, verify_schnorr};
 use super::signature::{
 	check_data_low_s, check_data_signature_encoding, check_low_s, check_pubkey_encoding, check_signature_encoding,
-	find_and_delete, signature_hash, verify_ecdsa,
+	find_and_delete, signature_hash, verify_ecdsa, verify_ecdsa_data,
 };
 use crate::types::hash::Hash256;
 use crate::types::transaction::{
@@ -1282,11 +1282,7 @@ impl<'a, R: ScriptRules> Engine<'a, R> {
 				if R::LOW_S {
 					check_data_low_s(&sig)?;
 				}
-				// verify_ecdsa expects DER + hashtype byte at end (strips it).
-				// Append dummy 0x00 to reuse existing verification logic
-				let mut sig_with_ht = sig;
-				sig_with_ht.push(0x00);
-				verify_ecdsa(&sig_with_ht, &pubkey, &msg_hash)
+				verify_ecdsa_data(&sig, &pubkey, &msg_hash)
 			}
 			OutputType::Schnorr => verify_schnorr(&sig, &pubkey, &msg_hash),
 		};

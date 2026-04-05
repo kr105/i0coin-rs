@@ -24,6 +24,10 @@ pub const MAX_BLOCKS_PER_GETDATA: usize = 16;
 /// to trigger equally large getdata responses
 pub const MAX_TX_GETDATA_PER_INV: usize = 1000;
 
+/// Maximum number of transactions to serve per getdata response.
+/// Limits bandwidth amplification from a single getdata request
+const MAX_TX_PER_GETDATA: usize = 1000;
+
 /// Handles an incoming inv message from a peer
 ///
 /// Processes block and transaction announcements. Unknown blocks trigger a
@@ -140,6 +144,7 @@ pub async fn handle_getdata(
 
 	let mut notfound_items: Vec<InvItem> = Vec::new();
 	let mut blocks_served: usize = 0;
+	let mut tx_served: usize = 0;
 
 	// Resolve shared resources once before the loop
 	let block_store = node_manager.block_store();
@@ -178,6 +183,10 @@ pub async fn handle_getdata(
 				}
 			}
 			InvType::Tx => {
+				if tx_served >= MAX_TX_PER_GETDATA {
+					notfound_items.push(item.clone());
+					continue;
+				}
 				if let Some(ref mempool_arc) = mempool {
 					let mp = mempool_arc.read().await;
 					if let Some(entry) = mp.get(&item.hash) {
@@ -186,6 +195,8 @@ pub async fn handle_getdata(
 						if let Err(e) = tcp_writer.send_message("tx", &tx_bytes).await {
 							warn!(peer = %address, hash = %item.hash, error = %e, "failed to send tx");
 							notfound_items.push(item.clone());
+						} else {
+							tx_served = tx_served.saturating_add(1);
 						}
 					} else {
 						drop(mp);

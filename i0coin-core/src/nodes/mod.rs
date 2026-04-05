@@ -144,9 +144,17 @@ pub const BAN_DURATION_SECS: u64 = 24 * 60 * 60;
 /// How long a connection can sit idle before being dropped (2x `PING_INTERVAL`)
 const IDLE_TIMEOUT: Duration = Duration::from_secs(360);
 
+/// Maximum outgoing connections to the same /16 IPv4 subnet (or /32 IPv6).
+/// Prevents eclipse attacks where a single operator fills outgoing slots
+const MAX_OUTGOING_PER_SUBNET: usize = 2;
+
 /// Maximum getheaders/getblocks requests per peer per minute.
 /// Prevents a peer from forcing expensive chain traversal repeatedly
 pub const MAX_GETHEADERS_PER_MINUTE: u32 = 30;
+
+/// Maximum getheaders/getblocks requests across all peers per second.
+/// Prevents CPU amplification from Sybil connections flooding header lookups
+const GLOBAL_GETHEADERS_PER_SECOND: u32 = 100;
 
 /// Sender half of the block forwarding channel
 type BlockSender = tokio::sync::mpsc::Sender<(Hash256, Vec<u8>)>;
@@ -180,6 +188,21 @@ impl fmt::Display for BanReason {
 /// All ban reasons share the same duration (`BAN_DURATION_SECS`)
 pub const fn ban_expires_at(created: u64) -> u64 {
 	created.saturating_add(BAN_DURATION_SECS)
+}
+
+/// Returns the /16 subnet key for outgoing connection diversity.
+/// IPv4: first 2 octets (/16). IPv6: first 4 octets (/32)
+const fn outgoing_subnet_key(ip: &IpAddr) -> [u8; 4] {
+	match ip {
+		IpAddr::V4(v4) => {
+			let o = v4.octets();
+			[o[0], o[1], 0, 0]
+		}
+		IpAddr::V6(v6) => {
+			let o = v6.octets();
+			[o[0], o[1], o[2], o[3]]
+		}
+	}
 }
 
 /// Returns the ban key for an IP address.
@@ -616,6 +639,9 @@ pub struct NodeManager {
 	/// Startup loading status message displayed by the TUI.
 	/// Empty string means loading is complete
 	loading_status: parking_lot::Mutex<String>,
+
+	/// Global getheaders rate limiter (window_start, count_in_window)
+	global_getheaders: parking_lot::Mutex<(Instant, u32)>,
 }
 
 impl NodeManager {
@@ -665,6 +691,7 @@ impl NodeManager {
 			last_block_tx_count: AtomicU32::new(0),
 			wallet_sender: parking_lot::Mutex::new(None),
 			loading_status: parking_lot::Mutex::new(String::new()),
+			global_getheaders: parking_lot::Mutex::new((Instant::now(), 0)),
 		}
 	}
 
@@ -765,8 +792,30 @@ impl NodeManager {
 	/// Inserts a new node into the manager if it doesn't already exist
 	///
 	/// For occupied entries that are Disconnected or Dead, silently updates port
-	/// and connection type. Returns true only if a new entry was inserted
+	/// and connection type. Enforces /16 subnet diversity for outgoing
+	/// connections. Returns true only if a new entry was inserted
 	pub fn insert(&self, address: IpAddr, port: u16, connection_type: ConnectionType) -> bool {
+		// Enforce subnet diversity for outgoing connections
+		if connection_type == ConnectionType::Outgoing {
+			let subnet = outgoing_subnet_key(&address);
+			let count = self
+				.nodes
+				.iter()
+				.filter(|entry| {
+					entry.value().connection_type == ConnectionType::Outgoing
+						&& !matches!(entry.value().state, NodeState::Dead)
+						&& outgoing_subnet_key(entry.key()) == subnet
+				})
+				.count();
+			if count >= MAX_OUTGOING_PER_SUBNET {
+				debug!(
+					peer = %address,
+					subnet = ?subnet,
+					"outgoing subnet diversity limit reached, skipping"
+				);
+				return false;
+			}
+		}
 		self.try_insert_or_reactivate(address, port, connection_type, false)
 	}
 
@@ -876,7 +925,8 @@ impl NodeManager {
 	}
 
 	/// Checks and increments the getheaders/getblocks rate limiter for a peer.
-	/// Returns true if the request should be processed, false if rate limited
+	/// Returns true if the request should be processed, false if rate limited.
+	/// Enforces both a per-peer limit and a global limit across all peers
 	pub fn check_getheaders_rate(&self, address: &IpAddr) -> bool {
 		let Some(mut node) = self.nodes.get_mut(address) else {
 			return false;
@@ -890,14 +940,26 @@ impl NodeManager {
 		if window_expired {
 			node.getheaders_window_start = Some(now);
 			node.getheaders_count = 1;
-			return true;
-		}
-
-		if node.getheaders_count >= MAX_GETHEADERS_PER_MINUTE {
+		} else if node.getheaders_count >= MAX_GETHEADERS_PER_MINUTE {
 			return false;
+		} else {
+			node.getheaders_count = node.getheaders_count.saturating_add(1);
 		}
 
-		node.getheaders_count = node.getheaders_count.saturating_add(1);
+		// Drop the per-peer lock before acquiring the global lock
+		drop(node);
+
+		// Global rate limit across all peers
+		let mut global = self.global_getheaders.lock();
+		if now.duration_since(global.0) >= Duration::from_secs(1) {
+			global.0 = now;
+			global.1 = 1;
+		} else if global.1 >= GLOBAL_GETHEADERS_PER_SECOND {
+			return false;
+		} else {
+			global.1 = global.1.saturating_add(1);
+		}
+
 		true
 	}
 

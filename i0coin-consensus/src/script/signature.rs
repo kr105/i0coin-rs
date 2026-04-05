@@ -655,6 +655,29 @@ pub fn verify_ecdsa(sig: &[u8], pubkey: &[u8], sighash: &Hash256) -> bool {
 	verifying_key.verify_prehash(sighash.as_bytes(), &signature).is_ok()
 }
 
+/// Verifies an ECDSA signature for a data message (no hashtype byte)
+///
+/// Unlike [`verify_ecdsa`], the signature is pure DER with no trailing
+/// hashtype byte to strip. Used by `OP_CHECKDATASIG` where the message
+/// is application data rather than a sighash
+pub fn verify_ecdsa_data(sig: &[u8], pubkey: &[u8], msg_hash: &Hash256) -> bool {
+	if sig.is_empty() {
+		return false;
+	}
+
+	let Some(signature) = parse_der_lenient(sig) else {
+		return false;
+	};
+
+	let signature = signature.normalize_s().unwrap_or(signature);
+
+	let Ok(verifying_key) = VerifyingKey::from_sec1_bytes(pubkey) else {
+		return false;
+	};
+
+	verifying_key.verify_prehash(msg_hash.as_bytes(), &signature).is_ok()
+}
+
 /// Parses a DER-encoded ECDSA signature leniently
 ///
 /// k256's `Signature::from_der()` enforces strict BIP66-level DER validation,
