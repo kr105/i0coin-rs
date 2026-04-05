@@ -21,6 +21,7 @@ use tracing::{debug, info, trace, warn};
 
 use crate::{
 	nodes::{NodeManager, NodeState, node_connection_loop},
+	types::block::V2_HEADER_SIZE,
 	utils::ipv4_to_mapped_ipv6,
 };
 
@@ -33,6 +34,13 @@ pub mod message_headers;
 pub mod message_headers_v2;
 pub mod message_inv;
 pub mod message_version;
+
+const fn max_headers2_payload_size() -> usize {
+	#[allow(clippy::cast_possible_truncation)]
+	let count_prefix = i0coin_consensus::codec::varint_size(message_headers_v2::MAX_HEADERS_V2_PER_MSG as u64) as usize;
+
+	count_prefix + message_headers_v2::MAX_HEADERS_V2_PER_MSG * V2_HEADER_SIZE
+}
 
 /// Absolute ceiling for any network message (8MB, fits largest V2 block)
 pub const MAX_MESSAGE_SIZE: usize = 8_000_000;
@@ -55,9 +63,13 @@ const NET_MAGIC: [u8; 4] = [0xF1, 0xB2, 0xB3, 0xD4];
 /// other messages use much smaller limits to prevent memory exhaustion
 pub fn max_payload_size(command: &str) -> usize {
 	match command {
-		"block" => 8_000_000,                // V2 max block size
-		"headers" | "headers2" => 4_000_000, // ~2000 headers with AuxPoW
-		"tx" => 1_000_000,                   // single transaction
+		"block" => 8_000_000, // V2 max block size
+		// Legacy headers may include large AuxPoW blobs restored from blocks.
+		// Some real peers send valid batches slightly above 4 MB, so allow the
+		// full message ceiling here and let the 2000-header parser bound the rest.
+		"headers" => 8_000_000,
+		"headers2" => max_headers2_payload_size(),
+		"tx" => 1_000_000, // single transaction
 		"getdata" | "inv" | "notfound" => 2_000_000,
 		"addr" => 30_018, // 1000 entries * 30 bytes + overhead
 		_ => 256_000,     // conservative default for other messages

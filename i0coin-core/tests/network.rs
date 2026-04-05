@@ -108,6 +108,22 @@ fn from_bytes_rejects_oversized_declared_length() {
 }
 
 #[test]
+fn from_bytes_accepts_valid_headers_payload_above_old_4mb_limit() {
+	let declared_len = 4_197_109u32;
+	let mut bytes = Vec::with_capacity(24);
+	bytes.extend_from_slice(&[0xF1, 0xB2, 0xB3, 0xD4]);
+	bytes.extend_from_slice(b"headers\0\0\0\0\0");
+	bytes.extend_from_slice(&declared_len.to_le_bytes());
+	bytes.extend_from_slice(&[0u8; 4]);
+
+	let err = Message::from_bytes(&bytes).unwrap_err();
+	assert!(
+		matches!(err, MessageParseError::Incomplete),
+		"headers payload lengths above 4 MB but below 8 MB should remain parseable"
+	);
+}
+
+#[test]
 fn process_incoming_data_detects_corrupt_magic() {
 	let mut queue = NetworkQueue::new();
 	let bad_data = vec![

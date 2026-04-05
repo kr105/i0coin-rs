@@ -15,6 +15,8 @@ use std::sync::Arc;
 use i0coin_core::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin_core::dns::{MAX_ADDRS_PER_SEED, MAX_PER_SUBNET, subnet_key};
 use i0coin_core::network::{MAX_MESSAGE_SIZE, Message, max_payload_size};
+use i0coin_core::network::message_headers_v2::MAX_HEADERS_V2_PER_MSG;
+use i0coin_core::types::block::V2_HEADER_SIZE;
 use i0coin_core::nodes::handler_inv::MAX_TX_GETDATA_PER_INV;
 use i0coin_core::nodes::{
 	ConnectionType, MAX_GETHEADERS_PER_MINUTE, MIN_EXTERNAL_IP_VOTES, NodeManager, NodeState, ban_key,
@@ -238,9 +240,12 @@ fn max_message_size_is_8mb() {
 
 #[test]
 fn per_command_limits_are_set() {
+	let expected_headers2_limit =
+		i0coin_consensus::codec::varint_size(MAX_HEADERS_V2_PER_MSG as u64) as usize
+			+ MAX_HEADERS_V2_PER_MSG * V2_HEADER_SIZE;
 	assert_eq!(max_payload_size("block"), 8_000_000);
-	assert_eq!(max_payload_size("headers"), 4_000_000);
-	assert_eq!(max_payload_size("headers2"), 4_000_000);
+	assert_eq!(max_payload_size("headers"), 8_000_000);
+	assert_eq!(max_payload_size("headers2"), expected_headers2_limit);
 	assert_eq!(max_payload_size("tx"), 1_000_000);
 	assert_eq!(max_payload_size("inv"), 2_000_000);
 	assert_eq!(max_payload_size("getdata"), 2_000_000);
