@@ -319,7 +319,7 @@ async fn listtransactions_rejects_oversized_skip() {
 	let client = Client::new();
 
 	// MAX_LIST_SKIP = 100_000, try 100_001
-	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "listtransactions", "params": ["*", 10, 100001]});
+	let req = json!({"jsonrpc": "1.0", "id": 1, "method": "listtransactions", "params": ["*", 10, 100_001]});
 	let resp: Value = rpc_request_raw(&client, addr, &req).await.json().await.unwrap();
 
 	assert!(resp["error"].is_object(), "skip > 100000 should return an error");

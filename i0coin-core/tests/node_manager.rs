@@ -253,6 +253,7 @@ async fn probe_reachability_succeeds_against_local_listener() {
 
 	// Inject votes directly since record_external_ip_vote rejects non-routable IPs
 	let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+	#[allow(clippy::cast_possible_truncation)] // MIN_EXTERNAL_IP_VOTES is 10, always fits in u32
 	nm.external_ip_votes.insert(loopback, MIN_EXTERNAL_IP_VOTES as u32);
 	nm.listen_port = bound_port;
 
@@ -274,6 +275,7 @@ async fn probe_reachability_fails_when_nothing_listening() {
 	drop(listener);
 
 	let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+	#[allow(clippy::cast_possible_truncation)] // MIN_EXTERNAL_IP_VOTES is 10, always fits in u32
 	nm.external_ip_votes.insert(loopback, MIN_EXTERNAL_IP_VOTES as u32);
 	nm.listen_port = dead_port;
 
@@ -293,6 +295,7 @@ async fn probe_reachability_resets_after_failure() {
 	let port = listener.local_addr().unwrap().port();
 
 	let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+	#[allow(clippy::cast_possible_truncation)] // MIN_EXTERNAL_IP_VOTES is 10, always fits in u32
 	nm.external_ip_votes.insert(loopback, MIN_EXTERNAL_IP_VOTES as u32);
 	nm.listen_port = port;
 

@@ -108,7 +108,7 @@ fn make_v2_block(height: u32, prev_hash: Hash256, utxo_commitment: Hash256, hist
 }
 
 /// Fee headroom for test spending transactions. Must cover the 3D burn
-/// (bandwidth * base_fee) for the serialized tx size at genesis base fees
+/// (bandwidth * `base_fee`) for the serialized tx size at genesis base fees
 const TEST_FEE: i64 = 10_000;
 
 /// Build a V2 block with a spending transaction that has custom locktime and sequence

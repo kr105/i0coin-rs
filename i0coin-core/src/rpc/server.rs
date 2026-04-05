@@ -37,7 +37,7 @@ const AUTH_LOCKOUT_THRESHOLD: u32 = 10;
 const AUTH_LOCKOUT_DURATION_SECS: u64 = 60;
 
 /// Maximum number of requests in a JSON-RPC batch
-const MAX_BATCH_SIZE: usize = 100;
+pub const MAX_BATCH_SIZE: usize = 100;
 
 /// Failed auth window tracked per source IP
 struct AuthFailureWindow {

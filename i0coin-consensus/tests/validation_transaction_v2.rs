@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! V2 check_transaction validation tests
+//! V2 `check_transaction` validation tests
 
 // Tests use unwrap/indexing for brevity since panics are the intended failure mode
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]

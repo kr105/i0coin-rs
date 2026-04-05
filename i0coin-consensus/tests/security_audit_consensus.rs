@@ -55,7 +55,7 @@ fn v2_coinbase_at_sanity_cap_boundary_passes() {
 // L-6: V1 block rejects V2 transactions, V2 block rejects V1 transactions
 // ---------------------------------------------------------------------------
 
-fn make_fork_block_rules() -> ForkAwareBlockRules {
+const fn make_fork_block_rules() -> ForkAwareBlockRules {
 	ForkAwareBlockRules {
 		v1: V1BlockRules,
 		v2: V2BlockRules,
@@ -125,7 +125,7 @@ fn hash_from_network_payload_v1_version2_not_misidentified() {
 	let header_bytes = header.to_bytes();
 
 	// Pad to > V2_HEADER_SIZE to trigger the old heuristic
-	let mut payload = header_bytes.clone();
+	let mut payload = header_bytes;
 	payload.resize(V2_HEADER_SIZE + 100, 0xAA); // non-zero padding means reserved won't be zero
 
 	let (parsed_header, hash) = BlockHeader::hash_from_network_payload(&payload).unwrap();

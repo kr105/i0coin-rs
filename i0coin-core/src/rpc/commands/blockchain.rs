@@ -1118,6 +1118,7 @@ fn auxpow_to_json(auxpow: &AuxPow) -> Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::expect_used, clippy::unwrap_used)] // test code
 mod tests {
 	use std::sync::Arc;
 
@@ -1138,6 +1139,7 @@ mod tests {
 	use crate::types::hash::Hash256;
 	use crate::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
+	#[allow(clippy::cast_possible_truncation)] // height bytes are masked by the range checks above
 	fn v2_coinbase(height: u32, value: i64) -> Transaction {
 		let mut script_sig = Vec::new();
 		if height == 0 {
@@ -1263,6 +1265,7 @@ mod tests {
 				.block_rules
 				.compute_median_time_past(&*headers, tip_height)
 				.expect("mtp");
+			drop(headers);
 			(tip_hash, height, bits, mtp.saturating_add(1))
 		};
 

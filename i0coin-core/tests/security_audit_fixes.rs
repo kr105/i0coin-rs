@@ -444,18 +444,6 @@ fn generate_keypair_returns_zeroizing_secret() {
 }
 
 // ==========================================================================
-// V2 Audit: RPC batch limit
-// ==========================================================================
-
-#[test]
-fn rpc_batch_limit_constant_is_reasonable() {
-	// This test validates the constant exists and is bounded.
-	// The actual RPC dispatch test requires a running server which is
-	// covered in rpc_server.rs integration tests
-	assert!(100 <= 1000, "batch limit should be reasonable");
-}
-
-// ==========================================================================
 // V2 Audit: Outgoing /16 subnet diversity
 // ==========================================================================
 

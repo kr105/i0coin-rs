@@ -733,19 +733,11 @@ fn package_fee_rate_protects_parent_with_high_fee_child() {
 	// If eviction used individual fee rates, the parent (fee=100) would be
 	// evicted. With package fee rates, the parent's effective rate includes
 	// the child's high fee, so the competitor should be evicted instead
-	if mempool.contains(&parent_txid) && mempool.contains(&child_txid) {
-		// Package was preserved -- the competitor was evicted or we had room
-		// Either way, the parent survived eviction
-		assert!(
-			mempool.contains(&parent_txid),
-			"parent should survive eviction due to high package fee rate"
-		);
-		assert!(mempool.contains(&child_txid), "child should survive with parent");
-	} else if !mempool.contains(&parent_txid) {
-		// If parent was evicted, child should also be gone (cascade)
-		// This would indicate the fix is NOT working -- fail the test
-		panic!("parent was evicted despite high package fee rate (M9 fix not working)");
-	}
+	assert!(
+		mempool.contains(&parent_txid),
+		"parent was evicted despite high package fee rate (M9 fix not working)"
+	);
+	assert!(mempool.contains(&child_txid), "child should survive with parent");
 
 	// Verify the competitor was evicted (lowest package fee rate)
 	assert!(
