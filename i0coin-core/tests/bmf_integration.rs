@@ -130,17 +130,18 @@ fn block_hash(block: &Block) -> Hash256 {
 }
 
 /// Opens a temporary V2 chainstate with `fork_height` = `TEST_FORK_HEIGHT`
-fn open_v2_chainstate() -> (tempfile::TempDir, ChainState) {
+fn open_v2_chainstate() -> (tempfile::TempDir, ChainState, Hash256) {
 	let dir = tempfile::tempdir().unwrap();
 	let mut profile = ConsensusProfile::v2();
 	profile.fork_height = TEST_FORK_HEIGHT;
 	let cs = ChainState::open(dir.path(), u32::MAX, Arc::new(profile)).unwrap();
-	(dir, cs)
+	let genesis_tip = cs.tip();
+	(dir, cs, genesis_tip)
 }
 
 /// Connects N coinbase-only V2 blocks with correct `utxo_commitment` and `history_root`
-fn connect_chain(cs: &ChainState, count: u32) -> (Hash256, u32) {
-	let mut prev = Hash256::ZERO;
+fn connect_chain(cs: &ChainState, count: u32, genesis_tip: Hash256) -> (Hash256, u32) {
+	let mut prev = genesis_tip;
 	for h in 1..=count {
 		let commitment = cs.utxo_commitment().unwrap();
 		let history = cs.history_root().unwrap();
@@ -158,15 +159,15 @@ fn connect_chain(cs: &ChainState, count: u32) -> (Hash256, u32) {
 
 #[test]
 fn empty_history_root_is_zero() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, _genesis_tip) = open_v2_chainstate();
 	assert_eq!(cs.history_root().unwrap(), Hash256::ZERO);
 }
 
 #[test]
 fn first_block_accepted_with_zero_root() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
-	let block = make_v2_block(1, Hash256::ZERO, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
+	let block = make_v2_block(1, genesis_tip, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
 	let hash = block_hash(&block);
 	cs.connect_block(&block, 1, &hash).unwrap();
 
@@ -175,10 +176,10 @@ fn first_block_accepted_with_zero_root() {
 
 #[test]
 fn first_block_rejected_with_wrong_root() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	let wrong_root = Hash256::from_bytes([0xFF; 32]);
-	let block = make_v2_block(1, Hash256::ZERO, empty_commitment(), wrong_root, TAIL_EMISSION);
+	let block = make_v2_block(1, genesis_tip, empty_commitment(), wrong_root, TAIL_EMISSION);
 	let hash = block_hash(&block);
 	let result = cs.connect_block(&block, 1, &hash);
 
@@ -192,10 +193,10 @@ fn first_block_rejected_with_wrong_root() {
 
 #[test]
 fn second_block_commits_to_first_header() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1: history root must be ZERO (no prior headers)
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
+	let block1 = make_v2_block(1, genesis_tip, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 
@@ -223,10 +224,10 @@ fn second_block_commits_to_first_header() {
 
 #[test]
 fn stale_history_root_rejected() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
+	let block1 = make_v2_block(1, genesis_tip, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 
@@ -244,18 +245,18 @@ fn stale_history_root_rejected() {
 
 #[test]
 fn chain_of_ten_blocks() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (tip, height) = connect_chain(&cs, 10);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (tip, height) = connect_chain(&cs, 10, genesis_tip);
 	assert_eq!(height, 10);
 	assert_eq!(cs.tip(), tip);
 }
 
 #[test]
 fn disconnect_reverts_history_root() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
+	let block1 = make_v2_block(1, genesis_tip, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 	let root_after_1 = cs.history_root().unwrap();
@@ -280,10 +281,10 @@ fn disconnect_reverts_history_root() {
 
 #[test]
 fn disconnect_to_empty() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
+	let block1 = make_v2_block(1, genesis_tip, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
 	let hash1 = block_hash(&block1);
 	cs.connect_block(&block1, 1, &hash1).unwrap();
 
@@ -299,10 +300,10 @@ fn disconnect_to_empty() {
 
 #[test]
 fn deterministic_across_instances() {
-	let (_dir1, cs1) = open_v2_chainstate();
-	let (_dir2, cs2) = open_v2_chainstate();
+	let (_dir1, cs1, genesis_tip) = open_v2_chainstate();
+	let (_dir2, cs2, _) = open_v2_chainstate();
 
-	let block1 = make_v2_block(1, Hash256::ZERO, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
+	let block1 = make_v2_block(1, genesis_tip, empty_commitment(), Hash256::ZERO, TAIL_EMISSION);
 	let hash1 = block_hash(&block1);
 	cs1.connect_block(&block1, 1, &hash1).unwrap();
 	cs2.connect_block(&block1, 1, &hash1).unwrap();

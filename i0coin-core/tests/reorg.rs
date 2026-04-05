@@ -26,8 +26,10 @@ use i0coin_core::types::block::{Block, BlockHeader};
 use i0coin_core::types::hash::{Hash256, double_sha256};
 use i0coin_core::types::transaction::{OutPoint, Transaction, TxIn, TxOut};
 
-/// Test genesis block header (not real i0coin genesis, just for test isolation)
-const GENESIS_HEADER: BlockHeader = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 1_313_457_620, 0x1d00_ffff, 42);
+/// Returns the real genesis block header so the chainstate tip matches
+fn genesis_header() -> BlockHeader {
+	i0coin_core::consensus::params::genesis_block().header
+}
 
 /// Shared constants for test block headers. All helpers must use
 /// identical values so that header hashes match between `make_block`
@@ -156,7 +158,7 @@ impl ReorgTestCtx {
 		let profile = Arc::new(ConsensusProfile::v1());
 		let chainstate = Arc::new(ChainState::open(dir.path(), u32::MAX, Arc::clone(&profile)).unwrap());
 		let block_store = Arc::new(BlockStore::open(dir.path()).unwrap());
-		let headers = HeaderStore::new(GENESIS_HEADER, ConsensusParams::testing(), Arc::clone(&profile));
+		let headers = HeaderStore::new(genesis_header(), ConsensusParams::testing(), Arc::clone(&profile));
 		let mempool = Mempool::new(profile);
 		Self {
 			chainstate,
@@ -242,7 +244,7 @@ impl ReorgTestCtx {
 #[test]
 fn activate_best_chain_already_best() {
 	let mut ctx = ReorgTestCtx::new();
-	let genesis_hash = GENESIS_HEADER.block_hash();
+	let genesis_hash = genesis_header().block_hash();
 
 	// Build a 3-block chain (active)
 	let (h1, _) = ctx.connect_block(genesis_hash, 1, 100);
@@ -265,7 +267,7 @@ fn activate_best_chain_already_best() {
 #[test]
 fn activate_best_chain_reorganizes_to_longer_fork() {
 	let mut ctx = ReorgTestCtx::new();
-	let genesis_hash = GENESIS_HEADER.block_hash();
+	let genesis_hash = genesis_header().block_hash();
 
 	// Build a 2-block active chain (heights 1-2)
 	let (h1, _) = ctx.connect_block(genesis_hash, 1, 100);
@@ -314,7 +316,7 @@ fn activate_best_chain_reorganizes_to_longer_fork() {
 #[test]
 fn activate_best_chain_need_blocks_when_fork_blocks_missing() {
 	let mut ctx = ReorgTestCtx::new();
-	let genesis_hash = GENESIS_HEADER.block_hash();
+	let genesis_hash = genesis_header().block_hash();
 
 	// Build a 2-block active chain
 	let (h1, _) = ctx.connect_block(genesis_hash, 1, 100);
@@ -353,7 +355,7 @@ fn activate_best_chain_need_blocks_when_fork_blocks_missing() {
 #[test]
 fn activate_best_chain_need_blocks_partial_availability() {
 	let mut ctx = ReorgTestCtx::new();
-	let genesis_hash = GENESIS_HEADER.block_hash();
+	let genesis_hash = genesis_header().block_hash();
 
 	// Build a 2-block active chain
 	let (h1, _) = ctx.connect_block(genesis_hash, 1, 100);
@@ -393,7 +395,7 @@ fn activate_best_chain_need_blocks_partial_availability() {
 #[test]
 fn activate_best_chain_rejects_deep_reorg() {
 	let mut ctx = ReorgTestCtx::new();
-	let genesis_hash = GENESIS_HEADER.block_hash();
+	let genesis_hash = genesis_header().block_hash();
 
 	// Build a 2-block active chain
 	let (h1, _) = ctx.connect_block(genesis_hash, 1, 100);
@@ -431,7 +433,7 @@ fn activate_best_chain_rejects_deep_reorg() {
 #[test]
 fn activate_best_chain_rolls_back_on_invalid_fork_block() {
 	let mut ctx = ReorgTestCtx::new();
-	let genesis_hash = GENESIS_HEADER.block_hash();
+	let genesis_hash = genesis_header().block_hash();
 
 	// Build a 2-block active chain
 	let (h1, _) = ctx.connect_block(genesis_hash, 1, 100);

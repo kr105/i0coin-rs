@@ -201,17 +201,18 @@ fn block_hash(block: &Block) -> Hash256 {
 	Hash256::from_bytes(*blake3::hash(&block.header.to_bytes()).as_bytes())
 }
 
-fn open_v2_chainstate() -> (tempfile::TempDir, ChainState) {
+fn open_v2_chainstate() -> (tempfile::TempDir, ChainState, Hash256) {
 	let dir = tempfile::tempdir().unwrap();
 	let mut profile = ConsensusProfile::v2();
 	profile.fork_height = TEST_FORK_HEIGHT;
 	let cs = ChainState::open(dir.path(), u32::MAX, Arc::new(profile)).unwrap();
-	(dir, cs)
+	let genesis_tip = cs.tip();
+	(dir, cs, genesis_tip)
 }
 
 /// Connect N coinbase-only blocks, returning (`last_hash`, `last_height`)
-fn connect_chain(cs: &ChainState, count: u32) -> (Hash256, u32) {
-	let mut prev = Hash256::ZERO;
+fn connect_chain(cs: &ChainState, count: u32, genesis_tip: Hash256) -> (Hash256, u32) {
+	let mut prev = genesis_tip;
 	for h in 1..=count {
 		let commitment = cs.utxo_commitment().unwrap();
 		let history = cs.history_root().unwrap();
@@ -229,9 +230,9 @@ fn connect_chain(cs: &ChainState, count: u32) -> (Hash256, u32) {
 
 #[test]
 fn locktime_zero_accepted_at_any_height() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 	// Build 101 blocks to mature a coinbase (block 1)
-	let (prev, _) = connect_chain(&cs, 101);
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -248,8 +249,8 @@ fn locktime_zero_accepted_at_any_height() {
 
 #[test]
 fn locktime_accepted_when_height_equals_locktime() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -266,8 +267,8 @@ fn locktime_accepted_when_height_equals_locktime() {
 
 #[test]
 fn locktime_rejected_when_height_less_than_locktime() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -287,8 +288,8 @@ fn locktime_rejected_when_height_less_than_locktime() {
 
 #[test]
 fn locktime_bypassed_when_all_sequences_max() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -309,8 +310,8 @@ fn locktime_bypassed_when_all_sequences_max() {
 
 #[test]
 fn sequence_lock_disabled_when_bit31_set() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -327,9 +328,9 @@ fn sequence_lock_disabled_when_bit31_set() {
 
 #[test]
 fn sequence_lock_passes_when_depth_sufficient() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 	// Coin created at height 1, we need 101 blocks maturity + enough depth
-	let (prev, _) = connect_chain(&cs, 101);
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -347,8 +348,8 @@ fn sequence_lock_passes_when_depth_sufficient() {
 
 #[test]
 fn sequence_lock_rejected_when_depth_insufficient() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -372,8 +373,8 @@ fn sequence_lock_rejected_when_depth_insufficient() {
 
 #[test]
 fn sequence_lock_rejected_when_reserved_bits_set() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -393,8 +394,8 @@ fn sequence_lock_rejected_when_reserved_bits_set() {
 
 #[test]
 fn sequence_lock_zero_passes() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -415,8 +416,8 @@ fn sequence_lock_zero_passes() {
 
 #[test]
 fn locktime_rejected_when_time_based() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let coinbase_txid = v2_coinbase(1, TAIL_EMISSION).txid();
@@ -528,9 +529,9 @@ fn make_v2_block_with_multi_input_spend(
 
 #[test]
 fn multi_input_mixed_sequence_one_disabled_one_locked() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 	// Build 101 blocks for coinbase maturity
-	let (prev, _) = connect_chain(&cs, 101);
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	// Two coinbases: height 1 and height 2
@@ -561,8 +562,8 @@ fn multi_input_mixed_sequence_one_disabled_one_locked() {
 
 #[test]
 fn multi_input_one_sequence_lock_fails() {
-	let (_dir, cs) = open_v2_chainstate();
-	let (prev, _) = connect_chain(&cs, 101);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let height = 102;
 
 	let outpoint_1 = OutPoint {

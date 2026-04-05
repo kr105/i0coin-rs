@@ -1219,7 +1219,7 @@ mod tests {
 		profile.fork_height = 1;
 		let profile = Arc::new(profile);
 		let params = ConsensusParams::testing();
-		let genesis = BlockHeader::v1(1, Hash256::ZERO, Hash256::ZERO, 0, 0x1d00_ffff, 0);
+		let genesis = crate::consensus::params::genesis_block().header;
 		let node_manager = Arc::new(NodeManager::new(genesis, params.clone(), Arc::clone(&profile)));
 		let mempool = Arc::new(tokio::sync::RwLock::new(Mempool::new(Arc::clone(&profile))));
 		let block_store = Arc::new(BlockStore::open(state_dir.path()).expect("block_store"));

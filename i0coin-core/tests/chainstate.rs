@@ -87,10 +87,11 @@ fn block_hash(block: &Block) -> Hash256 {
 	double_sha256(&block.header.to_bytes())
 }
 
-fn open_chainstate() -> (tempfile::TempDir, ChainState) {
+fn open_chainstate() -> (tempfile::TempDir, ChainState, Hash256) {
 	let dir = tempfile::tempdir().unwrap();
 	let cs = ChainState::open(dir.path(), u32::MAX, Arc::new(ConsensusProfile::v1())).unwrap();
-	(dir, cs)
+	let genesis_tip = cs.tip();
+	(dir, cs, genesis_tip)
 }
 
 /// Connects coinbase-only blocks from `from` through `to` (inclusive) to mature earlier coinbases
@@ -107,9 +108,9 @@ fn mature_coinbase(cs: &ChainState, prev: Hash256, from: u32, to: u32) -> Hash25
 
 #[test]
 fn connect_coinbase_only_block() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
-	let block = make_block(Hash256::ZERO, vec![make_coinbase(1, 48 * COIN)]);
+	let block = make_block(genesis_tip, vec![make_coinbase(1, 48 * COIN)]);
 	let hash = block_hash(&block);
 
 	cs.connect_block(&block, 1, &hash).unwrap();
@@ -118,12 +119,12 @@ fn connect_coinbase_only_block() {
 
 #[test]
 fn connect_and_spend() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
 	// Block 1: coinbase creates coins
 	let coinbase_1 = make_coinbase(1, 48 * COIN);
 	let coinbase_1_txid = coinbase_1.txid();
-	let block_1 = make_block(Hash256::ZERO, vec![coinbase_1]);
+	let block_1 = make_block(genesis_tip, vec![coinbase_1]);
 	let hash_1 = block_hash(&block_1);
 	cs.connect_block(&block_1, 1, &hash_1).unwrap();
 
@@ -147,12 +148,12 @@ fn connect_and_spend() {
 
 #[test]
 fn double_spend_rejected() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
 	// Block 1: coinbase
 	let coinbase = make_coinbase(1, 48 * COIN);
 	let coinbase_txid = coinbase.txid();
-	let block_1 = make_block(Hash256::ZERO, vec![coinbase]);
+	let block_1 = make_block(genesis_tip, vec![coinbase]);
 	let hash_1 = block_hash(&block_1);
 	cs.connect_block(&block_1, 1, &hash_1).unwrap();
 
@@ -183,12 +184,12 @@ fn double_spend_rejected() {
 
 #[test]
 fn coinbase_maturity_enforced() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
 	// Block 1: coinbase
 	let coinbase = make_coinbase(1, 48 * COIN);
 	let coinbase_txid = coinbase.txid();
-	let block_1 = make_block(Hash256::ZERO, vec![coinbase]);
+	let block_1 = make_block(genesis_tip, vec![coinbase]);
 	let hash_1 = block_hash(&block_1);
 	cs.connect_block(&block_1, 1, &hash_1).unwrap();
 
@@ -216,11 +217,11 @@ fn coinbase_maturity_enforced() {
 
 #[test]
 fn coinbase_overpay_rejected() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
 	let subsidy = get_block_subsidy(1);
 	// Coinbase claims more than subsidy when there are no fees
-	let block = make_block(Hash256::ZERO, vec![make_coinbase(1, subsidy + 1)]);
+	let block = make_block(genesis_tip, vec![make_coinbase(1, subsidy + 1)]);
 	let hash = block_hash(&block);
 
 	let result = cs.connect_block(&block, 1, &hash);
@@ -233,9 +234,9 @@ fn coinbase_overpay_rejected() {
 
 #[test]
 fn connect_blocks_rejects_non_connecting_prev_hash() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
-	let block_1 = make_block(Hash256::ZERO, vec![make_coinbase(1, 48 * COIN)]);
+	let block_1 = make_block(genesis_tip, vec![make_coinbase(1, 48 * COIN)]);
 	let hash_1 = block_hash(&block_1);
 	cs.connect_block(&block_1, 1, &hash_1).unwrap();
 
@@ -256,9 +257,9 @@ fn connect_blocks_rejects_non_connecting_prev_hash() {
 
 #[test]
 fn connect_blocks_rejects_supplied_hash_mismatch() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
-	let block_1 = make_block(Hash256::ZERO, vec![make_coinbase(1, 48 * COIN)]);
+	let block_1 = make_block(genesis_tip, vec![make_coinbase(1, 48 * COIN)]);
 	let hash_1 = block_hash(&block_1);
 	let wrong_hash = Hash256::from_bytes([0x99; 32]);
 
@@ -274,12 +275,12 @@ fn connect_blocks_rejects_supplied_hash_mismatch() {
 
 #[test]
 fn disconnect_restores_utxo() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
 	// Block 1: coinbase
 	let coinbase = make_coinbase(1, 48 * COIN);
 	let coinbase_txid = coinbase.txid();
-	let block_1 = make_block(Hash256::ZERO, vec![coinbase]);
+	let block_1 = make_block(genesis_tip, vec![coinbase]);
 	let hash_1 = block_hash(&block_1);
 	cs.connect_block(&block_1, 1, &hash_1).unwrap();
 
@@ -310,10 +311,10 @@ fn disconnect_restores_utxo() {
 
 #[test]
 fn missing_input_rejected() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
 	// Block 1: coinbase only
-	let block_1 = make_block(Hash256::ZERO, vec![make_coinbase(1, 48 * COIN)]);
+	let block_1 = make_block(genesis_tip, vec![make_coinbase(1, 48 * COIN)]);
 	let hash_1 = block_hash(&block_1);
 	cs.connect_block(&block_1, 1, &hash_1).unwrap();
 
@@ -336,12 +337,12 @@ fn missing_input_rejected() {
 
 #[test]
 fn output_exceeds_input_rejected() {
-	let (_dir, cs) = open_chainstate();
+	let (_dir, cs, genesis_tip) = open_chainstate();
 
 	// Block 1: coinbase
 	let coinbase = make_coinbase(1, 48 * COIN);
 	let coinbase_txid = coinbase.txid();
-	let block_1 = make_block(Hash256::ZERO, vec![coinbase]);
+	let block_1 = make_block(genesis_tip, vec![coinbase]);
 	let hash_1 = block_hash(&block_1);
 	cs.connect_block(&block_1, 1, &hash_1).unwrap();
 
@@ -363,5 +364,43 @@ fn output_exceeds_input_rejected() {
 	assert!(
 		result.unwrap_err().to_string().contains("exceed"),
 		"expected outputs exceed inputs error"
+	);
+}
+
+#[test]
+fn fresh_chainstate_tip_is_genesis_hash() {
+	let (_dir, cs, genesis_tip) = open_chainstate();
+
+	let genesis = i0coin_core::consensus::params::genesis_block();
+	let expected = genesis.header.block_hash();
+	assert_eq!(genesis_tip, expected, "fresh chainstate tip must be the genesis block hash");
+	assert_eq!(cs.tip_height(), 0);
+}
+
+#[test]
+fn block_1_connects_to_genesis_tip() {
+	let (_dir, cs, genesis_tip) = open_chainstate();
+
+	// Block 1 must use the real genesis hash as prev_hash, not Hash256::ZERO
+	let block = make_block(genesis_tip, vec![make_coinbase(1, 48 * COIN)]);
+	let hash = block_hash(&block);
+	cs.connect_block(&block, 1, &hash).unwrap();
+	assert_eq!(cs.tip(), hash);
+	assert_eq!(cs.tip_height(), 1);
+}
+
+#[test]
+fn block_1_with_zero_prev_hash_rejected() {
+	let (_dir, cs, _genesis_tip) = open_chainstate();
+
+	// Using Hash256::ZERO as prev_hash for block 1 must fail because the
+	// chainstate tip is the genesis hash, not zero
+	let block = make_block(Hash256::ZERO, vec![make_coinbase(1, 48 * COIN)]);
+	let hash = block_hash(&block);
+	let result = cs.connect_block(&block, 1, &hash);
+	assert!(result.is_err());
+	assert!(
+		result.unwrap_err().to_string().contains("does not connect to expected prev_hash"),
+		"block 1 with zero prev_hash must be rejected"
 	);
 }

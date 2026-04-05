@@ -130,12 +130,13 @@ fn block_hash(block: &Block) -> Hash256 {
 	Hash256::from_bytes(*blake3::hash(&block.header.to_bytes()).as_bytes())
 }
 
-fn open_v2_chainstate() -> (tempfile::TempDir, ChainState) {
+fn open_v2_chainstate() -> (tempfile::TempDir, ChainState, Hash256) {
 	let dir = tempfile::tempdir().unwrap();
 	let mut profile = ConsensusProfile::v2();
 	profile.fork_height = TEST_FORK_HEIGHT;
 	let cs = ChainState::open(dir.path(), u32::MAX, Arc::new(profile)).unwrap();
-	(dir, cs)
+	let genesis_tip = cs.tip();
+	(dir, cs, genesis_tip)
 }
 
 // ---------------------------------------------------------------------------
@@ -144,18 +145,18 @@ fn open_v2_chainstate() -> (tempfile::TempDir, ChainState) {
 
 #[test]
 fn empty_utxo_set_has_deterministic_commitment() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, _genesis_tip) = open_v2_chainstate();
 	assert_eq!(cs.utxo_commitment().unwrap(), empty_commitment());
 }
 
 #[test]
 fn first_block_with_correct_commitment_accepted() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// First block: UTXO set is empty, commitment should be MuHash identity
 	let block = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs.history_root().unwrap(),
 		TAIL_EMISSION,
@@ -168,11 +169,11 @@ fn first_block_with_correct_commitment_accepted() {
 
 #[test]
 fn first_block_with_wrong_commitment_rejected() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Use a non-zero commitment for an empty UTXO set
 	let wrong = Hash256::from_bytes([0xFF; 32]);
-	let block = make_v2_block(1, Hash256::ZERO, wrong, cs.history_root().unwrap(), TAIL_EMISSION);
+	let block = make_v2_block(1, genesis_tip, wrong, cs.history_root().unwrap(), TAIL_EMISSION);
 	let hash = block_hash(&block);
 	let result = cs.connect_block(&block, 1, &hash);
 
@@ -186,12 +187,12 @@ fn first_block_with_wrong_commitment_rejected() {
 
 #[test]
 fn second_block_commits_to_first_blocks_outputs() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1: empty UTXO set -> MuHash identity commitment
 	let block1 = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs.history_root().unwrap(),
 		TAIL_EMISSION,
@@ -217,12 +218,12 @@ fn second_block_commits_to_first_blocks_outputs() {
 
 #[test]
 fn second_block_with_stale_commitment_rejected() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1
 	let block1 = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs.history_root().unwrap(),
 		TAIL_EMISSION,
@@ -242,12 +243,12 @@ fn second_block_with_stale_commitment_rejected() {
 #[test]
 fn commitment_is_deterministic_across_instances() {
 	// Two independent chainstates processing the same blocks produce the same commitment
-	let (_dir1, cs1) = open_v2_chainstate();
-	let (_dir2, cs2) = open_v2_chainstate();
+	let (_dir1, cs1, genesis_tip) = open_v2_chainstate();
+	let (_dir2, cs2, _) = open_v2_chainstate();
 
 	let block1 = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs1.history_root().unwrap(),
 		TAIL_EMISSION,
@@ -261,12 +262,12 @@ fn commitment_is_deterministic_across_instances() {
 
 #[test]
 fn chain_of_three_blocks() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1
 	let block1 = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs.history_root().unwrap(),
 		TAIL_EMISSION,
@@ -295,8 +296,8 @@ fn chain_of_three_blocks() {
 // ---------------------------------------------------------------------------
 
 /// Connects N coinbase-only V2 blocks, returning the final (hash, height)
-fn connect_chain(cs: &ChainState, count: u32) -> (Hash256, u32) {
-	let mut prev = Hash256::ZERO;
+fn connect_chain(cs: &ChainState, count: u32, genesis_tip: Hash256) -> (Hash256, u32) {
+	let mut prev = genesis_tip;
 	for h in 1..=count {
 		let commitment = cs.utxo_commitment().unwrap();
 		let history = cs.history_root().unwrap();
@@ -481,16 +482,16 @@ fn make_v2_block_with_op_return(
 
 #[test]
 fn spending_changes_commitment() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Build 101 blocks to mature the first coinbase
-	let (prev, _) = connect_chain(&cs, 101);
+	let (prev, _) = connect_chain(&cs, 101, genesis_tip);
 	let commitment_before_spend = cs.utxo_commitment().unwrap();
 
 	// Spend block 1's coinbase output
 	let spend_txid = {
 		let block1_commitment = empty_commitment(); // block 1 had empty UTXO set
-		let block1 = make_v2_block(1, Hash256::ZERO, block1_commitment, Hash256::ZERO, TAIL_EMISSION);
+		let block1 = make_v2_block(1, genesis_tip, block1_commitment, Hash256::ZERO, TAIL_EMISSION);
 		block1.transactions[0].txid()
 	};
 
@@ -520,12 +521,12 @@ fn spending_changes_commitment() {
 
 #[test]
 fn disconnect_reverts_commitment() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	// Block 1
 	let block1 = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs.history_root().unwrap(),
 		TAIL_EMISSION,
@@ -556,13 +557,13 @@ fn disconnect_reverts_commitment() {
 
 #[test]
 fn op_return_outputs_excluded_from_commitment() {
-	let (_dir1, cs_normal) = open_v2_chainstate();
-	let (_dir2, cs_op_return) = open_v2_chainstate();
+	let (_dir1, cs_normal, genesis_tip) = open_v2_chainstate();
+	let (_dir2, cs_op_return, _) = open_v2_chainstate();
 
 	// cs_normal: block with standard coinbase (1 output)
 	let block_normal = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs_normal.history_root().unwrap(),
 		TAIL_EMISSION,
@@ -573,7 +574,7 @@ fn op_return_outputs_excluded_from_commitment() {
 	// cs_op_return: block with coinbase that has an OP_RETURN output
 	let block_op_return = make_v2_block_with_op_return(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs_op_return.history_root().unwrap(),
 	);
@@ -599,11 +600,11 @@ fn op_return_outputs_excluded_from_commitment() {
 
 #[test]
 fn disconnect_reverts_muhash_state_bytes() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 
 	let block1 = make_v2_block(
 		1,
-		Hash256::ZERO,
+		genesis_tip,
 		empty_commitment(),
 		cs.history_root().unwrap(),
 		TAIL_EMISSION,

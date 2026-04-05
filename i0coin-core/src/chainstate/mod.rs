@@ -241,7 +241,8 @@ impl ChainState {
 	///
 	/// Creates the redb Database at `datadir/chainstate.redb` with all
 	/// required tables (`UTXO_SET`, `META`, `UNDO_INDEX`). Loads the current
-	/// tip from the META table, defaulting to the zero hash
+	/// tip from the META table. A fresh database is seeded with the genesis
+	/// block hash at height 0 so that block 1 can connect via `prev_hash`
 	#[allow(clippy::missing_panics_doc)] // unwrap is after a length check, can't panic
 	pub fn open(datadir: &Path, script_verify_height: u32, profile: Arc<ConsensusProfile>) -> Result<Self> {
 		let db_path = datadir.join("chainstate.redb");
@@ -267,36 +268,54 @@ impl ChainState {
 		}
 		txn.commit().context("failed to commit table creation")?;
 
-		// Load tip and tip_height from META in a single read transaction
+		// Load tip and tip_height from META, or seed with genesis if fresh
 		let (tip, tip_height) = {
 			let txn = db.begin_read().context("failed to begin read txn for tip load")?;
 			let table = txn.open_table(META).context("failed to open meta table for tip load")?;
 
-			let tip = table
+			let stored_tip = table
 				.get(TIP_KEY)
-				.context("failed to read tip from meta")?
-				.map_or(Hash256::ZERO, |guard| {
-					let bytes = guard.value();
-					// Length check ensures try_into succeeds for [u8; HASH_LEN]
-					let Ok(arr): Result<[u8; HASH_LEN], _> = bytes.try_into() else {
-						return Hash256::ZERO;
-					};
-					Hash256::from_bytes(arr)
-				});
+				.context("failed to read tip from meta")?;
 
-			let tip_height = table
-				.get(TIP_HEIGHT_KEY)
-				.context("failed to read tip_height from meta")?
-				.map_or(0u32, |guard| {
-					let bytes = guard.value();
-					// Length check ensures try_into succeeds for [u8; 4]
-					let Ok(arr): Result<[u8; 4], _> = bytes.try_into() else {
-						return 0;
-					};
-					u32::from_le_bytes(arr)
-				});
+			if let Some(guard) = stored_tip {
+				let bytes = guard.value();
+				let arr: [u8; HASH_LEN] = bytes
+					.try_into()
+					.map_err(|_| anyhow::anyhow!("corrupted tip in meta: expected {HASH_LEN} bytes, got {}", bytes.len()))?;
+				let tip = Hash256::from_bytes(arr);
 
-			(tip, tip_height)
+				let tip_height = table
+					.get(TIP_HEIGHT_KEY)
+					.context("failed to read tip_height from meta")?
+					.map_or(0u32, |guard| {
+						let bytes = guard.value();
+						let Ok(arr): Result<[u8; 4], _> = bytes.try_into() else {
+							return 0;
+						};
+						u32::from_le_bytes(arr)
+					});
+
+				(tip, tip_height)
+			} else {
+				// Fresh database -- seed with genesis block hash so block 1
+				// can connect via prev_hash
+				drop(table);
+				drop(txn);
+
+				let genesis_hash = crate::consensus::params::genesis_block().header.block_hash();
+				let wtxn = db.begin_write().context("failed to begin write txn for genesis seed")?;
+				{
+					let mut meta = wtxn.open_table(META).context("failed to open meta for genesis seed")?;
+					meta.insert(TIP_KEY, genesis_hash.as_bytes().as_slice())
+						.context("failed to write genesis tip")?;
+					meta.insert(TIP_HEIGHT_KEY, 0u32.to_le_bytes().as_slice())
+						.context("failed to write genesis tip_height")?;
+				}
+				wtxn.commit().context("failed to commit genesis seed")?;
+				info!(genesis_hash = %genesis_hash, "seeded fresh chainstate with genesis block");
+
+				(genesis_hash, 0)
+			}
 		};
 
 		let undo_store = UndoStore::open(datadir, &db).context("failed to open undo store")?;

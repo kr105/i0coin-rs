@@ -142,12 +142,13 @@ fn block_hash(block: &Block) -> Hash256 {
 	Hash256::from_bytes(*blake3::hash(&block.header.to_bytes()).as_bytes())
 }
 
-fn open_v2_chainstate() -> (tempfile::TempDir, ChainState) {
+fn open_v2_chainstate() -> (tempfile::TempDir, ChainState, Hash256) {
 	let dir = tempfile::tempdir().unwrap();
 	let mut profile = ConsensusProfile::v2();
 	profile.fork_height = TEST_FORK_HEIGHT;
 	let cs = ChainState::open(dir.path(), u32::MAX, Arc::new(profile)).unwrap();
-	(dir, cs)
+	let genesis_tip = cs.tip();
+	(dir, cs, genesis_tip)
 }
 
 /// Builds and connects a block with all correct commitments
@@ -168,18 +169,18 @@ fn build_and_connect(cs: &ChainState, height: u32, prev_hash: Hash256) -> Hash25
 
 #[test]
 fn block_with_correct_filter_root_accepted() {
-	let (_dir, cs) = open_v2_chainstate();
-	let hash = build_and_connect(&cs, 1, Hash256::ZERO);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let hash = build_and_connect(&cs, 1, genesis_tip);
 	assert_eq!(cs.tip(), hash);
 }
 
 #[test]
 fn block_with_wrong_filter_root_rejected() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 	let commitment = cs.utxo_commitment().unwrap();
 	let history = cs.history_root().unwrap();
 	let wrong_root = Hash256::from_bytes([0xFF; 32]);
-	let block = make_v2_block(1, Hash256::ZERO, commitment, history, wrong_root, TAIL_EMISSION);
+	let block = make_v2_block(1, genesis_tip, commitment, history, wrong_root, TAIL_EMISSION);
 	let hash = block_hash(&block);
 	let result = cs.connect_block(&block, 1, &hash);
 	assert!(result.is_err());
@@ -191,8 +192,8 @@ fn block_with_wrong_filter_root_rejected() {
 
 #[test]
 fn chain_of_five_blocks() {
-	let (_dir, cs) = open_v2_chainstate();
-	let mut prev = Hash256::ZERO;
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let mut prev = genesis_tip;
 	for h in 1..=5 {
 		prev = build_and_connect(&cs, h, prev);
 	}
@@ -201,8 +202,8 @@ fn chain_of_five_blocks() {
 
 #[test]
 fn disconnect_removes_filter() {
-	let (_dir, cs) = open_v2_chainstate();
-	let hash1 = build_and_connect(&cs, 1, Hash256::ZERO);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let hash1 = build_and_connect(&cs, 1, genesis_tip);
 	let commitment = cs.utxo_commitment().unwrap();
 	let history = cs.history_root().unwrap();
 	let placeholder = make_v2_block(2, hash1, commitment, history, Hash256::ZERO, TAIL_EMISSION);
@@ -217,14 +218,14 @@ fn disconnect_removes_filter() {
 
 #[test]
 fn deterministic_across_instances() {
-	let (_dir1, cs1) = open_v2_chainstate();
-	let (_dir2, cs2) = open_v2_chainstate();
+	let (_dir1, cs1, genesis_tip) = open_v2_chainstate();
+	let (_dir2, cs2, _) = open_v2_chainstate();
 
 	let commitment = cs1.utxo_commitment().unwrap();
 	let history = cs1.history_root().unwrap();
-	let placeholder = make_v2_block(1, Hash256::ZERO, commitment, history, Hash256::ZERO, TAIL_EMISSION);
-	let filter_root = compute_filter_root(&placeholder, Hash256::ZERO, &[]);
-	let block = make_v2_block(1, Hash256::ZERO, commitment, history, filter_root, TAIL_EMISSION);
+	let placeholder = make_v2_block(1, genesis_tip, commitment, history, Hash256::ZERO, TAIL_EMISSION);
+	let filter_root = compute_filter_root(&placeholder, genesis_tip, &[]);
+	let block = make_v2_block(1, genesis_tip, commitment, history, filter_root, TAIL_EMISSION);
 	let hash = block_hash(&block);
 
 	cs1.connect_block(&block, 1, &hash).unwrap();
@@ -235,17 +236,17 @@ fn deterministic_across_instances() {
 
 #[test]
 fn coinbase_only_block_produces_small_filter() {
-	let (_dir, cs) = open_v2_chainstate();
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
 	// Just verify it connects -- the filter for a coinbase-only
 	// block should be very small (2 elements)
-	let hash = build_and_connect(&cs, 1, Hash256::ZERO);
+	let hash = build_and_connect(&cs, 1, genesis_tip);
 	assert_ne!(hash, Hash256::ZERO);
 }
 
 #[test]
 fn get_block_filter_returns_stored_data() {
-	let (_dir, cs) = open_v2_chainstate();
-	let hash = build_and_connect(&cs, 1, Hash256::ZERO);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let hash = build_and_connect(&cs, 1, genesis_tip);
 
 	// Verify stored filter matches recomputation
 	let (n, filter_bytes) = cs.get_block_filter(1).unwrap().expect("filter should exist");
@@ -263,8 +264,8 @@ fn get_block_filter_returns_stored_data() {
 
 #[test]
 fn get_block_filter_returns_none_after_disconnect() {
-	let (_dir, cs) = open_v2_chainstate();
-	let hash1 = build_and_connect(&cs, 1, Hash256::ZERO);
+	let (_dir, cs, genesis_tip) = open_v2_chainstate();
+	let hash1 = build_and_connect(&cs, 1, genesis_tip);
 	let commitment = cs.utxo_commitment().unwrap();
 	let history = cs.history_root().unwrap();
 	let placeholder = make_v2_block(2, hash1, commitment, history, Hash256::ZERO, TAIL_EMISSION);
@@ -284,8 +285,8 @@ fn get_block_filter_returns_none_after_disconnect() {
 
 #[test]
 fn wrong_filter_root_does_not_persist_undo_blob() {
-	let (dir, cs) = open_v2_chainstate();
-	let mut prev = Hash256::ZERO;
+	let (dir, cs, genesis_tip) = open_v2_chainstate();
+	let mut prev = genesis_tip;
 	let mut first_coinbase_txid = Hash256::ZERO;
 	let mut first_coinbase_script = Vec::new();
 
