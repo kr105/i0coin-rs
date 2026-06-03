@@ -272,6 +272,17 @@ impl KeyStore {
 		Ok(exists)
 	}
 
+	/// Updates the label of an existing key
+	///
+	/// Returns an error if the key does not exist
+	pub fn update_label(&self, hash: &[u8; 32], label: &str) -> Result<()> {
+		let mut key = self
+			.get(hash)?
+			.context("key not found")?;
+		key.label = label.to_string();
+		self.insert(hash, &key)
+	}
+
 	/// Returns all keys as (hash, key) pairs
 	pub fn list_all(&self) -> Result<Vec<([u8; 32], WalletKey)>> {
 		let txn = self.db.begin_read().context("begin read for list_all")?;

@@ -544,6 +544,8 @@ pub fn run() {
 		.invoke_handler(tauri::generate_handler![
 			commands::wallet::get_balance,
 			commands::wallet::get_new_address,
+			commands::wallet::list_addresses,
+			commands::wallet::update_address_label,
 			commands::wallet::list_transactions,
 			commands::wallet::preview_send,
 			commands::wallet::send_coins,

@@ -1,18 +1,32 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import QrCode from '$lib/components/QrCode.svelte';
-  import { getNewAddress } from '$lib/utils/tauri';
+  import { getNewAddress, listAddresses, updateAddressLabel } from '$lib/utils/tauri';
   import type { AddressInfo } from '$lib/types';
-  import { Copy, Check } from 'lucide-svelte';
+  import { Copy, Check, Pencil, Trash2, Eye } from 'lucide-svelte';
+  import { goto } from '$app/navigation';
 
-  let currentAddress = $state<AddressInfo | null>(null);
   let label = $state('');
-  let addresses = $state<Array<{ address: string; label: string }>>([]);
+  let addresses = $state<AddressInfo[]>([]);
+  let selectedAddr = $state('');
   let copied = $state(false);
   let copiedAddr = $state('');
 
+  // Edit state
+  let editingAddr = $state('');
+  let editLabel = $state('');
+
+  // Confirm delete state
+  let confirmDeleteAddr = $state('');
+
+  onMount(async () => {
+    addresses = await listAddresses();
+  });
+
   async function generateAddress() {
-    currentAddress = await getNewAddress(label || undefined);
-    addresses = [{ address: currentAddress.address, label }, ...addresses];
+    const addr = await getNewAddress(label || undefined);
+    addresses = [addr, ...addresses];
+    selectedAddr = addr.address;
     label = '';
   }
 
@@ -22,60 +36,100 @@
     copied = true;
     setTimeout(() => { copied = false; copiedAddr = ''; }, 2000);
   }
+
+  function startEdit(addr: AddressInfo) {
+    editingAddr = addr.address;
+    editLabel = addr.label;
+    confirmDeleteAddr = '';
+  }
+
+  function cancelEdit() {
+    editingAddr = '';
+    editLabel = '';
+  }
+
+  async function saveEdit(addr: string) {
+    await updateAddressLabel(addr, editLabel);
+    addresses = addresses.map(a =>
+      a.address === addr ? { ...a, label: editLabel } : a
+    );
+    editingAddr = '';
+    editLabel = '';
+  }
+
+  async function confirmDeleteLabel(addr: string) {
+    await updateAddressLabel(addr, '');
+    addresses = addresses.map(a =>
+      a.address === addr ? { ...a, label: '' } : a
+    );
+    confirmDeleteAddr = '';
+  }
 </script>
 
 <div class="receive-view">
-  <h1 class="page-title">Receive</h1>
-
-  <div class="receive-layout">
-    <div class="receive-main">
+  <div class="top-section">
+    <div class="top-left">
+      <h1 class="page-title">Receive</h1>
       <div class="form-group">
         <label class="form-label" for="address-label">Label (optional)</label>
         <input id="address-label" type="text" class="label-input" placeholder="e.g. Donation" bind:value={label} />
       </div>
       <button class="generate-btn" onclick={generateAddress}>Generate New Address</button>
-      {#if currentAddress}
-        <div class="current-address">
-          <div class="address-display">
-            <code class="address-text">{currentAddress.address}</code>
-            <button class="copy-btn" onclick={() => copyAddress(currentAddress!.address)}
-              title={copied && copiedAddr === currentAddress.address ? 'Copied' : 'Copy address'}>
-              {#if copied && copiedAddr === currentAddress.address}
-                <Check size={14} />
-                <span>Copied</span>
-              {:else}
-                <Copy size={14} />
-                <span>Copy</span>
-              {/if}
-            </button>
-          </div>
-        </div>
-      {/if}
     </div>
     <div class="qr-section">
-      <QrCode value={currentAddress?.address ?? ''} />
+      <QrCode value={selectedAddr} />
     </div>
   </div>
 
   {#if addresses.length > 0}
-    <div class="previous-section">
-      <h2 class="section-title">Previous Addresses</h2>
+    <div class="addresses-section">
+      <h2 class="section-title">Addresses</h2>
       <div class="address-list">
         {#each addresses as addr}
-          <div class="address-row">
+          <div class="address-row" class:selected={selectedAddr === addr.address}
+            onclick={() => selectedAddr = selectedAddr === addr.address ? '' : addr.address}
+            role="button" tabindex="0"
+            onkeydown={(e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') selectedAddr = selectedAddr === addr.address ? '' : addr.address; }}>
             <code class="address-text-sm">{addr.address}</code>
-            {#if addr.label}
-              <span class="address-label-tag">{addr.label}</span>
-            {/if}
-            <button class="copy-btn-sm" onclick={() => copyAddress(addr.address)}
-              title={copied && copiedAddr === addr.address ? 'Copied' : 'Copy'}>
-              {#if copied && copiedAddr === addr.address}
-                <Check size={12} />
-              {:else}
-                <Copy size={12} />
+            {#if editingAddr === addr.address}
+              <div class="edit-inline" onclick={(e: MouseEvent) => e.stopPropagation()}>
+                <input type="text" class="edit-input" bind:value={editLabel}
+                  onkeydown={(e: KeyboardEvent) => { if (e.key === 'Enter') saveEdit(addr.address); if (e.key === 'Escape') cancelEdit(); }}
+                  placeholder="Label" />
+                <button class="action-btn save" onclick={() => saveEdit(addr.address)}>Save</button>
+                <button class="action-btn cancel" onclick={cancelEdit}>Cancel</button>
+              </div>
+            {:else if confirmDeleteAddr === addr.address}
+              <div class="confirm-inline" onclick={(e: MouseEvent) => e.stopPropagation()}>
+                <span class="confirm-text">Remove label?</span>
+                <button class="action-btn delete" onclick={() => confirmDeleteLabel(addr.address)}>Yes</button>
+                <button class="action-btn cancel" onclick={() => confirmDeleteAddr = ''}>No</button>
+              </div>
+            {:else}
+              {#if addr.label}
+                <span class="address-label-tag">{addr.label}</span>
               {/if}
-              <span>{copied && copiedAddr === addr.address ? 'Copied' : 'Copy'}</span>
-            </button>
+              <button class="icon-btn" onclick={(e: MouseEvent) => { e.stopPropagation(); startEdit(addr); }} title="Edit label">
+                <Pencil size={12} />
+              </button>
+              {#if addr.label}
+                <button class="icon-btn delete" onclick={(e: MouseEvent) => { e.stopPropagation(); confirmDeleteAddr = addr.address; editingAddr = ''; }} title="Remove label">
+                  <Trash2 size={12} />
+                </button>
+              {/if}
+              <button class="copy-btn-sm" onclick={(e: MouseEvent) => { e.stopPropagation(); copyAddress(addr.address); }}
+                title={copied && copiedAddr === addr.address ? 'Copied' : 'Copy'}>
+                {#if copied && copiedAddr === addr.address}
+                  <Check size={12} />
+                {:else}
+                  <Copy size={12} />
+                {/if}
+                <span>{copied && copiedAddr === addr.address ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button class="icon-btn" onclick={(e: MouseEvent) => { e.stopPropagation(); goto(`/transactions?search=${encodeURIComponent(addr.address)}`); }} title="View transactions">
+                <Eye size={12} />
+              </button>
+            {/if}
           </div>
         {/each}
       </div>
@@ -85,12 +139,12 @@
 
 <style>
   .receive-view { width: 100%; }
-  .page-title { font-size: 24px; font-weight: 600; margin: 0 0 24px; }
-  .receive-layout { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
-  .receive-main { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .top-section { display: flex; gap: 32px; align-items: flex-start; margin-bottom: 28px; }
+  .top-left { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+  .page-title { font-size: 24px; font-weight: 600; margin: 0; }
   .form-group { display: flex; flex-direction: column; gap: 6px; }
   .form-label { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
-  .label-input { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 14px; outline: none; transition: border-color 0.15s; }
+  .label-input { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 14px; outline: none; transition: border-color 0.15s; max-width: 300px; }
   .label-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-light); }
   .generate-btn {
     padding: 10px 20px;
@@ -111,32 +165,7 @@
     transform: translateY(-1px);
   }
   .generate-btn:active { transform: translateY(0); box-shadow: var(--shadow-sm); }
-  .current-address {
-    background: var(--bg-secondary);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 16px;
-    box-shadow: var(--shadow-sm);
-  }
-  .address-display { display: flex; align-items: center; gap: 12px; }
-  .address-text { font-size: 13px; word-break: break-all; flex: 1; color: var(--text-primary); }
-  .copy-btn {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding: 6px 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--bg-primary);
-    cursor: pointer;
-    font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
-    color: var(--text-secondary);
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
-  }
-  .copy-btn:hover { background: var(--accent-light); color: var(--accent); border-color: var(--accent); }
-  .previous-section { margin-top: 32px; }
+  .addresses-section {}
   .section-title { font-size: 16px; font-weight: 600; margin: 0 0 12px; color: var(--text-secondary); }
   .address-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .address-row {
@@ -146,11 +175,14 @@
     padding: 10px 12px;
     border-bottom: 1px solid var(--border);
     transition: background 0.1s;
+    cursor: pointer;
   }
   .address-row:last-child { border-bottom: none; }
   .address-row:hover { background: var(--bg-secondary); }
-  .address-text-sm { font-size: 12px; flex: 1; word-break: break-all; color: var(--text-secondary); }
+  .address-row.selected { background: var(--accent-light); border-left: 3px solid var(--accent); }
+  .address-text-sm { font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
   .address-label-tag { font-size: 11px; background: var(--bg-active); padding: 2px 8px; border-radius: var(--radius-sm); }
+  .qr-section { flex-shrink: 0; }
   .copy-btn-sm {
     display: flex;
     align-items: center;
@@ -165,4 +197,51 @@
     transition: background 0.15s, color 0.15s, border-color 0.15s;
   }
   .copy-btn-sm:hover { background: var(--accent-light); color: var(--accent); border-color: var(--accent); }
+  .icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-primary);
+    cursor: pointer;
+    color: var(--text-secondary);
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+    flex-shrink: 0;
+  }
+  .icon-btn:hover { background: var(--accent-light); color: var(--accent); border-color: var(--accent); }
+  .icon-btn.delete:hover { background: #fef2f2; color: #dc2626; border-color: #dc2626; }
+  .edit-inline, .confirm-inline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .edit-input {
+    padding: 4px 8px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    outline: none;
+    width: 140px;
+    box-shadow: 0 0 0 2px var(--accent-light);
+  }
+  .confirm-text { font-size: 12px; color: #dc2626; font-weight: 500; white-space: nowrap; }
+  .action-btn {
+    padding: 3px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+    white-space: nowrap;
+  }
+  .action-btn.save { background: var(--accent); color: white; border-color: var(--accent); }
+  .action-btn.save:hover { background: var(--accent-hover); }
+  .action-btn.cancel { background: var(--bg-primary); color: var(--text-secondary); }
+  .action-btn.cancel:hover { background: var(--bg-secondary); }
+  .action-btn.delete { background: #dc2626; color: white; border-color: #dc2626; }
+  .action-btn.delete:hover { background: #b91c1c; }
 </style>

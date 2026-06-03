@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { page } from '$app/stores';
   import { transactionsStore } from '$lib/stores/transactions';
   import { formatAmount, formatDate, formatConfirmations, shortenAddress } from '$lib/utils/format';
   import { ArrowUpRight, ArrowDownLeft, Pickaxe } from 'lucide-svelte';
 
   let typeFilter = $state<'all' | 'sent' | 'received' | 'mined'>('all');
-  let search = $state('');
+  let search = $state($page.url.searchParams.get('search') ?? '');
   let expandedTxid = $state<string | null>(null);
   let sortKey = $state<'date' | 'amount' | 'confirmations'>('date');
   let sortAsc = $state(false);

@@ -1,6 +1,7 @@
 use tauri::State;
 
 use i0coin_core::address::Address;
+use i0coin_core::wallet::WalletPublicKey;
 
 use crate::state::{AddressInfo, AddressValidation, AppState, Balance, SendPreview, Utxo, WalletInfo, WalletTx};
 
@@ -56,7 +57,59 @@ pub fn get_new_address(state: State<'_, AppState>, label: Option<String>) -> Res
 	Ok(AddressInfo {
 		address,
 		pubkey: String::new(),
+		label: label.unwrap_or_default(),
 	})
+}
+
+/// List all wallet addresses
+// Tauri commands require owned State from IPC
+#[allow(clippy::needless_pass_by_value)]
+#[tauri::command]
+pub fn list_addresses(state: State<'_, AppState>) -> Result<Vec<AddressInfo>, String> {
+	let keys = state
+		.wallet
+		.key_store
+		.list_all()
+		.map_err(|e| format!("failed to list keys: {e}"))?;
+
+	let mut result = Vec::with_capacity(keys.len());
+	for (hash, key) in keys {
+		// OutputType only has values 0 and 1, so * 2 can't overflow
+		#[allow(clippy::arithmetic_side_effects)]
+		let version = key.output_type.as_u8() * 2;
+		let addr = Address::new(version, hash);
+		let address = addr.encode().map_err(|e| format!("{e:#}"))?;
+
+		let pubkey = match &key.public_key {
+			Some(WalletPublicKey::Ecdsa(pk)) => pk.iter().map(|b| format!("{b:02x}")).collect(),
+			Some(WalletPublicKey::Schnorr(pk)) => pk.iter().map(|b| format!("{b:02x}")).collect(),
+			None => String::new(),
+		};
+
+		result.push(AddressInfo {
+			address,
+			pubkey,
+			label: key.label.clone(),
+		});
+	}
+
+	Ok(result)
+}
+
+/// Update the label of an existing address
+// Tauri commands receive owned String from IPC deserialization, &str is not applicable
+#[allow(clippy::needless_pass_by_value)]
+#[tauri::command]
+pub fn update_address_label(state: State<'_, AppState>, address: String, label: String) -> Result<(), String> {
+	let addr = Address::decode(&address).map_err(|e| format!("invalid address: {e:#}"))?;
+
+	state
+		.wallet
+		.key_store
+		.update_label(&addr.hash, &label)
+		.map_err(|e| format!("failed to update label: {e}"))?;
+
+	Ok(())
 }
 
 /// List wallet transactions with optional filters

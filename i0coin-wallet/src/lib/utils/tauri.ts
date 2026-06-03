@@ -20,6 +20,14 @@ export async function getNewAddress(label?: string) {
   return invoke<AddressInfo>('get_new_address', { label });
 }
 
+export async function listAddresses() {
+  return invoke<AddressInfo[]>('list_addresses');
+}
+
+export async function updateAddressLabel(address: string, label: string) {
+  return invoke<void>('update_address_label', { address, label });
+}
+
 export async function listTransactions(filters?: TxFilters) {
   return invoke<WalletTx[]>('list_transactions', { filters });
 }

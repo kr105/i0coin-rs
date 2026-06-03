@@ -7,6 +7,7 @@ export interface Balance {
 export interface AddressInfo {
   address: string;
   pubkey: string;
+  label: string;
 }
 
 export interface WalletTx {

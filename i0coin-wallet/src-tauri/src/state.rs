@@ -36,6 +36,7 @@ pub struct Balance {
 pub struct AddressInfo {
 	pub address: String,
 	pub pubkey: String,
+	pub label: String,
 }
 
 /// A wallet transaction record
