@@ -1,41 +1,83 @@
+use std::sync::Arc;
+
+use serde_json::{Value, json};
 use tauri::State;
+use tokio::sync::Mutex;
+
+use i0coin_core::rpc::RpcState;
+use i0coin_core::rpc::commands::{self, RpcCommand};
+use i0coin_core::rpc::server::dispatch_single;
 
 use crate::state::AppState;
 
-/// Execute an RPC method
+/// Lazily initialized RPC command registry and state
 ///
-/// Supports a subset of common commands directly. Full RPC dispatch
-/// will be added when the command registry is decoupled from the
-/// HTTP server context
+/// Built once on first use and reused for all subsequent calls
+struct RpcBridge {
+	rpc_state: Arc<RpcState>,
+	commands: Vec<RpcCommand>,
+}
+
+static RPC_BRIDGE: std::sync::OnceLock<RpcBridge> = std::sync::OnceLock::new();
+
+fn get_bridge(state: &AppState) -> &RpcBridge {
+	RPC_BRIDGE.get_or_init(|| {
+		let (tip_tx, tip_rx) = tokio::sync::watch::channel(state.chainstate.tip_height());
+		drop(tip_tx);
+
+		let rpc_state = Arc::new(RpcState {
+			node_manager: Arc::clone(&state.node_manager),
+			chainstate: Arc::clone(&state.chainstate),
+			mempool: Arc::clone(&state.mempool),
+			block_store: Arc::clone(&state.block_store),
+			shutdown_tx: Mutex::new(None),
+			datadir: state.datadir.clone(),
+			wallet: Some(Arc::clone(&state.wallet)),
+			profile: Arc::clone(&state.profile),
+			params: state.params.clone(),
+			tip_rx,
+			mined_tx: None,
+			longpoll_semaphore: Arc::new(tokio::sync::Semaphore::new(1)),
+		});
+
+		RpcBridge {
+			rpc_state,
+			commands: commands::all_commands(),
+		}
+	})
+}
+
+/// Execute an RPC method using the full command registry
 // Tauri commands receive owned values from IPC deserialization
-// Result kept: full RPC dispatch will return errors for unknown methods
-#[allow(clippy::needless_pass_by_value, clippy::unnecessary_wraps)]
+#[allow(clippy::needless_pass_by_value)]
 #[tauri::command]
-pub fn execute_rpc(
+pub async fn execute_rpc(
 	state: State<'_, AppState>,
 	method: String,
-	_params: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-	match method.as_str() {
-		"getblockcount" => {
-			let height = state.chainstate.tip_height();
-			Ok(serde_json::json!({ "result": height }))
+	params: Value,
+) -> Result<Value, String> {
+	let bridge = get_bridge(&state);
+
+	let params_array = match &params {
+		Value::Array(_) => params.clone(),
+		Value::Null => json!([]),
+		_ => json!([params]),
+	};
+
+	let request = json!({
+		"method": method,
+		"params": params_array,
+		"id": 1
+	});
+
+	let response = dispatch_single(&bridge.rpc_state, &bridge.commands, &request).await;
+
+	// Return the result directly or the error
+	if let Some(error) = response.get("error") {
+		if !error.is_null() {
+			return Ok(json!({ "error": error }));
 		}
-		"getbestblockhash" => {
-			let hash = state.chainstate.tip();
-			Ok(serde_json::json!({ "result": hash.to_string() }))
-		}
-		"getconnectioncount" => {
-			let count = state.node_manager.connected_count();
-			Ok(serde_json::json!({ "result": count }))
-		}
-		"getdifficulty" => {
-			let tip_bits = state.node_manager.header_store.read().tip_bits();
-			let difficulty = i0coin_core::consensus::v1::difficulty::compact_to_difficulty(tip_bits);
-			Ok(serde_json::json!({ "result": difficulty }))
-		}
-		_ => Ok(serde_json::json!({
-			"error": format!("RPC method '{}' not yet available in wallet console", method)
-		})),
 	}
+
+	Ok(response.get("result").cloned().unwrap_or(Value::Null))
 }

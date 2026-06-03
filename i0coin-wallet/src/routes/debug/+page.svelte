@@ -13,6 +13,13 @@
   let rpcHistory = $state<Array<{ command: string; result: string }>>([]);
   let historyIndex = $state(-1);
   let commandHistory = $state<string[]>([]);
+  let consoleOutput = $state<HTMLDivElement>();
+
+  function scrollToBottom() {
+    requestAnimationFrame(() => {
+      if (consoleOutput) consoleOutput.scrollTop = consoleOutput.scrollHeight;
+    });
+  }
 
   onMount(async () => {
     mempoolInfo = await getMempoolInfo();
@@ -31,11 +38,13 @@
     historyIndex = -1;
     try {
       const result = await executeRpc(method, params);
-      rpcHistory = [...rpcHistory, { command: rpcInput, result: JSON.stringify(result, null, 2) }];
+      const formatted = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      rpcHistory = [...rpcHistory, { command: rpcInput, result: formatted }];
     } catch (e) {
       rpcHistory = [...rpcHistory, { command: rpcInput, result: `Error: ${e}` }];
     }
     rpcInput = '';
+    scrollToBottom();
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -94,7 +103,7 @@
 
     {:else if activeTab === 'console'}
       <div class="console">
-        <div class="console-output">
+        <div class="console-output" bind:this={consoleOutput}>
           {#each rpcHistory as entry}
             <div class="console-command"><span class="console-prompt-inline">$</span> {entry.command}</div>
             <pre class="console-result">{entry.result}</pre>
@@ -187,7 +196,7 @@
     background: var(--accent-light);
     font-weight: 600;
   }
-  .tab-content { min-height: 400px; }
+  .tab-content {}
   .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
   .info-card {
     background: var(--bg-secondary);
@@ -203,14 +212,14 @@
   .console {
     display: flex;
     flex-direction: column;
-    height: 500px;
+    height: calc(100vh - 200px);
     background: #141414;
     border-radius: var(--radius-lg);
     overflow: hidden;
     box-shadow: var(--shadow-md);
     border: 1px solid #2a2a2a;
   }
-  .console-output { flex: 1; overflow-y: auto; padding: 16px; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; }
+  .console-output { flex: 1; overflow-y: auto; padding: 16px; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; user-select: text; -webkit-user-select: text; }
   .console-command { color: #7ec8e3; margin-top: 10px; display: flex; align-items: center; gap: 6px; }
   .console-prompt-inline { color: #4ec9b0; font-weight: 700; }
   .console-result { color: #c8c8c8; margin: 4px 0 0; white-space: pre-wrap; padding-left: 16px; border-left: 2px solid #2a2a2a; }

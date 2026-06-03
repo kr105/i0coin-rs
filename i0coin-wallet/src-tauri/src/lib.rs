@@ -534,6 +534,10 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 		mempool,
 		wallet,
 		miner_handle,
+		block_store,
+		profile,
+		params,
+		datadir: datadir.clone(),
 	};
 
 	let shutdown = ShutdownHandles {

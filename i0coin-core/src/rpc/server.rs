@@ -272,7 +272,7 @@ async fn handle_rpc(State(state): State<Arc<ServerState>>, body: String) -> Resp
 }
 
 /// Dispatches a single JSON-RPC request object to the appropriate handler
-async fn dispatch_single(state: &RpcState, commands: &[RpcCommand], request: &Value) -> Value {
+pub async fn dispatch_single(state: &RpcState, commands: &[RpcCommand], request: &Value) -> Value {
 	let id = request.get("id").cloned().unwrap_or(Value::Null);
 
 	let Some(method) = request.get("method").and_then(Value::as_str) else {

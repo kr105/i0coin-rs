@@ -1,12 +1,15 @@
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
 use tokio::sync::RwLock;
 
 use i0coin_core::chainstate::ChainState;
+use i0coin_core::consensus::{ConsensusParams, ConsensusProfile};
 use i0coin_core::mempool::Mempool;
 use i0coin_core::miner::MinerHandle;
 use i0coin_core::nodes::NodeManager;
+use i0coin_core::storage::block_store::BlockStore;
 use i0coin_core::wallet::Wallet;
 
 /// Global app handle for emitting events from background tasks
@@ -24,6 +27,14 @@ pub struct AppState {
 	pub wallet: Arc<Wallet>,
 	/// Mining control and stats
 	pub miner_handle: MinerHandle,
+	/// Raw block storage
+	pub block_store: Arc<BlockStore>,
+	/// Consensus rules
+	pub profile: Arc<ConsensusProfile>,
+	/// Consensus parameters
+	pub params: ConsensusParams,
+	/// Data directory path
+	pub datadir: PathBuf,
 }
 
 /// Wallet balance in satoshis
