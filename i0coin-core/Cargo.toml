@@ -33,6 +33,7 @@ bech32 = "0.11"
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+i0coin-test-support = { path = "../i0coin-test-support" }
 reqwest = { version = "0.12", features = ["json"] }
 tempfile = "3"
 tokio = { version = "1.49.0", features = ["test-util"] }

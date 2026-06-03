@@ -19,7 +19,7 @@ pub const HEADER_SIZE: usize = 80;
 pub const V2_HEADER_SIZE: usize = 256;
 
 /// Size of the reserved field in V2 headers
-const V2_RESERVED_SIZE: usize = 72;
+pub const V2_RESERVED_SIZE: usize = 72;
 
 /// The 80-byte core shared by all block header versions
 ///

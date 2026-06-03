@@ -2014,6 +2014,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "byteorder",
+ "i0coin-test-support",
  "k256",
  "ripemd",
  "sha1",
@@ -2037,6 +2038,7 @@ dependencies = [
  "dashmap",
  "dirs",
  "i0coin-consensus",
+ "i0coin-test-support",
  "k256",
  "lru",
  "parking_lot",
@@ -2072,6 +2074,18 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "i0coin-test-support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "i0coin-consensus",
+ "k256",
+ "ripemd",
+ "sha2",
 ]
 
 [[package]]

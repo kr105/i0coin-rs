@@ -9,7 +9,7 @@ use super::hash::{HASH_LEN, Hash256, double_sha256};
 use crate::codec::{decode_varint, write_varint};
 
 /// Maximum size of a script in bytes (10KB)
-const MAX_SCRIPT_SIZE: usize = 10_000;
+pub const MAX_SCRIPT_SIZE: usize = 10_000;
 
 /// Maximum size of a serialized transaction in bytes (2MB)
 const MAX_TX_SIZE: usize = 2_000_000;
@@ -19,10 +19,10 @@ const MAX_TX_SIZE: usize = 2_000_000;
 /// A 2MB tx can fit at most ~48K minimal inputs (41 bytes each). Using 50K
 /// as a generous upper bound that catches absurd counts without being reachable
 /// by legitimate transactions
-const MAX_TX_IN_OUT: u64 = 50_000;
+pub const MAX_TX_IN_OUT: u64 = 50_000;
 
 /// Maximum number of data inputs in a V2 transaction
-const MAX_DATA_INPUTS: u64 = 256;
+pub const MAX_DATA_INPUTS: u64 = 256;
 
 /// Boundary between height-based and time-based locktimes.
 ///

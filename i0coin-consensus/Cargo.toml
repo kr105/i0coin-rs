@@ -15,5 +15,8 @@ siphasher = "1.0"
 tracing = "0.1.44"
 uint = "0.10.0"
 
+[dev-dependencies]
+i0coin-test-support = { path = "../i0coin-test-support" }
+
 [lints]
 workspace = true

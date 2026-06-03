@@ -1,5 +1,5 @@
 [workspace]
-members = ["i0coin-consensus", "i0coin-core", "i0coin-node", "i0coin-wallet/src-tauri"]
+members = ["i0coin-consensus", "i0coin-core", "i0coin-node", "i0coin-wallet/src-tauri", "i0coin-test-support"]
 exclude = ["fuzz"]
 resolver = "3"
 

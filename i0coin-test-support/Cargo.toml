@@ -1,0 +1,15 @@
+[package]
+name = "i0coin-test-support"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.102"
+i0coin-consensus = { path = "../i0coin-consensus" }
+k256 = { version = "0.13", features = ["ecdsa", "schnorr"] }
+sha2 = "0.10.9"
+ripemd = "0.1"
+blake3 = "1"
+
+[lints]
+workspace = true
