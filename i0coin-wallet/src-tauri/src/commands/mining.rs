@@ -5,6 +5,7 @@ use tauri::State;
 use i0coin_core::consensus::v1::difficulty::compact_to_difficulty;
 use i0coin_core::miner::now_epoch_ms;
 
+use crate::events;
 use crate::state::{AppState, MiningInfo};
 
 /// Get current mining status and stats
@@ -50,6 +51,7 @@ pub fn get_mining_info(state: State<'_, AppState>) -> MiningInfo {
 #[tauri::command]
 pub fn start_mining(state: State<'_, AppState>, _address: String, _threads: Option<u32>) -> Result<(), String> {
 	state.miner_handle.start();
+	events::emit_mining_status(true, "", 0);
 	Ok(())
 }
 
@@ -59,5 +61,6 @@ pub fn start_mining(state: State<'_, AppState>, _address: String, _threads: Opti
 #[tauri::command]
 pub fn stop_mining(state: State<'_, AppState>) -> Result<(), String> {
 	state.miner_handle.stop();
+	events::emit_mining_status(false, "", 0);
 	Ok(())
 }

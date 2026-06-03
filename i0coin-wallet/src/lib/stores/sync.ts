@@ -1,6 +1,7 @@
 import { writable, derived } from 'svelte/store';
 import type { BlockchainInfo } from '$lib/types';
-import { getBlockchainInfo } from '$lib/utils/tauri';
+import { getBlockchainInfo, onSyncProgress, onBlockConnected } from '$lib/utils/tauri';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 
 export const blockchainStore = writable<BlockchainInfo>({
   blocks: 0,
@@ -13,21 +14,25 @@ export const blockchainStore = writable<BlockchainInfo>({
 
 export const isSynced = derived(blockchainStore, ($bc) => $bc.sync_progress >= 0.9999);
 
-let pollInterval: ReturnType<typeof setInterval> | null = null;
+let unlisteners: UnlistenFn[] = [];
 
 async function refresh() {
   try {
     const info = await getBlockchainInfo();
     blockchainStore.set(info);
   } catch {
-    // Backend not ready yet, retry on next tick
+    // Backend not ready yet
   }
 }
 
 export async function initSyncStore() {
   await refresh();
-  // Poll every 2 seconds until events are wired
-  if (!pollInterval) {
-    pollInterval = setInterval(refresh, 2000);
-  }
+
+  unlisteners.push(await onSyncProgress(() => refresh()));
+  unlisteners.push(await onBlockConnected(() => refresh()));
+}
+
+export function destroySyncStore() {
+  for (const fn of unlisteners) fn();
+  unlisteners = [];
 }

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
 use tokio::sync::RwLock;
@@ -8,6 +8,9 @@ use i0coin_core::mempool::Mempool;
 use i0coin_core::miner::MinerHandle;
 use i0coin_core::nodes::NodeManager;
 use i0coin_core::wallet::Wallet;
+
+/// Global app handle for emitting events from background tasks
+pub static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 
 /// App state holding Arc handles to core subsystems
 pub struct AppState {

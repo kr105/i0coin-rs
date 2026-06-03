@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 import type { MiningInfo } from '$lib/types';
-import { getMiningInfo } from '$lib/utils/tauri';
+import { getMiningInfo, onMiningHashrate, onBlockFound, onMiningStatus } from '$lib/utils/tauri';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 
 export const miningStore = writable<MiningInfo>({
   active: false,
@@ -9,7 +10,7 @@ export const miningStore = writable<MiningInfo>({
   blocks_found: 0,
 });
 
-let pollInterval: ReturnType<typeof setInterval> | null = null;
+let unlisteners: UnlistenFn[] = [];
 
 async function refresh() {
   try {
@@ -22,7 +23,13 @@ async function refresh() {
 
 export async function initMiningStore() {
   await refresh();
-  if (!pollInterval) {
-    pollInterval = setInterval(refresh, 3000);
-  }
+
+  unlisteners.push(await onMiningHashrate(() => refresh()));
+  unlisteners.push(await onBlockFound(() => refresh()));
+  unlisteners.push(await onMiningStatus(() => refresh()));
+}
+
+export function destroyMiningStore() {
+  for (const fn of unlisteners) fn();
+  unlisteners = [];
 }

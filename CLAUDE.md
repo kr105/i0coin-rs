@@ -35,6 +35,7 @@
 ## Design
 - Favor compile-time guarantees over runtime checks wherever possible (enums over Options, type-level distinctions over flags, exhaustive matching over if/else)
 - Use the type system to make invalid states unrepresentable
+- All UI state updates are event-driven, never polling. The backend emits Tauri events and the frontend subscribes via listeners. No setInterval, no periodic refresh
 
 ## Code Quality
 - No unsafe blocks unless absolutely unavoidable, and always document why with a // SAFETY: comment

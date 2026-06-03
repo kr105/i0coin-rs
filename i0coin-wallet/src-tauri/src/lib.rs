@@ -1,4 +1,5 @@
 mod commands;
+mod events;
 mod state;
 
 use std::sync::Arc;
@@ -123,12 +124,17 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 	// Create wallet notification channel
 	let (wallet_tx, mut wallet_rx) = tokio::sync::mpsc::unbounded_channel();
 
-	// Spawn wallet notification handler
+	// Spawn wallet notification handler with event emission
 	let wallet_clone = Arc::clone(&wallet);
+	let cs_for_wallet = Arc::clone(&chainstate);
 	tokio::spawn(async move {
 		while let Some(notification) = wallet_rx.recv().await {
+			let is_connect = matches!(notification, i0coin_core::wallet::WalletNotification::BlockConnected { .. });
 			if let Err(e) = wallet_clone.handle_notification(notification) {
 				tracing::error!(error = %e, "wallet notification error");
+			}
+			if is_connect {
+				events::emit_block_connected(&cs_for_wallet, &wallet_clone);
 			}
 		}
 	});
@@ -259,6 +265,10 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 	let (disconnect_tx, disconnect_rx) = tokio::sync::mpsc::unbounded_channel();
 	node_manager.set_disconnect_sender(disconnect_tx);
 
+	// Peer event broadcast for UI notifications
+	let (peer_event_tx, peer_event_rx) = tokio::sync::broadcast::channel(64);
+	node_manager.set_peer_event_sender(peer_event_tx);
+
 	let (reorg_tx, reorg_rx) = tokio::sync::mpsc::unbounded_channel();
 	node_manager.set_reorg_sender(reorg_tx);
 
@@ -283,6 +293,27 @@ async fn boot_node() -> Result<(AppState, ShutdownHandles)> {
 	};
 
 	let mut handles = Vec::new();
+
+	// Spawn peer event emitter for UI
+	{
+		let mut rx = peer_event_rx;
+		handles.push(tokio::spawn(async move {
+			loop {
+				match rx.recv().await {
+					Ok((ip, connected)) => {
+						let addr = ip.to_string();
+						if connected {
+							events::emit_peer_connected(&addr);
+						} else {
+							events::emit_peer_disconnected(&addr);
+						}
+					}
+					Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+					Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+				}
+			}
+		}));
+	}
 
 	// Spawn listener
 	let nm = Arc::clone(&node_manager);
@@ -541,6 +572,10 @@ pub fn run() {
 	tauri::Builder::default()
 		.plugin(tauri_plugin_shell::init())
 		.manage(app_state)
+		.setup(|app| {
+			state::APP_HANDLE.set(app.handle().clone()).ok();
+			Ok(())
+		})
 		.invoke_handler(tauri::generate_handler![
 			commands::wallet::get_balance,
 			commands::wallet::get_new_address,

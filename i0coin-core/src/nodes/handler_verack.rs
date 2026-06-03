@@ -57,6 +57,8 @@ pub(super) async fn handle_verack(
 		// RefMut dropped here
 	};
 
+	node_manager.notify_peer_event(*address, true);
+
 	// Record external IP vote only after handshake completes.
 	// Only count votes from outgoing peers to prevent sybil manipulation
 	if let Some(ip) = pending_ip

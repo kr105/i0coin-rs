@@ -640,6 +640,12 @@ pub struct NodeManager {
 	/// Empty string means loading is complete
 	loading_status: parking_lot::Mutex<String>,
 
+	/// Optional broadcast channel for peer lifecycle events (connect/disconnect)
+	///
+	/// Consumers that miss messages due to lag will simply get the next event.
+	/// The bool is true for connect, false for disconnect
+	peer_event_tx: parking_lot::Mutex<Option<tokio::sync::broadcast::Sender<(std::net::IpAddr, bool)>>>,
+
 	/// Global getheaders rate limiter (`window_start`, `count_in_window`)
 	global_getheaders: parking_lot::Mutex<(Instant, u32)>,
 }
@@ -692,6 +698,7 @@ impl NodeManager {
 			wallet_sender: parking_lot::Mutex::new(None),
 			loading_status: parking_lot::Mutex::new(String::new()),
 			global_getheaders: parking_lot::Mutex::new((Instant::now(), 0)),
+			peer_event_tx: parking_lot::Mutex::new(None),
 		}
 	}
 
@@ -718,6 +725,21 @@ impl NodeManager {
 	/// Returns the current loading status, or empty if loading is complete
 	pub fn loading_status(&self) -> String {
 		self.loading_status.lock().clone()
+	}
+
+	/// Sets the peer event broadcast channel
+	///
+	/// Returns the receiver end. Events are `(IpAddr, bool)` where
+	/// `true` = connected, `false` = disconnected
+	pub fn set_peer_event_sender(&self, sender: tokio::sync::broadcast::Sender<(std::net::IpAddr, bool)>) {
+		*self.peer_event_tx.lock() = Some(sender);
+	}
+
+	/// Sends a peer lifecycle event if a listener is attached
+	pub(crate) fn notify_peer_event(&self, ip: std::net::IpAddr, connected: bool) {
+		if let Some(tx) = self.peer_event_tx.lock().as_ref() {
+			let _ = tx.send((ip, connected));
+		}
 	}
 
 	/// Attaches the wallet notification channel for reorg-time block notifications
@@ -761,6 +783,7 @@ impl NodeManager {
 		if let Some(sender) = self.disconnect_sender.lock().as_ref() {
 			let _ = sender.send(*peer);
 		}
+		self.notify_peer_event(*peer, false);
 	}
 
 	/// Returns the best contiguous block height for TUI display

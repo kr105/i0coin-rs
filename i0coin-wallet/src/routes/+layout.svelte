@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import Sidebar from '$lib/components/Sidebar.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
-  import { initBalanceStore } from '$lib/stores/balance';
-  import { initTransactionsStore } from '$lib/stores/transactions';
-  import { initSyncStore } from '$lib/stores/sync';
-  import { initPeersStore } from '$lib/stores/peers';
-  import { initMiningStore } from '$lib/stores/mining';
+  import { initBalanceStore, destroyBalanceStore } from '$lib/stores/balance';
+  import { initTransactionsStore, destroyTransactionsStore } from '$lib/stores/transactions';
+  import { initSyncStore, destroySyncStore } from '$lib/stores/sync';
+  import { initPeersStore, destroyPeersStore } from '$lib/stores/peers';
+  import { initMiningStore, destroyMiningStore } from '$lib/stores/mining';
   import '../app.css';
 
   let { children } = $props();
@@ -19,6 +19,14 @@
       initPeersStore(),
       initMiningStore(),
     ]);
+  });
+
+  onDestroy(() => {
+    destroyBalanceStore();
+    destroyTransactionsStore();
+    destroySyncStore();
+    destroyPeersStore();
+    destroyMiningStore();
   });
 </script>
 
