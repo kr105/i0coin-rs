@@ -273,15 +273,13 @@ impl ChainState {
 			let txn = db.begin_read().context("failed to begin read txn for tip load")?;
 			let table = txn.open_table(META).context("failed to open meta table for tip load")?;
 
-			let stored_tip = table
-				.get(TIP_KEY)
-				.context("failed to read tip from meta")?;
+			let stored_tip = table.get(TIP_KEY).context("failed to read tip from meta")?;
 
 			if let Some(guard) = stored_tip {
 				let bytes = guard.value();
-				let arr: [u8; HASH_LEN] = bytes
-					.try_into()
-					.map_err(|_| anyhow::anyhow!("corrupted tip in meta: expected {HASH_LEN} bytes, got {}", bytes.len()))?;
+				let arr: [u8; HASH_LEN] = bytes.try_into().map_err(|_| {
+					anyhow::anyhow!("corrupted tip in meta: expected {HASH_LEN} bytes, got {}", bytes.len())
+				})?;
 				let tip = Hash256::from_bytes(arr);
 
 				let tip_height = table

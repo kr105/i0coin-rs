@@ -373,7 +373,10 @@ fn fresh_chainstate_tip_is_genesis_hash() {
 
 	let genesis = i0coin_core::consensus::params::genesis_block();
 	let expected = genesis.header.block_hash();
-	assert_eq!(genesis_tip, expected, "fresh chainstate tip must be the genesis block hash");
+	assert_eq!(
+		genesis_tip, expected,
+		"fresh chainstate tip must be the genesis block hash"
+	);
 	assert_eq!(cs.tip_height(), 0);
 }
 
@@ -400,7 +403,10 @@ fn block_1_with_zero_prev_hash_rejected() {
 	let result = cs.connect_block(&block, 1, &hash);
 	assert!(result.is_err());
 	assert!(
-		result.unwrap_err().to_string().contains("does not connect to expected prev_hash"),
+		result
+			.unwrap_err()
+			.to_string()
+			.contains("does not connect to expected prev_hash"),
 		"block 1 with zero prev_hash must be rejected"
 	);
 }

@@ -572,12 +572,8 @@ fn op_return_outputs_excluded_from_commitment() {
 	cs_normal.connect_block(&block_normal, 1, &hash_normal).unwrap();
 
 	// cs_op_return: block with coinbase that has an OP_RETURN output
-	let block_op_return = make_v2_block_with_op_return(
-		1,
-		genesis_tip,
-		empty_commitment(),
-		cs_op_return.history_root().unwrap(),
-	);
+	let block_op_return =
+		make_v2_block_with_op_return(1, genesis_tip, empty_commitment(), cs_op_return.history_root().unwrap());
 	let hash_op_return = block_hash(&block_op_return);
 	cs_op_return
 		.connect_block(&block_op_return, 1, &hash_op_return)
